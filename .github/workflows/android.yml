@@ -296,7 +296,7 @@ jobs:
   # Full device suites run only when explicitly requested. Normal commits build, unit-test and sign APK.
   # Avoid 2 large emulator runs for each tiny UI correction; keep regressions available on demand.
   device-tests:
-    if: github.event_name == 'workflow_dispatch' && inputs.device_tests
+    if: (github.event_name == 'workflow_dispatch' && inputs.device_tests) || github.ref == 'refs/heads/release/file-pro-rustore'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
@@ -352,7 +352,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEVICE: ${{ matrix.device }}
         with:
-          api-level: 35
+          api-level: 37
           arch: x86_64
           target: google_apis
           profile: ${{ matrix.profile }}
@@ -361,14 +361,10 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: bash tools/device_tests.sh
-      - name: Publish device screenshots
-        if: always() && hashFiles('device-shots/*.png') != ''
-        run: |
-          set -euo pipefail
-          cd device-shots
-          git init -q -b "${{ matrix.shots-branch }}"
-          git config user.name "ci"
-          git config user.email "ci@users.noreply.github.com"
-          git add .
-          git commit -qm "Скриншоты эмулятора (${{ matrix.device }}) для ${GITHUB_SHA::7}"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" "${{ matrix.shots-branch }}"
+      - name: Upload device screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: File-Pro-${{ matrix.device }}-screenshots
+          path: device-shots/
+          if-no-files-found: error

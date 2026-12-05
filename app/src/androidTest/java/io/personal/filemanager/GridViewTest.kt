@@ -68,7 +68,7 @@ class GridViewTest {
         assertNotNull("нет записи MediaStore для $name", addedSec)
         val expected = gridStamp(addedSec!! * 1000)!!
 
-        compose.waitText("Мои файлы")
+        compose.enterLocalFiles()
         compose.openTile("Новые")
         compose.waitText(name, 20_000)
         openViewMenu()

@@ -47,7 +47,7 @@ class OrientationTest {
     @Test
     fun landscapeKeptInViewerAndAfterReturn() {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        compose.waitText("Мои файлы")
+        compose.enterLocalFiles()
         // Устройство горизонтально: телефон поворачивается на 90°, планшет уже горизонтален.
         if (!isLandscape()) automation.setRotation(UiAutomation.ROTATION_FREEZE_90)
         else automation.setRotation(UiAutomation.ROTATION_FREEZE_CURRENT)

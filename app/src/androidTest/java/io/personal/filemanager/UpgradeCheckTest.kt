@@ -44,6 +44,7 @@ class UpgradeCheckTest {
 
     @Test
     fun verify() {
+        compose.enterLocalFiles()
         waitText("Заметки")
         compose.onAllNodesWithText("Заметки").onFirst().performClick()
         waitText(TITLE)

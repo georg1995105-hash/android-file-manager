@@ -48,7 +48,7 @@ class ViewerSelectionTest {
     })
 
     private fun openFixture(name: String) {
-        compose.waitText("Мои файлы")
+        compose.enterLocalFiles()
         compose.onNodeWithText("Внутренняя память").performClick()
         compose.waitText("Download")
         compose.onAllNodesWithText("Download").onFirst().performClick()
@@ -107,7 +107,7 @@ class ViewerSelectionTest {
 
     @Test
     fun b_selectionByLongPress() {
-        compose.waitText("Мои файлы")
+        compose.enterLocalFiles()
         // Удержание плитки не открывает раздел.
         compose.onAllNodesWithText("Документы").onFirst().performTouchInput { longClick() }
         compose.waitForIdle()

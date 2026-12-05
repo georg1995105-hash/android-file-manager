@@ -58,36 +58,18 @@ class DeviceSmokeTest {
     // Restore the home route before each test instead of assuming the previous one succeeded.
     @Before
     fun returnToHome() {
-        fun onHome(): Boolean = compose.onAllNodesWithText("Мои файлы")
-            .fetchSemanticsNodes().isNotEmpty()
-        fun resetHomeScroll() {
-            if (compose.onAllNodesWithTag("home-content-list").fetchSemanticsNodes().isNotEmpty()) {
-                compose.onNodeWithTag("home-content-list").performScrollToIndex(0)
+        compose.waitForIdle()
+        // Activity launches on the storage hub. Navigate explicitly; never send Back from
+        // the root because on Android 17 this closes the activity.
+        if (compose.onAllNodesWithTag("home-content-list").fetchSemanticsNodes().isEmpty()) {
+            if (compose.onAllNodesWithTag("hub-tab-STORAGE").fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithTag("hub-tab-STORAGE").performClick()
                 compose.waitForIdle()
             }
+            compose.enterLocalFiles()
         }
+        compose.onNodeWithTag("home-content-list").performScrollToIndex(0)
         compose.waitForIdle()
-        if (onHome()) {
-            resetHomeScroll()
-            return
-        }
-        repeat(8) {
-            val homeTab = compose.onAllNodesWithTag("bottom-tab-FILES")
-                .fetchSemanticsNodes()
-            if (homeTab.isNotEmpty()) {
-                compose.onNodeWithTag("bottom-tab-FILES").performClick()
-            } else {
-                compose.activityRule.scenario.onActivity {
-                    it.onBackPressedDispatcher.onBackPressed()
-                }
-            }
-            compose.waitForIdle()
-            if (onHome()) {
-                resetHomeScroll()
-                return
-            }
-        }
-        throw AssertionError("Не удалось вернуться на главный экран перед UI-тестом")
     }
 
     private fun shot(name: String) {
@@ -138,22 +120,26 @@ class DeviceSmokeTest {
     @Test
     fun a_home() {
         waitText("Мои файлы")
-        // Regression: a bottom tab must never stretch to the full screen and cover Home.
-        val rootHeight = compose.onRoot().fetchSemanticsNode().boundsInRoot.height
-        val tabHeight = compose.onNodeWithTag("bottom-tab-FILES")
-            .fetchSemanticsNode().boundsInRoot.height
-        org.junit.Assert.assertTrue(
-            "Bottom tab covers the screen: tab=$tabHeight, root=$rootHeight",
-            tabHeight > 0f && tabHeight < rootHeight / 6f,
-        )
-        compose.onRoot().printToLog("PFM_HOME_TREE")
-        try {
-            waitText("Внутренняя память")
-        } catch (error: Throwable) {
-            shot("failure-home-memory")
-            throw error
-        }
+        waitText("Внутренняя память")
         shot("d01_home")
+        // Check the actual new hub, including its responsive tab bounds.
+        back()
+        waitText("Хранилище")
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val tab = compose.onNodeWithTag("hub-tab-STORAGE").fetchSemanticsNode().boundsInRoot
+        val landscapeRail = tab.height > 0f && root.width > root.height && tab.width < root.width / 2f
+        val bottomBar = tab.height > 0f && tab.height < root.height / 6f
+        org.junit.Assert.assertTrue("Hub tab covers the screen: tab=$tab, root=$root", landscapeRail || bottomBar)
+        shot("d00_hub")
+        compose.onNodeWithTag("hub-tab-TRANSFER").performClick()
+        waitText("Остановить передачу", 20_000)
+        waitText("Выбрать файлы")
+        shot("d00_transfer")
+        compose.onNodeWithText("Остановить передачу").performClick()
+        waitText("Включить передачу")
+        compose.onNodeWithTag("hub-tab-STORAGE").performClick()
+        waitText("Хранилище")
+        compose.enterLocalFiles()
     }
 
     /** Реальная проверка нового сценария: создать JSON, вставить, форматировать, сохранить. */
@@ -172,7 +158,7 @@ class DeviceSmokeTest {
         waitText("Мои файлы")
         stage("home remained visible")
         // Exercise the real bottom navigation, avoiding an unrelated lazy-home scroll.
-        compose.onNodeWithTag("bottom-tab-APPS").performClick()
+        openTile("Приложения")
         stage("apps opened using bottom navigation")
         compose.onNodeWithTag("apps-tab-installed").assertIsSelected()
         stage("installed selected")

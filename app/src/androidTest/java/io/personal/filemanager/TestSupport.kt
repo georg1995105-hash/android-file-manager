@@ -6,6 +6,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
@@ -47,4 +48,15 @@ fun MainRule.openTile(title: String) {
     onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText(title))
     onAllNodesWithText(title).onFirst().performClick()
     waitForIdle()
+}
+
+/** Открывает локальный файловый менеджер из актуального экрана Хранилище.
+ * Старый APK из upgrade fixture открывает локальный экран сразу. */
+fun MainRule.enterLocalFiles() {
+    waitUntil(15_000) {
+        textShown("Мои файлы") || onAllNodesWithTag("hub-tab-STORAGE").fetchSemanticsNodes().isNotEmpty()
+    }
+    if (textShown("Мои файлы")) return
+    onAllNodesWithText("Внутренняя память").onFirst().performClick()
+    waitText("Мои файлы", 15_000)
 }

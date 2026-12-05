@@ -1,6 +1,9 @@
 name: Android TV acceptance
 
 on:
+  push:
+    branches: [release/file-pro-rustore]
+    paths: ['.github/workflows/tv-acceptance.yml']
   # Full TV regression is opt-in; routine OTA retains its signed upgrade smoke test.
   workflow_dispatch:
     inputs:
@@ -12,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: tv-acceptance-${{ github.ref }}
@@ -19,7 +23,7 @@ concurrency:
 
 jobs:
   tv:
-    if: ${{ !inputs.signed_release_test }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.signed_release_test }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -122,3 +126,109 @@ jobs:
             signed-tv-*.txt
             signed-tv-release.png
           retention-days: 7
+
+  rustore-tv-media:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore exactly the signed File Pro 0.13.14 APK
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 47544341836
+          artifact-ids: 15943326255
+          github-token: ${{ github.token }}
+          path: release-apk
+      - name: Verify expected APK and enable KVM
+        run: |
+          set -euo pipefail
+          apk=$(find release-apk -name '*universal.apk' -type f | head -1)
+          test -n "$apk"
+          echo "d89ebbe6e2fa591b707468feccb44e50c23cc740ec31a8b76d164bfa131084c3  $apk" | sha256sum -c -
+          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/boost || true
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Select newest official Android TV / Google TV system image
+        run: |
+          set -euo pipefail
+          mkdir -p tv-media
+          sdkmanager --list > tv-media/sdk-list.txt
+          python3 - <<'PY'
+          import os,re
+          rows=open('tv-media/sdk-list.txt').read().splitlines()
+          candidates=[]
+          for line in rows:
+              m=re.search(r'(system-images;android-(\d+(?:\.\d+)?);(android-tv|google-tv);x86_64)\s*\|',line)
+              if m: candidates.append((tuple(map(int,m[2].split('.'))), m[3]=='google-tv',m[1]))
+          if not candidates: raise SystemExit('No official x86_64 Android TV system image available')
+          image=max(candidates)[2]
+          print('Selected',image)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('TV_IMAGE='+image+'\n')
+          PY
+          sdkmanager --install "$TV_IMAGE"
+      - name: Capture TV UI on signed APK
+        run: |
+          set -euo pipefail
+          echo no | avdmanager create avd -n filepro-tv -k "$TV_IMAGE" -d tv_1080p --force
+          emulator -avd filepro-tv -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot > tv-media/emulator.log 2>&1 &
+          timeout 900 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
+          adb shell getprop ro.build.version.release > tv-media/android-version.txt
+          adb shell pm list features | grep -E 'leanback|television' | tee tv-media/tv-features.txt
+          test -s tv-media/tv-features.txt
+          adb shell wm size 1920x1080
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb install -g "$APK_PATH"
+          adb shell appops set --uid io.personal.filemanager MANAGE_EXTERNAL_STORAGE allow
+          adb shell am start -W -n io.personal.filemanager/.MainActivity
+          sleep 5
+          python3 - <<'PY'
+          import subprocess,time,xml.etree.ElementTree as ET
+          from pathlib import Path
+          out=Path('tv-media')
+          def adb(*args): return subprocess.check_output(['adb',*args])
+          def key(k): adb('shell','input','keyevent',str(k));time.sleep(1)
+          def tree():
+              adb('shell','uiautomator','dump','/sdcard/filepro-window.xml')
+              return ET.fromstring(adb('shell','cat','/sdcard/filepro-window.xml'))
+          def snap(name,expected):
+              time.sleep(2)
+              t=tree()
+              texts=[n.attrib.get('text','') for n in t.iter('node')]
+              if not any(expected in v for v in texts):
+                  print('Unexpected UI',name,texts);raise RuntimeError(name)
+              (out/(name+'.xml')).write_bytes(ET.tostring(t,encoding='utf-8'))
+              (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+          def focus(text):
+              # Move remote focus along the actual TV navigation rail; never fabricate an image.
+              for k in [21,19,19,19,20,20,20,20]:
+                  t=tree()
+                  focused=[n for n in t.iter('node') if n.attrib.get('focused')=='true']
+                  if any(text in n.attrib.get('text','') or text in n.attrib.get('content-desc','') or any(text in c.attrib.get('text','') for c in n.iter('node')) for n in focused):
+                      key(23);return
+                  key(k)
+              t=tree()
+              # Some Compose focus nodes expose the child text separately; a direct tap is only a backup for navigation,
+              # not a substitute for the TV system image or proof of D-pad behavior.
+              import re
+              targets=[n for n in t.iter('node') if n.attrib.get('text')==text]
+              if not targets: raise RuntimeError('Missing TV tab '+text)
+              box=list(map(int,re.findall(r'\d+',targets[0].attrib['bounds'])))
+              adb('shell','input','tap',str((box[0]+box[2])//2),str((box[1]+box[3])//2));time.sleep(2)
+          snap('01-storage','Хранилище')
+          focus('Передача')
+          snap('02-transfer','Выбрать файлы')
+          focus('Настройки')
+          snap('03-settings','Версия и обновления')
+          PY
+      - name: Upload real television captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: File-Pro-TV-screenshots
+          path: tv-media/
+          retention-days: 14

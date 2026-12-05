@@ -181,9 +181,19 @@ jobs:
       - name: Capture TV UI on signed APK
         run: |
           set -euo pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/filepro-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n filepro-tv -k "$TV_IMAGE" -d tv_1080p --force
+          test -f "$ANDROID_AVD_HOME/filepro-tv.ini"
+          emulator -list-avds | grep -Fx filepro-tv
           emulator -avd filepro-tv -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot > tv-media/emulator.log 2>&1 &
-          timeout 900 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
+          EMU_PID=$!
+          for i in $(seq 1 120); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then cat tv-media/emulator.log; exit 1; fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            sleep 5
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb shell getprop ro.build.version.release > tv-media/android-version.txt
           adb shell pm list features | grep -E 'leanback|television' | tee tv-media/tv-features.txt
           test -s tv-media/tv-features.txt

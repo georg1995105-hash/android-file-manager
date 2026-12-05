@@ -176,7 +176,8 @@ jobs:
           print('Selected',image)
           with open(os.environ['GITHUB_ENV'],'a') as f:f.write('TV_IMAGE='+image+'\n')
           PY
-          sdkmanager --install "$TV_IMAGE"
+      - name: Install selected TV system image
+        run: sdkmanager --install "$TV_IMAGE"
       - name: Capture TV UI on signed APK
         run: |
           set -euo pipefail

@@ -218,10 +218,10 @@ jobs:
               time.sleep(2)
               t=tree()
               texts=[n.attrib.get('text','') for n in t.iter('node')]
-              if not any(expected in v for v in texts):
-                  print('Unexpected UI',name,texts);raise RuntimeError(name)
               (out/(name+'.xml')).write_bytes(ET.tostring(t,encoding='utf-8'))
               (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+              if not any(expected in v for v in texts):
+                  print('Unexpected UI',name,texts);raise RuntimeError(name)
           def focus(text):
               # Move remote focus along the actual TV navigation rail; never fabricate an image.
               for k in [21,19,19,19,20,20,20,20]:
@@ -240,9 +240,12 @@ jobs:
               adb('shell','input','tap',str((box[0]+box[2])//2),str((box[1]+box[3])//2));time.sleep(2)
           snap('01-storage','Хранилище')
           focus('Передача')
-          snap('02-transfer','Выбрать файлы')
+          snap('02-transfer','Отправить с телефона')
           focus('Настройки')
           snap('03-settings','Версия и обновления')
+          focus('Хранилище')
+          focus('Файлы устройства')
+          snap('04-files','Загрузки')
           PY
       - name: Upload real television captures
         if: always()

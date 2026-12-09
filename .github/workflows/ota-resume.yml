@@ -1,0 +1,183 @@
+name: Resume exact signed OTA acceptance
+on:
+  push:
+    branches: ['feature/compact-create-files-20261110']
+    paths: ['.github/workflows/ota-resume.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: transfer-ota-resume-v63
+  cancel-in-progress: false
+env:
+  ORIGINAL_SOURCE: ae44ec5d6fd4f20ba537a8337016d24448516559
+  ORIGINAL_RUN: '48261732599'
+  ORIGINAL_JOB: '148157032834'
+  CANDIDATE_SHA: d6267ea979f9cd4f40744f244a8544f74863e1d2a934ad623c3df72a7cd7b385
+jobs:
+  accept-and-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify unchanged production source and previous signed acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$ORIGINAL_SOURCE" HEAD
+          while IFS= read -r f; do
+            case "$f" in .github/workflows/ota-resume.yml|tools/release_upgrade.py) ;; *) echo "Unexpected source change: $f"; exit 1 ;; esac
+          done < <(git diff --name-only "$ORIGINAL_SOURCE" HEAD)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_RUN" | jq -e --arg source "$ORIGINAL_SOURCE" '.head_sha==$source and .head_branch=="feature/compact-create-files-20261110" and .event=="push"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$ORIGINAL_JOB" | jq -e --argjson run "$ORIGINAL_RUN" '.run_id==$run and any(.steps[]; .name=="Unit tests and debug APK" and .conclusion=="success") and any(.steps[]; .name=="Release APK" and .conclusion=="success") and any(.steps[]; .name=="Verify signed in-place upgrade before OTA publication" and .conclusion=="success")'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: personal-file-manager-0.13.15-vc63-ae44ec5
+          run-id: ${{ env.ORIGINAL_RUN }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: dist
+      - name: Verify exact previously signed APK
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum --strict -c SHA256SUMS.txt
+          printf '%s  %s\n' "$CANDIDATE_SHA" personal-file-manager-0.13.15-release-vc63-universal.apk | sha256sum --strict -c -
+          python3 - <<'EOF'
+          import json
+          r=json.load(open('RELEASE_IDENTITY.json'))
+          assert len(r)==1
+          r=r[0]
+          assert r['package']=='io.personal.filemanager' and r['version_code']==63 and r['version_name']=='0.13.15'
+          assert r['signature_verified'] and not r['debuggable'] and r['zipalign_16k']
+          assert r['certificate_sha256']=='d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
+          EOF
+      - name: Prepare Android 17 command-line tools and KVM
+        run: |
+          set -euo pipefail
+          tool_root="$ANDROID_HOME/cmdline-tools"
+          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
+          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
+            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-proof"
+            ln -s 22.0 "$tool_root/latest"
+          fi
+          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Verify signed Android 17 update and real note persistence
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: '37.0'
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 6144M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu software -noaudio -no-boot-anim -no-snapshot -camera-back none
+          disable-animations: true
+          script: bash tools/verify_ota_candidate.sh phone
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-ota-resume-proof
+          path: |
+            dist/RELEASE_UPGRADE.json
+            release-emulator.log
+            release-emulator.png
+            release-emulator.xml
+          if-no-files-found: warn
+      - name: Publish verified signed APK to direct-download branch
+        # Manual regression runs must never republish the same signed version.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging ./*universal*.apk > /tmp/pfm-signed-badging.txt
+          grep -Fx "application-label:'Передача'" /tmp/pfm-signed-badging.txt
+          test -s RELEASE_UPGRADE.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          records=json.loads(Path('RELEASE_IDENTITY.json').read_text())
+          # Local-only builds are valid; optional cloud requires registered OAuth clients.
+          assert len(records) == 1
+          r=records[0]
+          assert r['package']=='io.personal.filemanager'
+          assert r['signature_verified'] and not r['debuggable']
+          assert r['certificate_sha256']=='d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
+          assert Path(r['file']).is_file()
+          print(f"Validated signed {r['version_name']} vc{r['version_code']}: {r['file']}")
+          PY
+          cd ..
+
+          WORK="$RUNNER_TEMP/apk-downloads"
+          git clone --quiet "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$WORK"
+          cd "$WORK"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code origin refs/heads/apk-downloads >/dev/null 2>&1; then
+            git fetch --quiet origin apk-downloads
+            git checkout --quiet -B apk-downloads origin/apk-downloads
+          else
+            git checkout --quiet --orphan apk-downloads
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          # Release APK names and versionCodes are immutable. Never replace bytes of a
+          # previously published version: clients may have pinned its SHA-256, and
+          # replacing it silently can break OTA and compromise reproducibility.
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          src = Path(__import__("os").environ["GITHUB_WORKSPACE"]) / "dist"
+          incoming = json.loads((src / "RELEASE_IDENTITY.json").read_text())
+          assert len(incoming) == 1
+          incoming = incoming[0]
+          code = int(incoming["version_code"])
+          name = incoming["file"]
+          existing = Path(name)
+          if Path("RELEASE_IDENTITY.json").exists():
+              current = json.loads(Path("RELEASE_IDENTITY.json").read_text())
+              assert len(current) == 1
+              current = current[0]
+              last_code = int(current["version_code"])
+              if code < last_code:
+                  raise SystemExit(f"Refusing old versionCode {code}; latest published is {last_code}")
+              if code == last_code and name != current["file"]:
+                  raise SystemExit(f"VersionCode {code} already reserved by {current['file']}")
+          if existing.exists():
+              new_hash = hashlib.sha256((src / name).read_bytes()).hexdigest()
+              previous_hash = hashlib.sha256(existing.read_bytes()).hexdigest()
+              if new_hash != previous_hash:
+                  raise SystemExit(
+                      f"Refusing to overwrite immutable {name}: existing SHA-256 "
+                      f"{previous_hash}, new {new_hash}. Increase versionCode before publishing."
+                  )
+              print(f"Idempotent existing signed APK: {name} ({previous_hash})")
+          else:
+              if Path("RELEASE_IDENTITY.json").exists() and code <= last_code:
+                  raise SystemExit(f"VersionCode {code} already exists; refusing a second APK filename")
+              print(f"New signed APK version {code} will be published: {name}")
+          PY
+
+          cp "$GITHUB_WORKSPACE"/dist/*.apk .
+          cp "$GITHUB_WORKSPACE/dist/SHA256SUMS.txt" .
+          cp "$GITHUB_WORKSPACE/dist/RELEASE_IDENTITY.json" .
+          git add *.apk SHA256SUMS.txt RELEASE_IDENTITY.json
+          if git diff --cached --quiet; then
+            echo "Direct-download branch already contains this signed APK."
+            exit 0
+          fi
+          git commit -m "Publish signed APK for ${GITHUB_SHA::7}"
+          git push --quiet origin apk-downloads
+

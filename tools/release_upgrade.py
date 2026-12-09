@@ -66,6 +66,31 @@ def tap(text):
     adb("shell", "input", "tap", str(x), str(y))
 
 
+def enter_exact_fixture(label, value):
+    tap(label)
+    time.sleep(1.2)
+    adb("shell", "input", "text", value)
+    # Android 17 emulated input sometimes loses its first key while the IME
+    # establishes focus. Detect the actual editable value, repair only that
+    # input artifact, and require exact text before the persistence test.
+    for attempt in range(3):
+        adb("shell", "uiautomator", "dump", WINDOW)
+        tree = ET.fromstring(adb("shell", "cat", WINDOW))
+        editable = [n for n in tree.iter("node") if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"]
+        if len(editable) != 1:
+            raise RuntimeError("Fixture has no uniquely focused editable field")
+        actual = editable[0].get("text", "")
+        if actual == value:
+            return
+        if actual == value[1:]:
+            adb("shell", "input", "keyevent", "KEYCODE_MOVE_HOME")
+            time.sleep(.4)
+            adb("shell", "input", "text", value[0])
+            time.sleep(.5)
+        else:
+            raise RuntimeError("Unexpected fixture input: " + repr(actual))
+    raise RuntimeError("Could not enter exact fixture: " + value)
+
 def uid():
     output = adb("shell", "pm", "list", "packages", "-U", PACKAGE)
     match = re.search(r"uid:(\d+)", output)
@@ -146,13 +171,9 @@ def main():
     enter_local_files()
     tap("Заметки")
     tap("Новая заметка")
-    tap("Заголовок")
-    time.sleep(1.2)  # Allow the IME to finish establishing the input connection.
-    adb("shell", "input", "text", TITLE)
+    enter_exact_fixture("Заголовок", TITLE)
     wait_node(TITLE)
-    tap("Текст заметки")
-    time.sleep(1.2)
-    adb("shell", "input", "text", BODY)
+    enter_exact_fixture("Текст заметки", BODY)
     wait_node(BODY)
     wait_node("Сохранено")
     tap("Назад")

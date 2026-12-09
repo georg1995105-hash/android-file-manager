@@ -33,6 +33,7 @@ for f in "$TMP/old.apk" "dist/${new[0]}"; do
   "$APKSIGNER" verify --print-certs "$f" | grep -Fiq "$CERT"
 done
 if [[ "${1:-}" == "phone" ]]; then
+  test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 37
   python3 tools/release_upgrade.py --previous "$TMP/old.apk" --next "dist/${new[0]}" --certificate-file tools/release-signing.sha256 --report dist/RELEASE_UPGRADE.json
   exit 0
 fi

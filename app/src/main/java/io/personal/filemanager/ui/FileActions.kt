@@ -114,7 +114,7 @@ object FileActions {
                     Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             } catch (_: ActivityNotFoundException) {
-                toast(context, "Откройте Настройки → Приложения → Мои файлы → Доступ ко всем файлам")
+                toast(context, "Откройте Настройки → Приложения → Передача → Доступ ко всем файлам")
             }
         }
     }

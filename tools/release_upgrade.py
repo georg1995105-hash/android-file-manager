@@ -53,6 +53,14 @@ def wait_node(text, timeout=60):
     raise RuntimeError("Release UI did not show expected fixture element: " + text)
 
 
+def enter_local_files():
+    # Storage hub was introduced before the production v61 APK.
+    try:
+        wait_node("Мои файлы", timeout=4)
+    except RuntimeError:
+        tap("Внутренняя память")
+        wait_node("Мои файлы")
+
 def tap(text):
     x, y = wait_node(text)
     adb("shell", "input", "tap", str(x), str(y))
@@ -135,6 +143,7 @@ def main():
     adb("install", args.previous)
     adb("shell", "appops", "set", "--uid", PACKAGE, "MANAGE_EXTERNAL_STORAGE", "allow")
     launch()
+    enter_local_files()
     tap("Заметки")
     tap("Новая заметка")
     tap("Заголовок")
@@ -150,13 +159,14 @@ def main():
     if uid() != original_uid:
         raise RuntimeError("Application UID changed during install-r")
     launch()
+    enter_local_files()
     tap("Заметки")
     tap(TITLE)
     wait_node(BODY)
     report = {"result": "PASS", "previous": previous, "next": following,
               "same_uid": True, "note_title_preserved": True, "note_body_preserved": True,
               "uninstall_performed": False, "data_clear_performed": False,
-              "scope": "empty API-35 emulator; disposable note fixture"}
+              "scope": "empty emulator API " + adb("shell", "getprop", "ro.build.version.sdk") + "; disposable note fixture"}
     Path(args.report).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
 

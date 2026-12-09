@@ -11,6 +11,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.personal.filemanager.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -35,16 +38,10 @@ class OtaUpdater(private val context: Context) {
         const val MAX_APK = 200L * 1024L * 1024L
     }
 
-    // CI signs and publishes APKs to apk-downloads even if GitHub Release publishing fails.
-    // Prefer that channel, with GitHub Releases as a backwards-compatible fallback.
+    // apk-downloads is authoritative: do not wait for a stale or rate-limited Releases API.
+    // Use Releases only if the primary channel failed, and never report up-to-date on that basis.
     suspend fun latest(): OtaRelease? = withContext(Dispatchers.IO) {
-        val direct = runCatching { latestFromDirectBranch() }
-        val releases = runCatching { latestFromReleases() }
-        listOfNotNull(direct.getOrNull(), releases.getOrNull())
-            .maxByOrNull { it.versionCode }?.let { return@withContext it }
-        // The Releases fallback can lag behind the direct channel. Never hide a direct-channel error.
-        if (direct.isSuccess) return@withContext null
-        throw IllegalStateException("Не удалось проверить основной канал обновлений: ${direct.exceptionOrNull()?.message}", direct.exceptionOrNull())
+        chooseOtaRelease(::latestFromDirectBranch, ::latestFromReleases)
     }
 
     private fun latestFromDirectBranch(): OtaRelease? {
@@ -58,8 +55,10 @@ class OtaUpdater(private val context: Context) {
                     it.optBoolean("signature_verified") && !it.optBoolean("debuggable") &&
                     it.optString("abi") == "universal"
             }
-            .maxByOrNull { it.optLong("version_code", -1L) } ?: return null
+            .maxByOrNull { it.optLong("version_code", -1L) }
+            ?: throw SecurityException("Основной канал не содержит подписанного универсального APK")
         val version = record.optLong("version_code", -1L)
+        if (version <= 0) throw SecurityException("Неверная версия APK в метаданных")
         if (version <= BuildConfig.VERSION_CODE.toLong()) return null
         val name = record.optString("file")
         if (!Regex("personal-file-manager-[0-9A-Za-z.]+-release-vc\\d+-universal\\.apk").matches(name))
@@ -137,6 +136,7 @@ class OtaUpdater(private val context: Context) {
                     FileOutputStream(tmp).use { output ->
                         val buffer = ByteArray(32768)
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val n = input.read(buffer)
                             if (n == -1) break
                             bytes += n
@@ -152,7 +152,7 @@ class OtaUpdater(private val context: Context) {
                         output.fd.sync()
                     }
                 }
-                if (bytes < 1024L || (release.size > 0 && bytes != release.size))
+                if (bytes < 1024L || (reportedSize > 0 && bytes != reportedSize))
                     throw SecurityException("APK загружен не полностью")
                 val hash = sha.digest().joinToString("") { "%02x".format(it) }
                 if (hash != release.sha256) throw SecurityException("SHA-256 APK не совпадает")
@@ -299,3 +299,22 @@ class OtaUpdater(private val context: Context) {
 /** A missing modern result permits a separately verified legacy result, not a conflicting result. */
 internal fun <T> otaSingleSigner(modern: Array<T>?, legacy: () -> Array<T>?): T? =
     if (modern.isNullOrEmpty()) legacy()?.singleOrNull() else modern.singleOrNull()
+
+/** The primary channel is current; a successful null result needs no legacy API request. */
+internal fun chooseOtaRelease(primary: () -> OtaRelease?, fallback: () -> OtaRelease?): OtaRelease? {
+    val failure = try {
+        return primary()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        e
+    }
+    try {
+        fallback()?.let { return it }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (e !== failure) failure.addSuppressed(e)
+    }
+    throw IllegalStateException("Не удалось проверить основной канал обновлений: ${failure.message}", failure)
+}

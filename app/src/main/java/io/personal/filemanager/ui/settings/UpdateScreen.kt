@@ -146,6 +146,9 @@ fun UpdateScreen() {
             loading = true
             progress = -1
             message = "Проверка обновлений…"
+            release = null
+            downloaded = null
+            fallback = false
             try {
                 release = updater.latest()
                 downloaded = release?.let { updater.cached(it) }
@@ -170,6 +173,9 @@ fun UpdateScreen() {
             .padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Передача ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
             Text(message, style = MaterialTheme.typography.bodyLarge)
+            if (loading && progress < 0) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
             if (loading && progress >= 0) {
                 LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
                 Text("Загружено: $progress%")

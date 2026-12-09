@@ -32,17 +32,21 @@ CERT=d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7
 for f in "$TMP/old.apk" "dist/${new[0]}"; do
   "$APKSIGNER" verify --print-certs "$f" | grep -Fiq "$CERT"
 done
+if [[ "${1:-}" == "phone" ]]; then
+  python3 tools/release_upgrade.py --previous "$TMP/old.apk" --next "dist/${new[0]}" --certificate-file tools/release-signing.sha256 --report dist/RELEASE_UPGRADE.json
+  exit 0
+fi
 adb install -r "$TMP/old.apk"
 oldInfo=$(adb shell dumpsys package "$PKG")
 grep -q "versionCode=${old[2]} " <<<"$oldInfo"
-uidOld=$(sed -n 's/.*userId=\([0-9]*\).*/\1/p' <<<"$oldInfo" | head -1)
+uidOld=$(adb shell pm list packages -U "$PKG" | sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -1)
 test -n "$uidOld"
 adb shell am start -W -n "$PKG/.MainActivity"
 adb shell am force-stop "$PKG"
 adb install -r "dist/${new[0]}"
 newInfo=$(adb shell dumpsys package "$PKG")
 grep -q "versionCode=${new[2]} " <<<"$newInfo"
-uidNew=$(sed -n 's/.*userId=\([0-9]*\).*/\1/p' <<<"$newInfo" | head -1)
+uidNew=$(adb shell pm list packages -U "$PKG" | sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -1)
 test "$uidOld" = "$uidNew"
 adb shell am start -W -n "$PKG/.MainActivity"
 sleep 3

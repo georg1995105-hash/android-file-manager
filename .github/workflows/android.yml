@@ -197,6 +197,32 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: bash tools/verify_ota_candidate.sh
+      - name: Verify signed Android 17 update and real note persistence
+        if: env.HAS_RELEASE_KEY == 'true' && github.ref == 'refs/heads/feature/compact-create-files-20261110' && github.event_name == 'push'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 37.0
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/verify_ota_candidate.sh phone
+      - name: Preserve signed upgrade proof
+        if: always() && github.ref == 'refs/heads/feature/compact-create-files-20261110'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-ota-upgrade-proof
+          path: |
+            dist/RELEASE_UPGRADE.json
+            ota-activity.txt
+            ota-screen.png
+            release-emulator.log
+            release-emulator.png
+            release-emulator.xml
+          if-no-files-found: warn
       # The signed RELEASE is also published to a plain Git branch.
       # This avoids GitHub Release API permission failures and gives Android a stable direct APK URL.
       - name: Publish verified signed APK to direct-download branch
@@ -209,6 +235,10 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum -c SHA256SUMS.txt
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging ./*universal*.apk > /tmp/pfm-signed-badging.txt
+          grep -Fx "application-label:'Передача'" /tmp/pfm-signed-badging.txt
+          test -s RELEASE_UPGRADE.json
           python3 - <<'PY'
           import json
           from pathlib import Path

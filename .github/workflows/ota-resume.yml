@@ -2,7 +2,7 @@ name: Resume exact signed OTA acceptance
 on:
   push:
     branches: ['feature/compact-create-files-20261110']
-    paths: ['.github/workflows/ota-resume.yml']
+    paths: ['.github/workflows/ota-resume.yml', 'tools/release_upgrade.py']
 permissions:
   actions: read
   contents: write

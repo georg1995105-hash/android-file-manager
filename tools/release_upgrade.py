@@ -70,25 +70,39 @@ def enter_exact_fixture(label, value):
     tap(label)
     time.sleep(1.2)
     adb("shell", "input", "text", value)
-    # Android 17 emulated input sometimes loses its first key while the IME
-    # establishes focus. Detect the actual editable value, repair only that
-    # input artifact, and require exact text before the persistence test.
-    for attempt in range(3):
-        adb("shell", "uiautomator", "dump", WINDOW)
-        tree = ET.fromstring(adb("shell", "cat", WINDOW))
+    # Allow pending key events and Compose redraw to settle before reading.
+    # Verify the actual field, correcting only a missing prefix/suffix of the
+    # synthetic test input (not changing the required persisted value).
+    last = None
+    for attempt in range(16):
+        time.sleep(1.5)
+        try:
+            adb("shell", "uiautomator", "dump", WINDOW)
+            tree = ET.fromstring(adb("shell", "cat", WINDOW))
+        except (RuntimeError, ET.ParseError):
+            continue
         editable = [n for n in tree.iter("node") if n.get("class") == "android.widget.EditText" and n.get("focused") == "true"]
         if len(editable) != 1:
-            raise RuntimeError("Fixture has no uniquely focused editable field")
+            continue
         actual = editable[0].get("text", "")
         if actual == value:
+            print("PASS exact fixture entry:", label, flush=True)
             return
-        if actual == value[1:]:
+        if actual != last:
+            last = actual
+            continue
+        if actual and value.startswith(actual):
+            remaining = value[len(actual):]
+            adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+            time.sleep(.4)
+            adb("shell", "input", "text", remaining[:4])
+        elif actual and value[1:].startswith(actual):
             adb("shell", "input", "keyevent", "KEYCODE_MOVE_HOME")
             time.sleep(.4)
             adb("shell", "input", "text", value[0])
-            time.sleep(.5)
         else:
             raise RuntimeError("Unexpected fixture input: " + repr(actual))
+        last = None
     raise RuntimeError("Could not enter exact fixture: " + value)
 
 def uid():

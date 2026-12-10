@@ -319,10 +319,16 @@ jobs:
               print(f"New signed APK version {code} will be published: {name}")
           PY
 
-          cp "$GITHUB_WORKSPACE"/dist/*.apk .
+          APK_NAME=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["file"])' "$GITHUB_WORKSPACE/dist/RELEASE_IDENTITY.json")
+          [[ "$APK_NAME" =~ ^personal-file-manager-[0-9A-Za-z.]+-release-vc[0-9]+-universal\.apk$ ]]
+          cp "$GITHUB_WORKSPACE/dist/$APK_NAME" "$APK_NAME"
+          cp "$APK_NAME" file-manager-stable.apk
           cp "$GITHUB_WORKSPACE/dist/SHA256SUMS.txt" .
           cp "$GITHUB_WORKSPACE/dist/RELEASE_IDENTITY.json" .
-          git add *.apk SHA256SUMS.txt RELEASE_IDENTITY.json
+          git add -- "$APK_NAME" file-manager-stable.apk SHA256SUMS.txt RELEASE_IDENTITY.json
+          # Both paths must point to the same Git blob, with the metadata in this commit.
+          test "$(git rev-parse ":$APK_NAME")" = "$(git rev-parse :file-manager-stable.apk)"
+          sha256sum --strict -c SHA256SUMS.txt
           if git diff --cached --quiet; then
             echo "Direct-download branch already contains this signed APK."
             exit 0

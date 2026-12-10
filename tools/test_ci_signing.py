@@ -105,7 +105,7 @@ class SigningTest(unittest.TestCase):
         self.env["APK_SIGNER"] = self.executable("apksigner", 'echo "certificate SHA-256 digest: wrong"\n')
         self.executable("adb", "touch adb-called\n")
         self.assertNotEqual(self.run_script("device_tests").returncode, 0)
-        self.assertEqual((self.root / "selected-tag").read_text().strip(), "v0.8.0-debug-build22")
+        self.assertEqual((self.root / "selected-tag").read_text().strip(), "v0.9.0-debug-build25")
         self.assertFalse((self.root / "adb-called").exists())
 
 

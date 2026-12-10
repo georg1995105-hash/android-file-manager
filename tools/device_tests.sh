@@ -26,8 +26,6 @@ on_failure() {
     timeout 15s adb pull "$SHOTS/." device-shots/ >/dev/null 2>&1 || true
   fi
 }
-trap on_failure EXIT
-
 # Ошибка подписи — ошибка сборки, а не повод удалять приложение или чистить данные.
 SIGNING_APKS=("$APK" "$TEST_APK")
 if [ "$DEVICE" = "phone" ]; then
@@ -44,6 +42,8 @@ if [ "$DEVICE" = "phone" ]; then
   SIGNING_APKS+=("${PREV_APKS[0]}")
 fi
 bash tools/check_debug_signatures.sh "${SIGNING_APKS[@]}" || exit 1
+# Failure evidence requires adb; do not use adb at all until all APK signatures pass.
+trap on_failure EXIT
 timeout 90s adb wait-for-device || { echo "::error::Emulator never became available through adb"; exit 1; }
 
 # Headless Pixel Tablet emulators can trigger a system launcher ANR at 2560x1600.

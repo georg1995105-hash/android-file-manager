@@ -52,6 +52,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Release and signing regression tests
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+
       # Существующий ключ не пересоздаётся: cache miss/чужой сертификат останавливают сборку.
       - name: Restore existing debug keystore cache
         uses: actions/cache/restore@v4

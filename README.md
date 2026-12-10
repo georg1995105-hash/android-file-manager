@@ -1,5 +1,8 @@
 # Мои файлы — личный Android-файловый менеджер
 
+> **Актуальный выпуск Передачи / File Pro (10.12.2026): 0.13.15, versionCode 63.** [Скачать актуальный APK](https://raw.githubusercontent.com/georg1995105-hash/android-file-manager/apk-downloads/file-manager-stable.apk) · [OTA identity](https://raw.githubusercontent.com/georg1995105-hash/android-file-manager/apk-downloads/RELEASE_IDENTITY.json) · [актуальные исходники](https://github.com/georg1995105-hash/android-file-manager/tree/feature/compact-create-files-20261110). Эта ветка `main` и GitHub Releases/latest содержат прежнюю линию; не использовать их как источник актуального APK, пока [PR #18](https://github.com/georg1995105-hash/android-file-manager/pull/18) не интегрирован после проверок.
+
+
 Личное приложение для одного владельца (vivo X300 Pro, Android 16), не для Google Play.
 
 - Требования: `PROJECT_SPEC.md` · статус и следующий шаг: `PROJECT_STATUS.md` · история: `CHANGELOG.md`

@@ -1,1 +1,1 @@
-1c0bafea907ab8940b6f0f54392b1229cbf0d7b8586168984cf23fbdd0fe9768  personal-file-manager-0.13.17-release-vc65-universal.apk
+ed84ef8d04f1468edf17fc13d97527286cf9aeede594a6b4c6ac481030437a35  personal-file-manager-0.13.18-release-vc66-universal.apk

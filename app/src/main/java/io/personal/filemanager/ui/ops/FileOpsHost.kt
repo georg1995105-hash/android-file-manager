@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -40,6 +41,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -58,6 +65,7 @@ import io.personal.filemanager.ui.LocalNavigator
 import io.personal.filemanager.data.settings.UiConfig
 import io.personal.filemanager.ui.Routes
 import io.personal.filemanager.ui.appContainer
+import io.personal.filemanager.ui.isTelevisionUi
 import io.personal.filemanager.ui.components.card
 import io.personal.filemanager.ui.components.tvRemoteFocus
 import kotlinx.coroutines.Dispatchers
@@ -273,36 +281,46 @@ fun FileOpsHost(
                 !operations.trash.isInTrash(File(it.path))
         }
         val count = targets.size
+        val what = when {
+            count == 1 -> if (targets.first().isDirectory) "папку" else "файл"
+            targets.none { it.isDirectory } -> pluralRu(count, "файл", "файла", "файлов")
+            targets.all { it.isDirectory } -> pluralRu(count, "папку", "папки", "папок")
+            else -> pluralRu(count, "объект", "объекта", "объектов")
+        }
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
-            title = { Text(if (count == 1) "Удалить файл?" else "Удалить $count файлов?") },
+            title = { Text("Удалить $what?") },
             text = {
                 Text(
-                    (if (count == 1) "«${targets.first().name}»" else "Выбрано: $count объектов") +
-                        if (trashable) "\nВ корзине файлы можно восстановить. Безвозвратное удаление отменить нельзя."
-                        else "\nБезвозвратное удаление нельзя отменить.",
+                    (if (count == 1) "«${targets.first().name}»\n" else "") +
+                        (if (trashable) "Файлы и папки можно восстановить из корзины. " else "") +
+                        "Безвозвратное удаление нельзя отменить.",
+                    color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
+                val cancel = remember { FocusRequester() }
+                val inputMode = LocalInputModeManager.current
+                val tv = isTelevisionUi()
+                LaunchedEffect(targets) {
+                    if (tv) inputMode.requestInputMode(InputMode.Keyboard)
+                    cancel.requestFocus()
+                }
+                // First in traversal order even if the device defers initial focus.
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DeleteAction("Отмена", modifier = Modifier.focusRequester(cancel)) { deleteTargets = null }
+                    if (trashable) DeleteAction("В корзину") {
+                        deleteTargets = null
+                        operations.moveToTrash(targets.map { it.path })
+                    }
+                    DeleteAction("Удалить навсегда", permanent = true) {
                         deleteTargets = null
                         operations.deletePermanently(targets.map { it.path })
-                    }) {
-                        Text("Удалить навсегда", color = MaterialTheme.colorScheme.error)
-                    }
-                    if (trashable) {
-                        TextButton(onClick = {
-                            deleteTargets = null
-                            operations.moveToTrash(targets.map { it.path })
-                        }) {
-                            Text("В корзину", color = AppColors.Accent)
-                        }
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = { deleteTargets = null }) { Text("Отмена") } },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         )
     }
@@ -335,6 +353,27 @@ fun FileOpsHost(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         )
     }
+}
+
+@Composable
+private fun DeleteAction(
+    label: String,
+    modifier: Modifier = Modifier,
+    permanent: Boolean = false,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    TextButton(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.tvRemoteFocus(shape),
+        shape = shape,
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = if (!focused) Color.Transparent else if (permanent) colors.error else colors.primary,
+            contentColor = if (focused) colors.onPrimary else if (permanent) colors.error else colors.onSurface,
+        ),
+    ) { Text(label) }
 }
 
 private fun describe(targets: List<FileEntry>): String =

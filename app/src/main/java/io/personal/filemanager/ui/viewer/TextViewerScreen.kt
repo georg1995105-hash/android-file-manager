@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.focus.onFocusChanged
+import io.personal.filemanager.ui.isTelevisionUi
+import io.personal.filemanager.ui.components.tvRemoteFocus
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -102,7 +107,7 @@ internal fun insertAtSelection(value: TextFieldValue, inserted: String): TextFie
     return TextFieldValue(result, selection = TextRange(begin + inserted.length))
 }
 
-class TextViewerViewModel(private val path: String, private val allowDraft: Boolean = false) : ViewModel() {
+internal class TextViewerViewModel(private val path: String, private val allowDraft: Boolean, private val storage: TextMarks) : ViewModel() {
     private val _result = MutableStateFlow<TextResult?>(null)
     val result: StateFlow<TextResult?> = _result.asStateFlow()
 
@@ -119,6 +124,9 @@ class TextViewerViewModel(private val path: String, private val allowDraft: Bool
     var message by mutableStateOf<String?>(null)
         private set
 
+    var marks by mutableStateOf(emptyList<TextRange>())
+        private set
+    private var savedMarks = emptyList<TextRange>()
     private var savedText = ""
     private var snapshot: TextFileEditor.Snapshot? = null
     val modified: Boolean get() = content.text != savedText
@@ -140,8 +148,11 @@ class TextViewerViewModel(private val path: String, private val allowDraft: Bool
             val r = TextLoader.load(file)
             val original = (r as? TextResult.Ok)?.text
             val snap = if (r is TextResult.Ok && !r.truncated) TextFileEditor.snapshot(file, r.charsetName) else null
+            val loadedMarks = snap?.let { storage.read(it.sha256, original.orEmpty().length) }.orEmpty()
             val blocks = original?.lines()?.chunked(LINES_PER_CHUNK) { it.joinToString("\n") }.orEmpty()
             withContext(Dispatchers.Main) {
+                savedMarks = loadedMarks
+                marks = loadedMarks
                 chunks = blocks
                 savedText = original.orEmpty()
                 content = TextFieldValue(savedText)
@@ -149,6 +160,28 @@ class TextViewerViewModel(private val path: String, private val allowDraft: Bool
                 _result.value = r
             }
         }
+    }
+
+    fun toggleMark() {
+        val range = content.selection
+        if (!canEdit || busy || range.collapsed) return
+        val normalized = TextRange(range.min, range.max)
+        val removing = normalized in marks
+        val others = marks.filterNot { it.min < range.max && range.min < it.max }
+        marks = if (removing) others else (others + normalized).sortedBy { it.min }
+        if (!modified && snapshot != null) {
+            savedMarks = marks
+            storage.write(checkNotNull(snapshot).sha256, marks)
+        }
+        message = when {
+            modified -> "Метки применятся после сохранения файла"
+            removing -> "Метка снята"
+            else -> "Нажмите на выделенный фрагмент, чтобы скопировать"
+        }
+    }
+
+    fun select(range: TextRange) {
+        content = content.copy(selection = range, composition = null)
     }
 
     fun edit() {
@@ -162,6 +195,7 @@ class TextViewerViewModel(private val path: String, private val allowDraft: Bool
             message = "Максимальный размер редактируемого файла — 12 МБ"
             return
         }
+        marks = shiftMarks(content.text, value.text, marks)
         content = value
         message = null
     }
@@ -172,6 +206,7 @@ class TextViewerViewModel(private val path: String, private val allowDraft: Bool
         val charset = snapshot?.charsetName ?: if (isNew) "UTF-8" else return
         val problem = TextFileEditor.validationError(candidate.text, charset)
         if (problem != null) { message = problem; return }
+        marks = shiftMarks(content.text, candidate.text, marks)
         content = candidate
         message = null
     }
@@ -179,6 +214,7 @@ class TextViewerViewModel(private val path: String, private val allowDraft: Bool
     fun showMessage(value: String) { message = value }
 
     fun discard() {
+        marks = savedMarks
         content = TextFieldValue(savedText)
         editing = false
         message = null
@@ -198,6 +234,7 @@ class TextViewerViewModel(private val path: String, private val allowDraft: Bool
                 message = "Не удалось форматировать: $problem"
                 return
             }
+            marks = shiftMarks(content.text, pretty, marks)
             content = content.copy(text = pretty, selection = TextRange(pretty.length))
             message = "JSON отформатирован. Для записи нажмите «Сохранить»."
         } else {
@@ -223,6 +260,8 @@ class TextViewerViewModel(private val path: String, private val allowDraft: Bool
             when (outcome) {
                 is TextFileEditor.Result.Saved -> {
                     snapshot = outcome.snapshot
+                    savedMarks = marks
+                    storage.write(outcome.snapshot.sha256, marks)
                     isNew = false
                     savedText = textToSave
                     val newResult = TextResult.Ok(
@@ -256,13 +295,27 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
     val navigator = LocalNavigator.current
     val context = LocalContext.current
     val vm = appViewModel(key = (if (autoEdit) "edit-" else "text-") + path) {
-        TextViewerViewModel(path, allowDraft = autoEdit)
+        TextViewerViewModel(path, allowDraft = autoEdit, storage = TextMarks(context.applicationContext, path))
     }
     val result by vm.result.collectAsStateWithLifecycle()
     val file = remember(path) { File(path) }
     val extension = file.extension.lowercase()
     val entry = remember(path) { FileEntry.from(file) }
-    val mono = extension in monospaceExtensions
+    val tv = isTelevisionUi()
+    var mono by remember(path) { mutableStateOf(extension in monospaceExtensions) }
+    var selecting by remember(path) { mutableStateOf(false) }
+    var extending by remember(path) { mutableStateOf(false) }
+    var showMarks by remember(path) { mutableStateOf(false) }
+    var more by remember(path) { mutableStateOf(false) }
+    var line by remember(path) { mutableStateOf(0) }
+    var focused by remember(path) { mutableStateOf(false) }
+    val actions = remember { FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val starts by androidx.compose.runtime.produceState<IntArray?>(null, result, tv) {
+        value = null
+        val text = (result as? TextResult.Ok)?.text
+        if (tv && text != null) value = withContext(Dispatchers.Default) { lineStarts(text) }
+    }
     var confirmDiscard by remember { mutableStateOf(false) }
     var confirmEmpty by remember { mutableStateOf(false) }
     val fileOps = LocalFileOps.current
@@ -275,8 +328,8 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
     val onSaved = { operations.rescan(listOf(path)); FileActions.toast(context, "Файл сохранён") }
 
     fun pasteFromClipboard() {
-        val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
         val pasted = try {
+            val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
             if (clip == null || clip.itemCount == 0) null
             else clip.getItemAt(0).coerceToText(context)?.toString()
         } catch (_: Exception) { null }
@@ -284,29 +337,51 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
         else vm.paste(pasted)
     }
 
-    fun copyAll() {
-        val displayed = (result as? TextResult.Ok) ?: return
-        // Не называем «всем файлом» отрывок, если просмотр большого файла ограничен.
-        val contents = if (vm.editing) vm.content.text else displayed.text
-        try {
-            val clipboard = context.getSystemService(ClipboardManager::class.java)
-            if (clipboard == null) {
-                vm.showMessage("Буфер обмена недоступен")
-                return
-            }
+    fun copyText(contents: String, message: String, verify: Boolean = false): Boolean {
+        if (contents.isEmpty()) {
+            vm.showMessage("Нет текста для копирования")
+            return false
+        }
+        return try {
+            val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
             clipboard.setPrimaryClip(ClipData.newPlainText(file.name, contents))
-            FileActions.toast(
-                context,
-                if (!vm.editing && displayed.truncated) "Скопирована только отображаемая часть"
-                else "Весь текст скопирован",
-            )
+            if (verify) {
+                val clip = clipboard.primaryClip
+                check(clip != null && clip.itemCount > 0 && clip.getItemAt(0).text?.toString() == contents)
+            }
+            FileActions.toast(context, message)
+            true
         } catch (_: Exception) {
-            vm.showMessage("Android не смог скопировать такой объём текста. Используй «Поделиться».")
+            vm.showMessage("Не удалось скопировать. Попробуйте выбрать меньший фрагмент.")
+            false
         }
     }
+
+    fun copyAll() {
+        val displayed = result as? TextResult.Ok ?: return
+        copyText(vm.content.text, if (!vm.editing && displayed.truncated) "Скопирована только отображаемая часть"
+            else "Весь текст скопирован")
+    }
+    fun selectText(range: TextRange) {
+        vm.select(range)
+        selecting = true
+        extending = true
+    }
+    fun copySelection(cut: Boolean) {
+        val value = vm.content
+        val range = value.selection
+        if (range.collapsed || vm.busy || (cut && !vm.canEdit)) return
+        if (copyText(value.text.substring(range.min, range.max), "Выделенный текст скопирован", verify = cut) && cut) {
+            vm.edit()
+            vm.change(insertAtSelection(value, ""))
+            selecting = false
+            extending = false
+        }
+    }
+
     val editorFocus = remember { FocusRequester() }
-    LaunchedEffect(vm.editing) {
-        if (vm.editing) editorFocus.requestFocus()
+    LaunchedEffect(vm.editing, selecting) {
+        if (vm.editing || selecting) editorFocus.requestFocus()
     }
 
     LaunchedEffect(autoEdit, result) {
@@ -315,7 +390,15 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
 
     fun leaveEditor() {
         if (vm.busy) return
-        if (!vm.editing) navigator.back()
+        if (selecting) {
+            if (!vm.editing) starts?.let {
+                val pos = it.binarySearch(vm.content.selection.min)
+                line = if (pos >= 0) pos else -pos - 2
+            }
+            selecting = false
+            extending = false
+            vm.select(TextRange(vm.content.selection.end))
+        } else if (!vm.editing) navigator.back()
         else if (vm.isNew) {
             if (vm.modified) confirmDiscard = true else navigator.back()
         } else if (vm.modified) confirmDiscard = true
@@ -334,7 +417,7 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
         }
     }
 
-    BackHandler(enabled = vm.editing) { leaveEditor() }
+    BackHandler(enabled = vm.editing || selecting) { leaveEditor() }
 
     if (confirmDiscard) {
         AlertDialog(
@@ -367,13 +450,62 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
         )
     }
 
+    if (showMarks) AlertDialog(
+        onDismissRequest = { showMarks = false },
+        title = { Text("Моно · нажмите для копирования") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                items(vm.marks) { mark ->
+                    val marked = vm.content.text.substring(mark.min, mark.max)
+                    Row(Modifier.fillMaxWidth()) {
+                        TextButton(onClick = {
+                            if (copyText(marked, "Фрагмент скопирован")) showMarks = false
+                        }, modifier = Modifier.weight(1f).tvRemoteFocus()) {
+                            Text(marked, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        TextButton(onClick = {
+                            vm.select(mark)
+                            vm.toggleMark()
+                            if (vm.marks.isEmpty()) showMarks = false
+                        }, modifier = Modifier.tvRemoteFocus()) { Text("Снять") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showMarks = false }) { Text("Закрыть") } },
+    )
+    if (more) AlertDialog(
+        onDismissRequest = { more = false },
+        title = { Text("Действия с текстом") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                @Composable fun action(label: String, run: () -> Unit) {
+                    TextButton(onClick = { more = false; run() }, modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
+                        Text(label)
+                    }
+                }
+                action(if ((result as? TextResult.Ok)?.truncated == true) "Копировать часть" else "Копировать всё") { copyAll() }
+                action("Выделить всё") { selectText(TextRange(0, vm.content.text.length)) }
+                action(if (mono) "Обычный шрифт" else "Моноширинный шрифт") { mono = !mono }
+                if (vm.editing && extension == "json") action("Формат JSON") { vm.formatJson() }
+                if (!vm.isNew) {
+                    action("Поделиться файлом") { FileActions.share(context, listOf(FileEntry.from(file))) }
+                    action("Открыть в другом приложении") { FileActions.openExternally(context, entry) }
+                    if (vm.editing) action("Удалить файл") { deleteAction() }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { more = false }) { Text("Закрыть") } },
+    )
+
     Column(Modifier.fillMaxSize()) {
         val ok = result as? TextResult.Ok
         ScreenTopBar(
             title = file.name,
             subtitle = if (vm.isNew) "Новый файл • не сохранён" else ok?.let {
                 "${it.charsetName} • ${formatSize(it.totalBytes)}" +
-                    if (it.truncated) " • показано начало" else if (vm.editing) " • редактор" else ""
+                    (if (it.truncated) " • показано начало" else if (vm.editing) " • редактор" else "") +
+                    (if (!tv) "" else if (selecting) (if (extending) " • ← → выделение   OK — действия" else " • ← → курсор   OK — действия") else if (vm.editing) " • OK — действия" else " • ↑↓ строки   OK — копировать   → действия")
             },
             onBack = { leaveEditor() },
             actions = {
@@ -382,7 +514,7 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
                         Icon(Icons.Filled.Save, contentDescription = "Сохранить")
                     }
                 } else if (vm.canEdit) {
-                    IconButton(onClick = { vm.edit() }) {
+                    IconButton(onClick = { selecting = false; extending = false; vm.edit() }) {
                         Icon(Icons.Filled.Edit, contentDescription = "Редактировать")
                     }
                 }
@@ -398,20 +530,50 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
                     "Его нельзя показать как текст. Откройте в подходящем приложении или отправьте.",
                     action = { Button(onClick = { FileActions.openExternally(context, entry) }) { Text("Открыть в другом приложении") } },
                 )
-                is TextResult.Ok -> if (vm.editing) {
+                is TextResult.Ok -> if (vm.editing || selecting) {
                     BasicTextField(
                         value = vm.content,
-                        onValueChange = vm::change,
-                        modifier = Modifier.fillMaxSize().focusRequester(editorFocus).padding(horizontal = 16.dp, vertical = 12.dp),
+                        readOnly = !vm.editing || vm.busy,
+                        onValueChange = {
+                            // Android TV collapses selection on focus loss to the action row.
+                            if (!tv || focused || it.text != vm.content.text || !it.selection.collapsed) {
+                                if (vm.editing) vm.change(it) else vm.select(it.selection)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize().focusRequester(editorFocus)
+                            .onFocusChanged { focused = it.isFocused }
+                            .onPreviewKeyEvent { key ->
+                                if (!tv) return@onPreviewKeyEvent false
+                                when (key.key) {
+                                    Key.DirectionCenter, Key.Enter -> {
+                                        if (key.key == Key.Enter && vm.editing && !selecting) return@onPreviewKeyEvent false
+                                        if (key.type == KeyEventType.KeyDown) { focused = false; actions.requestFocus() }
+                                        true
+                                    }
+                                    Key.DirectionLeft, Key.DirectionRight -> {
+                                        if (!selecting) return@onPreviewKeyEvent false
+                                        if (key.type == KeyEventType.KeyDown) vm.select(moveTextEdge(
+                                            vm.content.text, vm.content.selection, if (key.key == Key.DirectionLeft) -1 else 1, extending))
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }.tvRemoteFocus().padding(horizontal = 16.dp, vertical = 12.dp),
                         textStyle = TextStyle(
                             color = AppColors.TextPrimary,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = if (mono || !tv) FontFamily.Monospace else FontFamily.Default,
                             fontSize = 14.sp,
                             lineHeight = 21.sp,
                         ),
                         cursorBrush = SolidColor(AppColors.Accent),
                         visualTransformation = syntax,
                     )
+                } else if (tv) {
+                    val offsets = starts
+                    if (offsets == null) LoadingBox()
+                    else TvTextReader(r.text, offsets, mono, syntax, line, { line = it },
+                        { range -> copyText(r.text.substring(range.min, range.max), "Строка скопирована") },
+                        ::selectText, actions, vm.marks)
                 } else {
                     TextBody(vm.chunks, r, mono, syntax)
                 }
@@ -437,7 +599,59 @@ fun TextViewerScreen(path: String, autoEdit: Boolean = false) {
                 .card(RoundedCornerShape(18.dp))
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
-            if (vm.editing) {
+            if (tv && ok != null) {
+                val range = vm.content.selection
+                val offsets = starts
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    @Composable fun tool(label: String, first: Boolean = false, run: () -> Unit) {
+                        TextButton(onClick = run, enabled = !vm.busy,
+                            modifier = (if (first) Modifier.focusRequester(actions) else Modifier).tvRemoteFocus()) {
+                            Text(label, fontSize = 14.sp)
+                        }
+                    }
+                    if (!vm.editing && !selecting) {
+                        tool("Выделить", true) {
+                            if (offsets != null) selectText(lineSelection(ok.text, offsets, line.coerceIn(offsets.indices)))
+                        }
+                        if (vm.canEdit) tool("Редактировать") {
+                            vm.select(TextRange(offsets?.getOrNull(line) ?: 0))
+                            vm.edit()
+                        }
+                        if (vm.marks.isNotEmpty()) tool("Моно · ${vm.marks.size}") { showMarks = true }
+                        tool(if (ok.truncated) "Копировать часть" else "Копировать всё") { copyAll() }
+                    } else {
+                        if (!range.collapsed) {
+                            tool("Копировать", true) { copySelection(false) }
+                            if (vm.canEdit) {
+                                tool("Вырезать") { copySelection(true) }
+                                tool(if (TextRange(range.min, range.max) in vm.marks) "Снять моно" else "Моно") {
+                                    vm.toggleMark()
+                                    if (selecting) leaveEditor()
+                                }
+                            }
+                        }
+                        tool(if (extending) "Двигать курсор" else "Выделять ← →", range.collapsed) {
+                            if (extending) vm.select(TextRange(range.min))
+                            extending = !extending
+                            selecting = true
+                            editorFocus.requestFocus()
+                        }
+                        if (vm.editing) {
+                            if (range.collapsed) tool("Клавиатура") {
+                                selecting = false
+                                extending = false
+                                editorFocus.requestFocus()
+                                keyboard?.show()
+                            }
+                            tool("Вставить") { pasteFromClipboard() }
+                            tool("Сохранить") { saveAction() }
+                        }
+                        tool(if (selecting) "Готово" else "Отмена") { leaveEditor() }
+                    }
+                    tool("Ещё") { more = true }
+                }
+            } else if (vm.editing) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

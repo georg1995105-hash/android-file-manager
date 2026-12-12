@@ -118,7 +118,6 @@ class TvNavigationTest {
             }
             remoteCenterOnDescription("Удалить «${target.name}»")
             rule.onNodeWithText("Удалить файл?").assertExists()
-            rule.onNodeWithText("Отмена").performSemanticsAction(SemanticsActions.RequestFocus)
             rule.onNodeWithText("Отмена").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
             assertTrue(target.exists())
             remoteCenterOnDescription("Удалить «${target.name}»")

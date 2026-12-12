@@ -17,7 +17,9 @@ class TransferIntegrationTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val manager = TransferManager(context)
         val fixtures = File(context.cacheDir, "transfer-integration-${System.nanoTime()}").apply { mkdirs() }
-        val original = manager.receivedDirectory.listFiles()?.toSet().orEmpty()
+        val name = "fixture-${System.nanoTime()}"
+        val copies = listOf(File(manager.receivedDirectory, "$name.apk"), File(manager.receivedDirectory, "$name (1).apk"))
+        check(copies.none { it.exists() })
         try {
             manager.start()
             withTimeout(15000) { while (!manager.state.value.running) { delay(100); if (manager.state.value.message.startsWith("Не удалось")) error(manager.state.value.message) } }
@@ -31,19 +33,21 @@ class TransferIntegrationTest {
             // Подключение без подтверждения (решение владельца): токен выдаётся сразу.
             withTimeout(15000) { client.pair("", "Integration fixture") }
             val data = ByteArray(2 * 1024 * 1024 + 23) { (it % 251).toByte() }
-            val file = File(fixtures, "fixture.apk").apply { writeBytes(data) }
+            val file = File(fixtures, "$name.apk").apply { writeBytes(data) }
             manager.share(listOf(file))
             withTimeout(15000) { while (manager.selectedFiles().isEmpty()) delay(100) }
-            withTimeout(60000) { client.send(manager.selectedFiles().single()) {} }
+            val receipt = withTimeout(60000) { requireNotNull(client.send(manager.selectedFiles().single()) {}) }
+            assertFalse(receipt.item.canDelete) // staging/cache is never a user original
+
             val remote = client.api("/files").getJSONArray("files").getJSONObject(0)
             client.receive(remote, manager) {}
-            val results = manager.receivedDirectory.listFiles()!!.filter { it !in original }.flatMap { it.walkTopDown().filter(File::isFile).toList() }
+            val results = copies.filter { it.isFile }
             assertEquals(2, results.size)
             results.forEach { assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(data), MessageDigest.getInstance("SHA-256").digest(it.readBytes())) }
         } finally {
             manager.stop()
             fixtures.deleteRecursively()
-            manager.receivedDirectory.listFiles()?.filter { it !in original }?.forEach { it.deleteRecursively() }
+            copies.forEach { it.delete() }
         }
     }
 
@@ -88,7 +92,7 @@ class TransferIntegrationTest {
             val id = org.json.JSONObject(request("POST", "/offer", offer.toString().toByteArray(), auth)).getString("id")
             val uploaded = org.json.JSONObject(request("PUT", "/upload/$id", expected, auth + ("X-Offset" to "0")))
             assertEquals(expected.size.toLong(), uploaded.getLong("offset"))
-            request("POST", "/upload/$id", headers = auth)
+            assertFalse(org.json.JSONObject(request("POST", "/upload/$id", headers = auth)).has("sha256"))
             // Retrying a lost completion acknowledgement must not publish a duplicate.
             request("POST", "/upload/$id", headers = auth)
             assertTrue(org.json.JSONObject(request("GET", "/upload/$id", headers = auth)).getBoolean("done"))

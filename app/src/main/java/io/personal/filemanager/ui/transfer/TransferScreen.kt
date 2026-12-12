@@ -43,19 +43,19 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
     val scope=rememberCoroutineScope()
     var preparing by remember { mutableStateOf(false) }
     var shareChoice by remember(incomingShared) { mutableStateOf(incomingShared.isNotEmpty()) }
-    fun choose(uris:List<Uri>) {
+    fun choose(uris:List<Uri>, fromPicker: Boolean = false) {
         if(uris.isEmpty() || preparing)return
         preparing=true
         scope.launch {
             try {
-                val files=withContext(Dispatchers.IO){LocalShareFiles.stage(context,uris.take(100))}
+                val files=withContext(Dispatchers.IO){LocalShareFiles.stage(context,uris.take(100), fromPicker)}
                 manager.share(files)
             }catch(e:CancellationException){throw e}
             catch(e:Exception){manager.message(e.message?:"Не удалось прочитать файлы")}
             finally { preparing=false }
         }
     }
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){choose(it)}
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){choose(it, fromPicker = true)}
     val start = {
         runCatching { context.startForegroundService(Intent(context, TransferService::class.java)) }
             .onFailure { manager.message(it.message ?: "Ошибка запуска") }

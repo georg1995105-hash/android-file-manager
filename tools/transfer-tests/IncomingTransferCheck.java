@@ -60,6 +60,7 @@ public class IncomingTransferCheck {
             }
             reject(() -> IncomingTransfer.validatePath("folder/../escape"));
             reject(() -> IncomingTransfer.validatePath("/absolute"));
+            reject(() -> IncomingTransfer.validatePath(".STAGING/report.bin"));
             IncomingTransfer cancelled = new IncomingTransfer(staging, target, "cancelled", 0, hash(new byte[0]), 0);
             cancelled.close(); cancelled.close(); reject(cancelled::finish);
             try (var contents = Files.list(staging)) { check(contents.count() == 0); }

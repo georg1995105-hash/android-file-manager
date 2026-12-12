@@ -12,6 +12,7 @@ internal class TransferPeerSession {
     var client by mutableStateOf<TransferClient?>(null)
     var connectedName by mutableStateOf("")
     var files by mutableStateOf<List<JSONObject>>(emptyList())
+    var receipts by mutableStateOf<List<TransferReceipt>>(emptyList())
     var message by mutableStateOf("")
     var job by mutableStateOf<Job?>(null)
     var busy by mutableStateOf(false)
@@ -19,6 +20,7 @@ internal class TransferPeerSession {
     fun cancel() {
         job?.cancel()
         client?.cancel()
+        receipts = emptyList()
         client = null
         files = emptyList()
         connectedName = ""

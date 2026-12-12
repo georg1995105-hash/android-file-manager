@@ -121,7 +121,12 @@ public final class IncomingTransfer implements AutoCloseable {
         try (FileChannel channel = FileChannel.open(staging, StandardOpenOption.WRITE)) { channel.force(true); }
         Path delivery = grouped ? destination : Files.createDirectory(destination.resolve(UUID.randomUUID().toString()));
         Path file = delivery.resolve(name);
-        Files.createDirectories(file.getParent());
+        Path parent = delivery;
+        for (Path part : delivery.relativize(file.getParent())) {
+            parent = parent.resolve(part);
+            if (!Files.exists(parent, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(parent);
+            if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid destination");
+        }
         try {
             // Both directories must be on the same filesystem. Fail closed if atomic move unsupported.
             synchronized (IncomingTransfer.class) {
@@ -149,6 +154,7 @@ public final class IncomingTransfer implements AutoCloseable {
     public static void validatePath(String path) throws IOException {
         if (path == null || path.length() > 2000) throw new IOException("Invalid relative path");
         String[] parts = path.split("/", -1);
+        if (parts[0].equalsIgnoreCase(".staging")) throw new IOException("Reserved transfer directory");
         if (parts.length > 16) throw new IOException("Folder depth limit");
         for (String part : parts) validateName(part);
     }

@@ -22,7 +22,21 @@ internal object LocalShareFiles {
             ?.forEach { it.delete() }
         cleaned = true
     }
-    suspend fun stage(context:Context,uris:List<Uri>):List<File> {
+    // Only the system picker may identify a local original. Never interpret an incoming
+    // ACTION_SEND URI, display name or arbitrary provider path as authority to delete.
+    private fun localDocument(context: Context, uri: Uri): File? = runCatching {
+        require(uri.authority == "com.android.externalstorage.documents")
+        require(android.provider.DocumentsContract.isDocumentUri(context, uri))
+        val id = android.provider.DocumentsContract.getDocumentId(uri)
+        require(id.startsWith("primary:"))
+        val root = android.os.Environment.getExternalStorageDirectory().canonicalFile
+        val file = File(root, id.removePrefix("primary:"))
+        require(file.canonicalFile == file && file.toPath().startsWith(root.toPath()))
+        require(file.isFile && file.canRead())
+        file
+    }.getOrNull()
+
+    suspend fun stage(context:Context,uris:List<Uri>, fromPicker: Boolean = false):List<File> {
         require(uris.size in 1..100)
         cleanAfterProcessRestart(context)
         val root=File(context.cacheDir,"transfer-selected").apply { check(isDirectory || mkdirs()) }
@@ -31,6 +45,7 @@ internal object LocalShareFiles {
             return uris.mapIndexed { index,uri ->
                 currentCoroutineContext().ensureActive()
                 require(uri.scheme=="content")
+                if (fromPicker) localDocument(context, uri)?.let { return@mapIndexed it }
                 val resolver=context.contentResolver
                 val name=resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else null}
                     ?.takeIf{FileSystemRepository.validateName(it)==null && !it.startsWith(".") && !it.contains('\\')}

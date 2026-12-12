@@ -9,7 +9,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.*
 
 /** Native Android/TV client of exactly the same API used by the browser. */
-class TransferClient(address: String, private val pin: String? = null) {
+class TransferClient(address: String, internal val pin: String? = null) {
     val base: String
     private val host: String
     private val port: Int
@@ -52,7 +52,7 @@ class TransferClient(address: String, private val pin: String? = null) {
             sslSocketFactory = pinnedFactory
             // The exact certificate pin, approved by the user, replaces hostname PKI for numeric LAN addresses.
             hostnameVerifier = HostnameVerifier { name, _ -> name == host }
-            instanceFollowRedirects = false; connectTimeout = 10_000; readTimeout = 30_000
+            instanceFollowRedirects = false; connectTimeout = 10_000; readTimeout = if (path.startsWith("/verify/")) 600_000 else 30_000
             requestMethod = method; useCaches = false
             if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
             active = this
@@ -87,9 +87,10 @@ class TransferClient(address: String, private val pin: String? = null) {
         }
         error("Подключение не подтверждено")
     }
-    suspend fun send(item: TransferManager.Shared, progress: (String) -> Unit) {
+    suspend fun send(item: TransferManager.Shared, progress: (String) -> Unit): TransferReceipt? {
         require(item.size == item.file.length() && item.modified == item.file.lastModified()) { "Файл изменился" }
         val key = api("/offer", "POST", JSONObject().put("name", item.name).put("size", item.size).put("sha256", item.hash).put("batch", batch)).getString("id")
+        require(key.matches(Regex("[a-f0-9]{64}")))
         try {
             var accepted = false
             for (attempt in 0 until 300) {
@@ -127,17 +128,24 @@ class TransferClient(address: String, private val pin: String? = null) {
                     check(acknowledged); offset += count; progress("${item.name}: $offset / ${item.size}")
                 }
             }
+            var result: JSONObject? = null
             for (attempt in 0..4) {
                 currentCoroutineContext().ensureActive()
-                try { api("/upload/$key", "POST"); break }
+                try { result = api("/upload/$key", "POST"); break }
                 catch (e: Exception) {
                     if (e is CancellationException || attempt == 4) throw e
                     // A previous peer may have finished the file even if the reply was lost.
-                    if (runCatching { api("/upload/$key").getBoolean("done") }.getOrDefault(false)) break
+                    result = runCatching { api("/upload/$key") }.getOrNull()
+                    if (result?.optBoolean("done") == true) break
                     delay(retryDelay(attempt))
                 }
             }
-            progress("Получен и проверен: ${item.name}")
+            val confirmed = result?.let {
+                it.optString("id") == key && it.optString("sha256") == item.hash &&
+                    it.optLong("size", -1L) == item.size && it.optBoolean("done")
+            } == true
+            progress(if (confirmed) "Получен и проверен: ${item.name}" else "Отправлен: ${item.name}")
+            return if (confirmed) TransferReceipt(item, key) else null
         } catch (e: Exception) {
             runCatching { api("/upload/$key", "DELETE") }
             throw e

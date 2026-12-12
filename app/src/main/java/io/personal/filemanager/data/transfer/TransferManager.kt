@@ -12,7 +12,6 @@ import org.json.JSONArray
 import java.io.*
 import java.net.NetworkInterface
 import java.nio.file.Files
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 
@@ -33,8 +32,13 @@ class TransferManager(private val context: Context) {
     private val lock = Any()
     private data class Pairing(val name: String, val expires: Long, var token: String? = null)
     private data class Upload(val owner: String, val name: String, val size: Long, val hash: String, val batch: String,
-        var receiver: IncomingTransfer? = null, @Volatile var done: Boolean = false, var finishedAt: Long = 0)
-    data class Shared(val file: File, val name: String, val size: Long, val modified: Long, val hash: String)
+        val native: Boolean, var saved: File? = null, var receiver: IncomingTransfer? = null, @Volatile var done: Boolean = false, var finishedAt: Long = 0)
+    data class Shared(val file: File, val name: String, val size: Long, val modified: Long, val hash: String) {
+        internal var original: FileStamp? = null
+        val canDelete get() = original != null
+        internal fun unchanged() = canDelete && file.length() == size && file.lastModified() == modified &&
+            file.stamp() == original
+    }
     private val pairs = ConcurrentHashMap<String, Pairing>()
     private val sessions = ConcurrentHashMap<String, Long>()
     private val batches = ConcurrentHashMap<String, String>()
@@ -69,13 +73,17 @@ class TransferManager(private val context: Context) {
                 synchronized(lock) {
                     if (requestedGeneration != generation || browserServer != null) return@launch
                     File(context.filesDir, "transfer-staging").deleteRecursively()
-                    stagingDirectory.deleteRecursively()
-                    val browser = LocalHttpsServer(javax.net.ServerSocketFactory.getDefault(), ::handle)
+                    val staging = stagingDirectory
+                    if (!Files.isSymbolicLink(staging.toPath())) {
+                        val partial = Regex("incoming-[0-9]+[.]part")
+                        staging.listFiles()?.filter { it.isFile && partial.matches(it.name) }?.forEach { it.delete() }
+                    }
+                    val browser = LocalHttpsServer(javax.net.ServerSocketFactory.getDefault()) { request, out -> handle(request, out, false) }
                     browserServer = browser
                     // QR/browser reception must work even on TVs with a broken vendor AndroidKeyStore.
                     val tlsResult = runCatching {
                         val (tls, fingerprint) = TransferTls.context()
-                        LocalHttpsServer(tls.serverSocketFactory, ::handle) to fingerprint
+                        LocalHttpsServer(tls.serverSocketFactory) { request, out -> handle(request, out, true) } to fingerprint
                     }
                     val listener = tlsResult.getOrNull()?.first
                     val fingerprint = tlsResult.getOrNull()?.second.orEmpty()
@@ -166,6 +174,7 @@ class TransferManager(private val context: Context) {
     fun cancel(id: String) = approve(id, false)
     fun share(files: List<File>) {
         synchronized(lock) {
+            peerSession.receipts = emptyList()
             shareJob?.cancel()
             val snapshot = generation
             val selection = ++shareGeneration
@@ -185,15 +194,18 @@ class TransferManager(private val context: Context) {
                             if (found.size >= 1000) error("За один раз можно выбрать до 1000 файлов")
                             val f = path.toFile()
                             val size = f.length(); val modified = f.lastModified()
-                            val hash = digest(f) { request.ensureActive() }
+                            val stamp = if (!path.startsWith(context.cacheDir.toPath()) && f.parentFile?.canWrite() == true)
+                                f.stamp() else null
+                            val hash = fileHashes(f) { request.ensureActive() }.first
                             check(size == f.length() && modified == f.lastModified()) { "Файл изменился: ${f.name}" }
                             val relative = if (root.isDirectory) root.name + "/" + rootPath.relativize(path) else root.name
-                            found[id()] = Shared(f, relative, size, modified, hash)
+                            found[id()] = Shared(f, relative, size, modified, hash).apply { original = stamp }
                         }
                     }
                 }
                 synchronized(lock) {
                     check(snapshot == generation && selection == shareGeneration && request.isActive) { "Сеанс остановлен" }
+                    peerSession.receipts = emptyList()
                     shared.clear(); shared.putAll(found); tickets.clear()
                     mutable.value = mutable.value.copy(shared = shared.size, message = "Доступны только выбранные файлы: ${shared.size}")
                 }
@@ -202,13 +214,44 @@ class TransferManager(private val context: Context) {
         }
     }
     fun selectedFiles(): List<Shared> = shared.values.toList()
-    fun clearShared() = synchronized(lock) { shareGeneration++; shareJob?.cancel(); shared.clear(); tickets.clear(); update { it.copy(shared = 0) } }
-    private fun digest(file: File, checkActive: () -> Unit = {}): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input -> val b = ByteArray(65536); while (true) {
-            checkActive(); val n = input.read(b); if (n < 0) break; digest.update(b, 0, n)
-        } }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+    fun clearShared() = synchronized(lock) { peerSession.receipts = emptyList(); shareGeneration++; shareJob?.cancel(); shared.clear(); tickets.clear(); update { it.copy(shared = 0) } }
+    /** Only the local confirmation dialog invokes this operation. No remote delete endpoint. */
+    internal suspend fun freeSpace(peer: TransferClient, selected: List<TransferReceipt>): Int {
+        val job = currentCoroutineContext()
+        fun valid(receipt: TransferReceipt): Boolean {
+            val local = mutable.value
+            return local.running && local.fingerprint.isNotBlank() && !peer.pin.isNullOrBlank() &&
+                local.fingerprint != peer.pin && peerSession.client === peer &&
+                peerSession.receipts.any { it === receipt } && shared.values.any { it === receipt.item }
+        }
+        var removed = 0
+        for (receipt in selected.distinctBy { it.key }) {
+            job.ensureActive()
+            if (!synchronized(lock) { valid(receipt) }) continue
+            val verified = try {
+                receipt.verify(peer, id())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IOException) {
+                // A disconnected device cannot confirm any remaining files.
+                peerSession.receipts = peerSession.receipts - selected.toSet()
+                break
+            } catch (_: Exception) { false }
+            val item = receipt.item
+            synchronized(lock) {
+                job.ensureActive()
+                if (!valid(receipt)) continue
+                peerSession.receipts = peerSession.receipts - receipt
+                if (verified && item.unchanged() && item.file.delete()) {
+                    removed++
+                    shared.entries.removeIf { it.value.file == item.file }
+                    tickets.entries.removeIf { !shared.containsKey(it.value.second) }
+                    mutable.value = mutable.value.copy(shared = shared.size)
+                    runCatching { rescan(item.file.absolutePath) }
+                }
+            }
+        }
+        return removed
     }
     private fun json(out: OutputStream, status: Int = 200, obj: JSONObject = JSONObject()) =
         LocalHttpsServer.reply(out, status, "application/json; charset=utf-8", obj.toString().toByteArray())
@@ -230,10 +273,10 @@ class TransferManager(private val context: Context) {
         batches.entries.removeIf { !sessions.containsKey(it.value) }
         approvedBatches.retainAll(batches.keys)
         uploads.entries.filter { it.value.done }.sortedByDescending { it.value.finishedAt }
-            .drop(32).forEach { uploads.remove(it.key, it.value) }
+            .drop(1000).forEach { uploads.remove(it.key, it.value) }
     }
 
-    private fun handle(r: LocalHttpsServer.Request, out: OutputStream) {
+    private fun handle(r: LocalHttpsServer.Request, out: OutputStream, tls: Boolean) {
         var downloadStarted = false
         try {
             if (r.method == "GET" && r.path in listOf("/", "/appjs", "/style")) {
@@ -325,7 +368,7 @@ class TransferManager(private val context: Context) {
                         require(uploads.values.count { !it.done } < 100 && uploads.values.count { it.owner == token && !it.done } < 8)
                         val batch = v.optString("batch").ifBlank { id().also { batches[it] = token } }
                         require(batches[batch] == token)
-                        val key = id(); val upload = Upload(token, name, size, hash, batch)
+                        val key = id(); val upload = Upload(token, name, size, hash, batch, tls && hash.isNotEmpty())
                         // Do not reserve an active slot if staging cannot be created (e.g. disk full).
                         startReceiving(upload)
                         uploads[key] = upload
@@ -334,12 +377,34 @@ class TransferManager(private val context: Context) {
                         json(out, obj = JSONObject().put("id", key))
                     }
                 }
+                tls && r.method == "POST" && r.path.startsWith("/verify/") -> {
+                    val key = r.path.removePrefix("/verify/")
+                    val upload = uploads[key] ?: error("Нет подтверждения")
+                    require(upload.native && upload.owner == token && upload.done)
+                    val saved = requireNotNull(upload.saved)
+                    val challenge = body(r).getString("challenge")
+                    require(challenge.matches(Regex("[a-f0-9]{64}")))
+                    val before = requireNotNull(saved.stamp())
+                    require(saved.length() == upload.size)
+                    val (hash, proof) = fileHashes(saved, challenge)
+                    require(hash == upload.hash && saved.stamp() == before && uploads[key] === upload)
+                    json(out, obj = JSONObject().put("id", key).put("proof", proof))
+                }
                 r.path.startsWith("/upload/") -> {
                     val key = r.path.removePrefix("/upload/"); val u = uploads[key] ?: error("Передача отменена")
                     require(u.owner == token)
+                    fun status(): JSONObject {
+                        val done = u.done
+                        val result = JSONObject().put("accepted", u.receiver != null)
+                            .put("offset", u.receiver?.offset() ?: 0).put("done", done)
+                        if (tls && done && u.native && u.saved != null) {
+                            result.put("id", key).put("size", u.size).put("sha256", u.hash)
+                        }
+                        return result
+                    }
                     val receiver = u.receiver
                     when (r.method) {
-                        "GET" -> json(out, obj = JSONObject().put("accepted", receiver != null).put("offset", receiver?.offset() ?: 0).put("done", u.done))
+                        "GET" -> json(out, obj = status())
                         "DELETE" -> { uploads.remove(key); receiver?.close(); update { it.copy(approvals = it.approvals.filterNot { a -> a.id == key }) }; json(out) }
                         "PUT" -> {
                             require(receiver != null && !u.done)
@@ -354,12 +419,13 @@ class TransferManager(private val context: Context) {
                             synchronized(u) {
                                 if (!u.done) {
                                     val saved = receiver.finish()
+                                    if (u.native && tls) u.saved = saved.toFile()
                                     u.finishedAt = now(); u.done = true
                                     android.media.MediaScannerConnection.scanFile(context, arrayOf(saved.toString()), null, null)
                                     update { it.copy(progress = "Получен: ${saved.fileName} → Загрузки/Передача") }
                                 }
                             }
-                            json(out)
+                            json(out, obj = status())
                         }
                         else -> error("Метод не поддерживается")
                     }

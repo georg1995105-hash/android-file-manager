@@ -17,7 +17,7 @@ fun TransferApprovalDialog() {
     val state by manager.state.collectAsStateWithLifecycle()
     val request = state.approvals.firstOrNull() ?: return
     AlertDialog(
-        onDismissRequest = {},
+        onDismissRequest = { manager.approve(request.id, false) },
         title = { Text("Передача файлов") },
         text = { Text(request.description) },
         confirmButton = { Button(onClick = { manager.approve(request.id, true) }) { Text("Разрешить") } },

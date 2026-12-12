@@ -43,6 +43,19 @@ public class IncomingTransferCheck {
                     check(Arrays.equals(Files.readAllBytes(result), data));
                 }
             }
+            IncomingTransfer interrupted = new IncomingTransfer(staging,target,"partial.bin",data.length,hash(data),data.length,true);
+            byte[] prefix = Arrays.copyOf(data, 50000);
+            interrupted.append(0,prefix.length,hash(prefix),new ByteArrayInputStream(prefix));
+            String part = interrupted.partialName();
+            interrupted.detach();
+            reject(interrupted::finish);
+            reject(() -> new IncomingTransfer(staging,target,"partial.bin",data.length,hash(data),data.length,true,"../"+part));
+            try (IncomingTransfer resumed = new IncomingTransfer(staging,target,"partial.bin",data.length,hash(data),data.length,true,part)) {
+                check(resumed.offset() == prefix.length);
+                byte[] rest = Arrays.copyOfRange(data, prefix.length,data.length);
+                resumed.append(resumed.offset(),rest.length,hash(rest),new ByteArrayInputStream(rest));
+                check(Arrays.equals(data,Files.readAllBytes(resumed.finish())));
+            }
             try (IncomingTransfer bad = new IncomingTransfer(staging, target, "bad", data.length, hash(new byte[0]), data.length)) {
                 bad.append(0, data.length, hash(data), new ByteArrayInputStream(data));
                 reject(bad::finish);

@@ -1,9 +1,6 @@
 package io.personal.filemanager.data.transfer
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Environment
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +19,7 @@ class TransferManager(private val context: Context) {
         val fingerprint: String = "", val approvals: List<Approval> = emptyList(), val message: String = "",
         val shared: Int = 0, val progress: String = "")
     val discovery = TransferDiscovery(context)
-    internal val peerSession = TransferPeerSession()
+    internal val peerSession = TransferPeerSession(context.applicationContext)
     private val mutable = MutableStateFlow(State())
     val state = mutable.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -30,20 +27,18 @@ class TransferManager(private val context: Context) {
     private var server: LocalHttpsServer? = null
     private var browserServer: LocalHttpsServer? = null
     private val lock = Any()
-    private data class Pairing(val name: String, val expires: Long, var token: String? = null)
+    internal val history = TransferHistory(context)
+    internal val access = TransferAccess(context)
+    private val partials = TransferPartials(context)
     private data class Upload(val owner: String, val name: String, val size: Long, val hash: String, val batch: String,
-        val native: Boolean, var saved: File? = null, var receiver: IncomingTransfer? = null, @Volatile var done: Boolean = false, var finishedAt: Long = 0)
+        val native: Boolean, val resume: String?, var saved: File? = null, var receiver: IncomingTransfer? = null, @Volatile var done: Boolean = false, var finishedAt: Long = 0)
     data class Shared(val file: File, val name: String, val size: Long, val modified: Long, val hash: String) {
         internal var original: FileStamp? = null
         val canDelete get() = original != null
         internal fun unchanged() = canDelete && file.length() == size && file.lastModified() == modified &&
             file.stamp() == original
     }
-    private val pairs = ConcurrentHashMap<String, Pairing>()
-    private val sessions = ConcurrentHashMap<String, Long>()
     private val batches = ConcurrentHashMap<String, String>()
-    /** Отправки, которые получатель уже принял: остальные файлы той же отправки принимаются без новых вопросов. */
-    private val approvedBatches = ConcurrentHashMap.newKeySet<String>()
     private val uploads = ConcurrentHashMap<String, Upload>()
     private val shared = ConcurrentHashMap<String, Shared>()
     private val tickets = ConcurrentHashMap<String, Pair<String, String>>()
@@ -53,12 +48,7 @@ class TransferManager(private val context: Context) {
     private var generation = 0L
     private var shareGeneration = 0L
     private var shareJob: Job? = null
-    /** Полученное — сразу в «Загрузки/Передача» с исходными именами (при доступе ко всем файлам), иначе в память приложения. */
-    val receivedDirectory: File get() =
-        if (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
-            else context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
-            File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "Передача")
-        } else File(context.filesDir, "received")
+    val receivedDirectory: File get() = history.directory.value
     /** Недокачанное лежит рядом с итоговой папкой (та же файловая система — атомарный перенос), скрыто точкой. */
     val stagingDirectory: File get() = File(receivedDirectory, ".staging")
     private fun id() = ByteArray(32).also(random::nextBytes).joinToString("") { "%02x".format(it) }
@@ -73,11 +63,6 @@ class TransferManager(private val context: Context) {
                 synchronized(lock) {
                     if (requestedGeneration != generation || browserServer != null) return@launch
                     File(context.filesDir, "transfer-staging").deleteRecursively()
-                    val staging = stagingDirectory
-                    if (!Files.isSymbolicLink(staging.toPath())) {
-                        val partial = Regex("incoming-[0-9]+[.]part")
-                        staging.listFiles()?.filter { it.isFile && partial.matches(it.name) }?.forEach { it.delete() }
-                    }
                     val browser = LocalHttpsServer(javax.net.ServerSocketFactory.getDefault()) { request, out -> handle(request, out, false) }
                     browserServer = browser
                     // QR/browser reception must work even on TVs with a broken vendor AndroidKeyStore.
@@ -127,52 +112,92 @@ class TransferManager(private val context: Context) {
             server?.close(); server = null
             browserServer?.close(); browserServer = null
             discovery.stop()
-            pairs.clear(); sessions.clear(); tickets.clear(); batches.clear(); approvedBatches.clear()
+            access.clear(); tickets.clear(); batches.clear()
             val abandoned = uploads.values.toList(); uploads.clear()
-            scope.launch { abandoned.forEach { runCatching { it.receiver?.close() } } }
+            scope.launch { abandoned.forEach { runCatching { it.release() } } }
             mutable.value = State(shared = shared.size, message = "Передача выключена")
         }
     }
-    private fun startReceiving(upload: Upload) {
-        val target = receivedDirectory
-        check(target.isDirectory || target.mkdirs()) { "Не удалось открыть папку приёма" }
-        if (upload.size > target.usableSpace - 64L * 1024 * 1024) error("Недостаточно места")
-        upload.receiver = IncomingTransfer(File(target, ".staging").toPath(),
-            target.toPath(), upload.name, upload.size, upload.hash, upload.size, true).renameOnConflict()
+    private fun Upload.release() {
+        if (resume != null) receiver?.detach() else receiver?.close()
     }
 
-    fun approve(id: String, accept: Boolean) {
-        if (!accept) {
-            pairs.remove(id)
-            val receiver = uploads.remove(id)?.receiver
-            update { it.copy(approvals = it.approvals.filterNot { a -> a.id == id }) }
-            scope.launch { runCatching { receiver?.close() } }
-            return
-        }
-        scope.launch {
-            runCatching {
-                synchronized(lock) {
-                    val pair = pairs[id]
-                    if (pair != null) {
-                        if (accept && pair.expires > now()) {
-                            val token = id(); sessions[token] = now() + 3600_000; pair.token = token
-                        } else pairs.remove(id)
-                    }
-                    val upload = uploads[id]
-                    if (upload != null) {
-                        if (accept && sessions[upload.owner]?.let { it > now() } == true) {
-                            startReceiving(upload)
-                            approvedBatches += upload.batch
-                        } else uploads.remove(id)?.receiver?.close()
-                    }
-                    mutable.value = mutable.value.copy(approvals = mutable.value.approvals.filterNot { it.id == id })
+    private fun offer(token: String, session: TransferAccess.Session, v: JSONObject): String {
+        val name = v.getString("name")
+        IncomingTransfer.validatePath(name)
+        val size = v.getLong("size")
+        require(size >= 0)
+        val hash = v.optString("sha256")
+        require(hash.isEmpty() || hash.matches(Regex("[0-9a-f]{64}")))
+        val target = history.requireDestination()
+        val native = session.tls && hash.isNotEmpty()
+        val resume = session.identity?.takeIf { native && v.optBoolean("resume") }
+            ?.let { partials.key(it, target, name, size, hash) }
+        val key = id()
+        var replaced: Upload? = null
+        val upload = synchronized(lock) {
+            require(access.live(token))
+            if (resume != null) {
+                val previous = uploads.entries.firstOrNull { !it.value.done && it.value.resume == resume }
+                if (previous != null) {
+                    require(previous.value.receiver != null) { "Файл уже готовится" }
+                    uploads.remove(previous.key)
+                    replaced = previous.value
                 }
-            }.onFailure { message("Ошибка подтверждения: ${it.message}") }
+            }
+            require(uploads.values.count { !it.done } < 100 && uploads.values.count { it.owner == token && !it.done } < 8)
+            val batch = v.optString("batch")
+            require(batch.isEmpty() || batches[batch] == token)
+            Upload(token, name, size, hash, batch, native, resume).also { uploads[key] = it }
+        }
+        try {
+            replaced?.release()
+            val partial = resume?.let { partials.find(it, target) }
+            val existing = partial?.let { File(target, ".staging/$it").length() } ?: 0L
+            check(size - existing <= target.usableSpace - 64L * 1024 * 1024) { "Недостаточно места" }
+            val receiver = IncomingTransfer(File(target, ".staging").toPath(), target.toPath(), name,
+                size, hash, size, true, partial).renameOnConflict()
+            synchronized(lock) {
+                if (uploads[key] !== upload || !access.live(token)) {
+                    if (partial == null) receiver.close() else receiver.detach()
+                    error("Сеанс остановлен")
+                }
+                if (resume != null) partials.remember(resume, receiver)
+                upload.receiver = receiver
+                message("Приём: $name")
+            }
+            return key
+        } catch (e: Exception) {
+            uploads.remove(key, upload)
+            throw e
         }
     }
+
+    fun approve(id: String, accept: Boolean) = synchronized(lock) {
+        runCatching { access.approve(id, accept) }.onFailure { message("Не удалось подключить устройство") }
+        update { it.copy(approvals = it.approvals.filterNot { a -> a.id == id }) }
+    }
+
+    fun forgetDevices() {
+        peerSession.discardQueue()
+        peerSession.cancel()
+        synchronized(lock) {
+            access.clear(forget = true)
+            uploads.values.toList().forEach { upload -> scope.launch { upload.release() } }
+            uploads.clear()
+            pruneSessions()
+            message("Устройства забыты, доступ закрыт")
+        }
+    }
+
     fun activeReceives(): List<Approval> = uploads.entries.filter { it.value.receiver != null && !it.value.done }.map { Approval(it.key, it.value.name) }
-    fun cancel(id: String) = approve(id, false)
+    fun cancel(id: String) {
+        val upload = uploads.remove(id) ?: return
+        partials.remove(upload.resume)
+        scope.launch { runCatching { upload.receiver?.close() } }
+    }
     fun share(files: List<File>) {
+        peerSession.discardQueue()
         synchronized(lock) {
             peerSession.receipts = emptyList()
             shareJob?.cancel()
@@ -214,7 +239,7 @@ class TransferManager(private val context: Context) {
         }
     }
     fun selectedFiles(): List<Shared> = shared.values.toList()
-    fun clearShared() = synchronized(lock) { peerSession.receipts = emptyList(); shareGeneration++; shareJob?.cancel(); shared.clear(); tickets.clear(); update { it.copy(shared = 0) } }
+    fun clearShared() = synchronized(lock) { peerSession.discardQueue(); peerSession.receipts = emptyList(); shareGeneration++; shareJob?.cancel(); shared.clear(); tickets.clear(); update { it.copy(shared = 0) } }
     /** Only the local confirmation dialog invokes this operation. No remote delete endpoint. */
     internal suspend fun freeSpace(peer: TransferClient, selected: List<TransferReceipt>): Int {
         val job = currentCoroutineContext()
@@ -261,17 +286,13 @@ class TransferManager(private val context: Context) {
     }
     /** Expired credentials and completed receipts cannot permanently exhaust the session tables. */
     private fun pruneSessions() {
-        val t = now()
-        pairs.entries.removeIf { it.value.expires <= t }
-        sessions.entries.removeIf { it.value <= t }
-        tickets.entries.removeIf { !sessions.containsKey(it.value.first) }
-        for ((key, upload) in uploads.entries.filter { !sessions.containsKey(it.value.owner) }) {
-            if (uploads.remove(key, upload) && !upload.done) {
-                scope.launch { runCatching { upload.receiver?.close() } }
-            }
+        access.prune()
+        update { state -> state.copy(approvals = state.approvals.filter { access.pending(it.id) }) }
+        tickets.entries.removeIf { !access.live(it.value.first) }
+        for ((key, upload) in uploads.entries.filter { !access.live(it.value.owner) && (it.value.done || it.value.resume == null) }) {
+            if (uploads.remove(key, upload) && !upload.done && upload.resume == null) scope.launch { upload.release() }
         }
-        batches.entries.removeIf { !sessions.containsKey(it.value) }
-        approvedBatches.retainAll(batches.keys)
+        batches.entries.removeIf { !access.live(it.value) }
         uploads.entries.filter { it.value.done }.sortedByDescending { it.value.finishedAt }
             .drop(1000).forEach { uploads.remove(it.key, it.value) }
     }
@@ -289,27 +310,26 @@ class TransferManager(private val context: Context) {
                 synchronized(lock) {
                     if (now() - window > 60_000) { window = now(); attempts = 0 }
                     pruneSessions()
-                    require(++attempts <= 5 && pairs.size < 64 && sessions.size < 64) { "Лимит попыток. Подождите минуту" }
-                    // По решению владельца — без кодов и подтверждений: устройство в той же сети подключается сразу.
-                    val name = value.optString("name").take(60).ifBlank { "Браузер" }
-                    val token = id(); sessions[token] = now() + 3600_000
-                    val key = id(); pairs[key] = Pairing(name, now() + 120_000, token)
-                    mutable.value = mutable.value.copy(message = "Подключено: $name")
+                    require(++attempts <= 12) { "Лимит попыток. Подождите минуту" }
+                    val key = access.begin(value, tls) { id, description ->
+                        update { it.copy(approvals = it.approvals + Approval(id, description)) }
+                        scope.launch { delay(121_000); synchronized(lock) { pruneSessions() } }
+                    }
                     json(out, obj = JSONObject().put("id", key)); return
                 }
             }
             if (r.path.startsWith("/pair/") && r.method == "GET") {
                 val key = r.path.removePrefix("/pair/")
-                val p = pairs[key]; require(p != null && p.expires > now()) { "Подключение отклонено или истекло" }
-                json(out, obj = JSONObject().put("token", p.token ?: JSONObject.NULL)); return
+                json(out, obj = access.poll(key, tls)); return
             }
             if (r.path.startsWith("/download/") && r.method == "GET") {
                 val ticket = tickets[r.path.removePrefix("/download/")] ?: error("Ссылка истекла")
-                synchronized(lock) {
-                    require(sessions[ticket.first]?.let { it > now() } == true)
-                    sessions[ticket.first] = now() + 3600_000
-                }
-                val item = shared[ticket.second] ?: error("Файл больше не доступен")
+                val session = access.session(ticket.first, tls)
+                val remote = if (ticket.second.startsWith("r")) {
+                    require(tls && r.headers["authorization"] == "Bearer " + ticket.first)
+                    requireNotNull(session.remote)
+                } else null
+                val item = remote?.shared(ticket.second) ?: shared[ticket.second] ?: error("Файл больше не доступен")
                 require(item.size == item.file.length() && item.modified == item.file.lastModified()) { "Файл изменён; выберите его заново" }
                 val rangeHeader = r.headers["range"]
                 val range = try { LocalHttpsServer.parseRange(rangeHeader, item.size) }
@@ -324,6 +344,7 @@ class TransferManager(private val context: Context) {
                     val buffer = ByteArray(65536)
                     var remaining = range.length()
                     while (remaining > 0) {
+                        if (!access.live(ticket.first) || remote != null && session.remote !== remote) break
                         val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                         if (n < 0) break
                         if (n > 0) { out.write(buffer, 0, n); remaining -= n }
@@ -331,19 +352,31 @@ class TransferManager(private val context: Context) {
                 }; return
             }
             val token = r.headers["authorization"]?.removePrefix("Bearer ") ?: error("Требуется подключение")
-            synchronized(lock) {
-                pruneSessions()
-                require(sessions[token]?.let { it > now() } == true) { "Сеанс истёк" }
-                sessions[token] = now() + 3600_000
-            }
+            synchronized(lock) { pruneSessions() }
+            val session = access.session(token, tls)
             when {
+                tls && r.method == "GET" && r.path == "/space" ->
+                    json(out, obj = JSONObject().put("free", (history.requireDestination().usableSpace - 64L * 1024 * 1024).coerceAtLeast(0)))
+                tls && r.method == "POST" && r.path.startsWith("/remote/") -> {
+                    val remote = session.remote ?: error("Разрешите управление в разделе «Доступ с телефона» на другом устройстве")
+                    val request = body(r)
+                    val response = when (r.path) {
+                        "/remote/list" -> remote.list(request)
+                        "/remote/file" -> remote.file(request)
+                        "/remote/delete" -> remote.delete(request)
+                        else -> error("Неизвестный запрос")
+                    }
+                    json(out, obj = response)
+                }
                 r.path == "/files" && r.method == "GET" -> {
                     val array = JSONArray()
                     shared.forEach { (id, s) -> array.put(JSONObject().put("id", id).put("name", s.name).put("size", s.size).put("sha256", s.hash)) }
                     json(out, obj = JSONObject().put("files", array))
                 }
                 r.path.startsWith("/ticket/") && r.method == "POST" -> {
-                    val file = r.path.removePrefix("/ticket/"); require(shared.containsKey(file))
+                    val file = r.path.removePrefix("/ticket/")
+                    if (file.startsWith("r")) requireNotNull(session.remote).shared(file)
+                    else require(shared.containsKey(file))
                     synchronized(lock) {
                         val ticket = tickets.entries.firstOrNull { it.value == (token to file) }?.key
                             ?: id().also { require(tickets.size < 2000); tickets[it] = token to file }
@@ -354,28 +387,13 @@ class TransferManager(private val context: Context) {
                     synchronized(lock) {
                         val active = uploads.values.filter { !it.done }.map { it.batch }.toSet()
                         batches.entries.removeIf { it.value == token && it.key !in active }
-                        approvedBatches.retainAll(batches.keys)
                         require(batches.size < 100)
                         val batch = id(); batches[batch] = token
                         json(out, obj = JSONObject().put("id", batch))
                     }
                 }
                 r.path == "/offer" && r.method == "POST" -> {
-                    val v = body(r); val name = v.getString("name"); IncomingTransfer.validatePath(name)
-                    val size = v.getLong("size"); require(size >= 0)
-                    val hash = v.optString("sha256"); require(hash.isEmpty() || hash.matches(Regex("[0-9a-f]{64}")))
-                    synchronized(lock) {
-                        require(uploads.values.count { !it.done } < 100 && uploads.values.count { it.owner == token && !it.done } < 8)
-                        val batch = v.optString("batch").ifBlank { id().also { batches[it] = token } }
-                        require(batches[batch] == token)
-                        val key = id(); val upload = Upload(token, name, size, hash, batch, tls && hash.isNotEmpty())
-                        // Do not reserve an active slot if staging cannot be created (e.g. disk full).
-                        startReceiving(upload)
-                        uploads[key] = upload
-                        approvedBatches += batch
-                        mutable.value = mutable.value.copy(message = "Приём: $name")
-                        json(out, obj = JSONObject().put("id", key))
-                    }
+                    json(out, obj = JSONObject().put("id", offer(token, session, body(r))))
                 }
                 tls && r.method == "POST" && r.path.startsWith("/verify/") -> {
                     val key = r.path.removePrefix("/verify/")
@@ -405,7 +423,7 @@ class TransferManager(private val context: Context) {
                     val receiver = u.receiver
                     when (r.method) {
                         "GET" -> json(out, obj = status())
-                        "DELETE" -> { uploads.remove(key); receiver?.close(); update { it.copy(approvals = it.approvals.filterNot { a -> a.id == key }) }; json(out) }
+                        "DELETE" -> { uploads.remove(key); partials.remove(u.resume); receiver?.close(); update { it.copy(approvals = it.approvals.filterNot { a -> a.id == key }) }; json(out) }
                         "PUT" -> {
                             require(receiver != null && !u.done)
                             val offset = r.headers["x-offset"]?.toLong() ?: error("Нет смещения")
@@ -421,8 +439,10 @@ class TransferManager(private val context: Context) {
                                     val saved = receiver.finish()
                                     if (u.native && tls) u.saved = saved.toFile()
                                     u.finishedAt = now(); u.done = true
+                                    partials.remove(u.resume)
+                                    history.received(saved.toFile(), u.size, if (u.native && tls) u.hash else "", peer = session.name)
                                     android.media.MediaScannerConnection.scanFile(context, arrayOf(saved.toString()), null, null)
-                                    update { it.copy(progress = "Получен: ${saved.fileName} → Загрузки/Передача") }
+                                    update { it.copy(progress = "Получен: ${saved.fileName} → ${saved.parent}") }
                                 }
                             }
                             json(out, obj = status())

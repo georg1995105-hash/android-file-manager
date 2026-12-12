@@ -32,6 +32,8 @@ class TransferSpaceTest {
             start(manager)
             android.util.Log.i("SpaceTest", "port=" + URI(manager.state.value.addresses.first()).port)
             withTimeout(240000) {
+                while (manager.state.value.approvals.isEmpty()) delay(100)
+                manager.approve(manager.state.value.approvals.single().id, true)
                 val missing = File(root, "missing")
                 while (!missing.exists()) delay(100)
                 check(missing.delete())

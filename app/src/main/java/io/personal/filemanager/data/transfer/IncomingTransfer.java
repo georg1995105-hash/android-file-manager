@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets;
 
 /** One explicitly accepted file. Owned by the service, never constructed from a remote path.
  * Staging and destination directories must be private to the app (no untrusted writers).
- * Resume is deliberately limited to this live object; a process restart needs fresh consent.
+ * Only a locally recorded partial belonging to a trusted sender may be resumed.
  */
 public final class IncomingTransfer implements AutoCloseable {
     public static final int MAX_CHUNK = 4 * 1024 * 1024;
@@ -31,6 +31,12 @@ public final class IncomingTransfer implements AutoCloseable {
     }
     public IncomingTransfer(Path privateStaging, Path privateDestination, String name,
                             long size, String sha256, long acceptedLimit, boolean grouped) throws IOException {
+        this(privateStaging, privateDestination, name, size, sha256, acceptedLimit, grouped, null);
+    }
+
+    public IncomingTransfer(Path privateStaging, Path privateDestination, String name,
+                            long size, String sha256, long acceptedLimit, boolean grouped,
+                            String partial) throws IOException {
         this.grouped = grouped;
         validatePath(name);
         if (size < 0 || acceptedLimit < 0 || size > acceptedLimit)
@@ -41,7 +47,26 @@ public final class IncomingTransfer implements AutoCloseable {
         Files.createDirectories(privateStaging);
         Files.createDirectories(privateDestination);
         this.destination = privateDestination.toRealPath();
-        this.staging = Files.createTempFile(privateStaging.toRealPath(), "incoming-", ".part");
+        if (Files.isSymbolicLink(privateStaging)) throw new IOException("Invalid staging directory");
+        Path dir = privateStaging.toRealPath();
+        if (partial == null) {
+            staging = Files.createTempFile(dir, "incoming-", ".part");
+        } else {
+            if (!partial.matches("incoming-[0-9]+[.]part") || expectedHash == null)
+                throw new IOException("Invalid partial");
+            staging = dir.resolve(partial);
+            if (!Files.isRegularFile(staging, LinkOption.NOFOLLOW_LINKS) || Files.size(staging) > size)
+                throw new IOException("Partial unavailable");
+            try (InputStream input = Files.newInputStream(staging, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] buffer = new byte[256 * 1024];
+                int n;
+                while ((n = input.read(buffer)) != -1) {
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                    whole.update(buffer, 0, n);
+                    offset += n;
+                }
+            }
+        }
     }
 
     /** Shared «Загрузки/Передача»: an existing name gets « (1)», « (2)»… instead of failing; nothing is overwritten. */
@@ -58,6 +83,8 @@ public final class IncomingTransfer implements AutoCloseable {
         return file;
     }
 
+    public String partialName() { return staging.getFileName().toString(); }
+    public synchronized void detach() { closed = true; }
     public synchronized long offset() { return offset; }
     public long size() { return size; }
 
@@ -145,7 +172,7 @@ public final class IncomingTransfer implements AutoCloseable {
 
     /** Cancel releases partial contents. Safe to call more than once. */
     @Override public synchronized void close() throws IOException {
-        Files.deleteIfExists(staging);
+        if (!closed) Files.deleteIfExists(staging);
         closed = true;
     }
     private void ensureOpen() throws IOException {

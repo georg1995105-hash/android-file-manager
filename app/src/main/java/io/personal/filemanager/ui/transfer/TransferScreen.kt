@@ -7,11 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import io.personal.filemanager.data.transfer.LocalShareFiles
 import kotlinx.coroutines.*
-import android.os.Build
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -71,7 +69,18 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
         if (state.running) {
             TransferQr(state.browserAddresses.firstOrNull(), isTv)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { manager.receivedDirectory.mkdirs(); nav.open(Routes.browser(manager.receivedDirectory.absolutePath)) },
+                Button(onClick = {
+                    scope.launch {
+                        try {
+                            val target = withContext(Dispatchers.IO) { manager.history.requireDestination() }
+                            nav.open(Routes.browser(target.absolutePath))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            FileActions.toast(context, e.message ?: "Папка недоступна")
+                        }
+                    }
+                },
                     modifier=Modifier.weight(1f).tvRemoteFocus()) { Text("Полученные файлы") }
                 OutlinedButton(onClick = { context.stopService(Intent(context, TransferService::class.java)) },
                     modifier=Modifier.weight(1f).tvRemoteFocus()) { Text("Остановить передачу") }
@@ -79,6 +88,7 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
         } else {
             Button(onClick=start, modifier=Modifier.tvRemoteFocus()) { Text("Включить передачу") }
         }
+        TransferStoragePanel(manager.history)
         if (state.progress.isNotBlank()) Text(state.progress)
         if (state.message.isNotBlank()) Text(state.message, style=MaterialTheme.typography.bodySmall)
         if(io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) {
@@ -92,15 +102,16 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
             }
         }
         TransferPeerPanel(manager)
+        TrustedDevicesPanel(manager)
         manager.activeReceives().forEach { active ->
             TextButton(onClick={manager.cancel(active.id)}, modifier=Modifier.tvRemoteFocus()) { Text("Отменить приём: ${active.description}") }
         }
         TextButton(onClick = { details = !details }, modifier=Modifier.tvRemoteFocus()) { Text(if (details) "Скрыть сведения о безопасности" else "Сведения о безопасности") }
         if (details) {
             Text(
-                "Интернет не используется, всё идёт внутри вашей Wi-Fi сети. Подключения и файлы принимаются без вопросов, " +
-                    "пока открыта «Передача» — в чужих сетях выключайте её. Между приложениями трафик шифруется; страница по QR — " +
-                    "обычный http, чтобы браузер не показывал предупреждений. Отпечаток сертификата (SHA-256):",
+                "Передача идёт внутри локальной сети. Подтверждайте только знакомые устройства. " +
+                    "Между приложениями трафик шифруется. Страница по QR использует HTTP без шифрования. " +
+                    "Открывайте её только в доверенной сети. Отпечаток сертификата (SHA-256):",
                 style = MaterialTheme.typography.bodySmall,
             )
             SelectionContainer { Text(state.fingerprint, style = MaterialTheme.typography.bodySmall) }

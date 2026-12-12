@@ -11,6 +11,8 @@ class BrowserHistory(context: Context) {
     private val prefs = context.getSharedPreferences("pfm_browser_history", Context.MODE_PRIVATE)
     fun restorePath(root: String): String = safeRestoredPath(root, read("paths", root))
     fun savePath(root: String, path: String) = write("paths", root, path)
+    fun readFocus(key: String) = read("focus", key)
+    fun saveFocus(key: String, path: String) = write("focus", key, path)
     fun readScroll(key: String): ScrollPosition {
         val parts = read("scroll", key)?.split(':').orEmpty()
         return ScrollPosition(parts.getOrNull(0)?.toIntOrNull()?.coerceAtLeast(0) ?: 0,

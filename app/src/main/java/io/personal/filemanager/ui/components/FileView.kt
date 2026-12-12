@@ -169,49 +169,55 @@ fun FilesPane(
     val persist: ((Int, Int) -> Unit)? = positionKey?.let { k -> { index, offset -> history.saveScroll(k, index, offset) } }
     val headerStyle = MaterialTheme.typography.bodySmall
     val headerColor = MaterialTheme.colorScheme.onSurfaceVariant
-    if (view.mode == FileViewMode.GRID) {
-        val gridHeader: (LazyGridScope.() -> Unit)? = if (headerText == null) {
-            null
-        } else {
-            {
-                fullWidthItem {
-                    Text(headerText, style = headerStyle, color = headerColor, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+    val tv = io.personal.filemanager.ui.isTelevisionUi()
+    val focus = remember(positionKey, tv) {
+        if (tv && positionKey != null) FolderFocus(history, positionKey) else null
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalFolderFocus provides focus) {
+        if (view.mode == FileViewMode.GRID) {
+            val gridHeader: (LazyGridScope.() -> Unit)? = if (headerText == null) {
+                null
+            } else {
+                {
+                    fullWidthItem {
+                        Text(headerText, style = headerStyle, color = headerColor, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
                 }
             }
-        }
-        FileGridPane(
-            entries = entries,
-            modifier = modifier,
-            columns = view.columns,
-            dateShown = dateShown,
-            galleryMode = galleryMode,
-            onOpen = onOpen,
-            contentPadding = contentPadding,
-            header = gridHeader,
-            selection = selection,
-            initialPosition = position,
-            onScrollPosition = persist,
-        )
-    } else {
-        val listHeader: (LazyListScope.() -> Unit)? = if (headerText == null) {
-            null
+            FileGridPane(
+                entries = entries,
+                modifier = modifier,
+                columns = view.columns,
+                dateShown = dateShown,
+                galleryMode = galleryMode,
+                onOpen = onOpen,
+                contentPadding = contentPadding,
+                header = gridHeader,
+                selection = selection,
+                initialPosition = position,
+                onScrollPosition = persist,
+            )
         } else {
-            {
-                item {
-                    Text(headerText, style = headerStyle, color = headerColor, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+            val listHeader: (LazyListScope.() -> Unit)? = if (headerText == null) {
+                null
+            } else {
+                {
+                    item {
+                        Text(headerText, style = headerStyle, color = headerColor, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                    }
                 }
             }
+            FileListPane(
+                entries = entries,
+                dateShown = dateShown,
+                modifier = modifier,
+                onOpen = onOpen,
+                contentPadding = contentPadding,
+                header = listHeader,
+                selection = selection,
+                initialPosition = position,
+                onScrollPosition = persist,
+            )
         }
-        FileListPane(
-            entries = entries,
-            dateShown = dateShown,
-            modifier = modifier,
-            onOpen = onOpen,
-            contentPadding = contentPadding,
-            header = listHeader,
-            selection = selection,
-            initialPosition = position,
-            onScrollPosition = persist,
-        )
     }
 }

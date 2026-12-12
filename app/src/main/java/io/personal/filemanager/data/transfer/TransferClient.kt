@@ -15,6 +15,10 @@ class TransferClient(address: String, internal val pin: String? = null) {
     private val port: Int
     @Volatile private var active: HttpsURLConnection? = null
     var token = ""
+    internal var sessionCode = ""
+        private set
+    var trusted = false
+        private set
     private var batch = ""
     fun beginBatch() { batch = api("/batch", "POST").getString("id") }
     init {
@@ -52,7 +56,7 @@ class TransferClient(address: String, internal val pin: String? = null) {
             sslSocketFactory = pinnedFactory
             // The exact certificate pin, approved by the user, replaces hostname PKI for numeric LAN addresses.
             hostnameVerifier = HostnameVerifier { name, _ -> name == host }
-            instanceFollowRedirects = false; connectTimeout = 10_000; readTimeout = if (path.startsWith("/verify/")) 600_000 else 30_000
+            instanceFollowRedirects = false; connectTimeout = 10_000; readTimeout = if (path.startsWith("/verify/") || path.startsWith("/remote/") || path == "/offer") 600_000 else 30_000
             requestMethod = method; useCaches = false
             if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
             active = this
@@ -77,34 +81,74 @@ class TransferClient(address: String, internal val pin: String? = null) {
             return result
         } finally { c.disconnect(); active = null }
     }
-    suspend fun pair(code: String, name: String) {
-        val pending = api("/pair", "POST", JSONObject().put("code", code).put("name", name)).getString("id")
+    suspend fun pairTrusted(context: android.content.Context, name: String, automatic: Boolean = false,
+                            showCode: (String) -> Unit = {}) {
+        val prefs = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
+        val fingerprint = requireNotNull(pin)
+        val secret = prefs.getString(fingerprint, null) ?: run {
+            check(!automatic) { "Подключите устройство заново" }
+            randomKey()
+        }
+        pairRequest(JSONObject().put("name", name).put("deviceKey", secret).put("automatic", automatic), showCode)
+        check(!automatic || trusted) { "Устройство больше не доверенное" }
+        currentCoroutineContext().ensureActive()
+        if (trusted) prefs.edit().putString(fingerprint, secret).apply()
+    }
+
+    suspend fun pair(code: String, name: String) =
+        pairRequest(JSONObject().put("code", code).put("name", name)) {}
+
+    private suspend fun pairRequest(value: JSONObject, showCode: (String) -> Unit) {
+        token = ""
+        trusted = false
+        val pending = api("/pair", "POST", value).getString("id")
+        require(pending.matches(Regex("[a-f0-9]{64}")))
         repeat(120) {
             currentCoroutineContext().ensureActive()
             val result = api("/pair/$pending")
-            if (!result.isNull("token")) { token = result.getString("token"); return }
+            if (!result.isNull("token")) {
+                trusted = result.optBoolean("trusted")
+                sessionCode = pending.pairCode()
+                token = result.getString("token")
+                return
+            }
+            if (it == 0) showCode(pending.pairCode())
             delay(1000)
         }
         error("Подключение не подтверждено")
     }
-    suspend fun send(item: TransferManager.Shared, progress: (String) -> Unit): TransferReceipt? {
+    suspend fun send(item: TransferManager.Shared, checkpoint: suspend () -> Unit = {},
+                     onBytes: (Long) -> Unit = {}, progress: (String) -> Unit): TransferReceipt? {
         require(item.size == item.file.length() && item.modified == item.file.lastModified()) { "Файл изменился" }
-        val key = api("/offer", "POST", JSONObject().put("name", item.name).put("size", item.size).put("sha256", item.hash).put("batch", batch)).getString("id")
+        val key = api("/offer", "POST", JSONObject().put("name", item.name).put("size", item.size).put("sha256", item.hash).put("batch", batch).put("resume", trusted)).getString("id")
         require(key.matches(Regex("[a-f0-9]{64}")))
         try {
             var accepted = false
+            var offset = 0L
             for (attempt in 0 until 300) {
                 currentCoroutineContext().ensureActive()
-                if (api("/upload/$key").getBoolean("accepted")) { accepted = true; break }
+                val status = api("/upload/$key")
+                if (status.getBoolean("accepted")) {
+                    offset = status.getLong("offset")
+                    require(offset in 0..item.size && (trusted || offset == 0L))
+                    accepted = true
+                    break
+                }
                 progress("Подтвердите приём ${item.name} на другом устройстве"); delay(1000)
             }
             check(accepted) { "Время подтверждения истекло" }
-            item.file.inputStream().use { input ->
-                var offset = 0L
+            java.nio.file.Files.newByteChannel(item.file.toPath(), java.nio.file.StandardOpenOption.READ,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS).use { channel ->
+                check(channel.size() == item.size && (!item.canDelete || item.unchanged())) { "Оригинал изменился" }
+                channel.position(offset)
+                val input = java.nio.channels.Channels.newInputStream(channel)
+                onBytes(offset)
                 // 4 МиБ — предел сервера: вчетверо меньше запросов, чем блоками по 1 МиБ.
                 val buffer = ByteArray(IncomingTransfer.MAX_CHUNK)
                 while (offset < item.size) {
                     currentCoroutineContext().ensureActive()
+                    checkpoint()
+                    check(!item.canDelete || item.unchanged()) { "Оригинал изменился" }
                     val count = input.readChunk(buffer, minOf(buffer.size.toLong(), item.size - offset).toInt())
                     check(count > 0) { "Исходный файл изменился" }
                     val chunk = buffer.copyOf(count)
@@ -112,6 +156,7 @@ class TransferClient(address: String, internal val pin: String? = null) {
                     var acknowledged = false
                     for (attempt in 0..4) {
                         currentCoroutineContext().ensureActive()
+                        checkpoint()
                         try {
                             val response = api("/upload/$key", "PUT", bytes = chunk, headers = mapOf("X-Offset" to "$offset", "X-SHA256" to hash))
                             check(response.getLong("offset") == offset + count) { "Неверное подтверждение блока" }
@@ -125,9 +170,10 @@ class TransferClient(address: String, internal val pin: String? = null) {
                             delay(retryDelay(attempt))
                         }
                     }
-                    check(acknowledged); offset += count; progress("${item.name}: $offset / ${item.size}")
+                    check(acknowledged); offset += count; onBytes(offset); progress("${item.name}: $offset / ${item.size}")
                 }
             }
+            checkpoint()
             var result: JSONObject? = null
             for (attempt in 0..4) {
                 currentCoroutineContext().ensureActive()
@@ -147,14 +193,14 @@ class TransferClient(address: String, internal val pin: String? = null) {
             progress(if (confirmed) "Получен и проверен: ${item.name}" else "Отправлен: ${item.name}")
             return if (confirmed) TransferReceipt(item, key) else null
         } catch (e: Exception) {
-            runCatching { api("/upload/$key", "DELETE") }
+            if (!trusted || e !is IOException) runCatching { api("/upload/$key", "DELETE") }
             throw e
         }
     }
     suspend fun receive(file: JSONObject, manager: TransferManager, progress: (String) -> Unit) {
         val name = file.getString("name"); val size = file.getLong("size")
-        val target = manager.receivedDirectory
-        val staging = manager.stagingDirectory
+        val target = manager.history.requireDestination()
+        val staging = File(target, ".staging")
         target.mkdirs()
         IncomingTransfer(staging.toPath(), target.toPath(), name, size, file.getString("sha256"), target.usableSpace - 64L * 1024 * 1024, true).renameOnConflict().use { receiver ->
             val path = api("/ticket/${file.getString("id")}", "POST").getString("url")
@@ -204,8 +250,9 @@ class TransferClient(address: String, internal val pin: String? = null) {
                 } finally { c.disconnect(); active = null }
             } while (true)
             val saved = receiver.finish()
+            manager.history.received(saved.toFile(), size, file.getString("sha256"), peer = manager.peerSession.connectedName.ifBlank { host })
             manager.rescan(saved.toString())
-            progress("Сохранено: ${saved.fileName} → Загрузки/Передача")
+            progress("Сохранено: ${saved.fileName} → ${saved.parent}")
         }
     }
 }

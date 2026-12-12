@@ -30,8 +30,11 @@ class TransferIntegrationTest {
             try { TransferClient(address, "wrong").api("/files"); fail("Wrong pin accepted") } catch (_: Exception) { }
             val client = TransferClient(address, pin)
             try { client.api("/files"); fail("Unauthenticated list accepted") } catch (_: Exception) { }
-            // Подключение без подтверждения (решение владельца): токен выдаётся сразу.
-            withTimeout(15000) { client.pair("", "Integration fixture") }
+            val pairing = async { client.pair("", "Integration fixture") }
+            withTimeout(15000) { while (manager.state.value.approvals.isEmpty()) delay(100) }
+            assertTrue(client.token.isBlank())
+            manager.approve(manager.state.value.approvals.single().id, true)
+            withTimeout(15000) { pairing.await() }
             val data = ByteArray(2 * 1024 * 1024 + 23) { (it % 251).toByte() }
             val file = File(fixtures, "$name.apk").apply { writeBytes(data) }
             manager.share(listOf(file))
@@ -85,6 +88,8 @@ class TransferIntegrationTest {
             assertTrue(request("GET", "/").contains("Выбрать файлы"))
             assertTrue(request("GET", "/appjs").isNotBlank())
             val pair = org.json.JSONObject(request("POST", "/pair", """{"name":"QR browser test"}""".toByteArray())).getString("id")
+            assertTrue(org.json.JSONObject(request("GET", "/pair/$pair")).isNull("token"))
+            manager.approve(pair, true)
             val token = org.json.JSONObject(request("GET", "/pair/$pair")).getString("token")
             val auth = mapOf("Authorization" to "Bearer $token")
             val batch = org.json.JSONObject(request("POST", "/batch", headers = auth)).getString("id")

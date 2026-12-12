@@ -191,6 +191,7 @@ fun FileRow(
             .fillMaxWidth()
             .testTag("local-file-row-${entry.name}")
             .background(if (selected) AppColors.AccentContainer.copy(alpha = 0.55f) else Color.Transparent)
+            .folderFocus(entry.path)
             .onFocusChanged { focused = it.isFocused }
             .tvFocusOutline(tvUi && focused, RoundedCornerShape(8.dp))
             .then(
@@ -474,7 +475,7 @@ fun FileListPane(
                     selected = entry.path in selection.paths,
                     selectionMode = selection.active,
                     onClick = { if (selection.active) selection.toggle(entry.path) else open(entry) },
-                    onLongClick = if (tvUi) { { selection.set(selection.paths + entry.path) } } else null,
+                    onLongClick = if (tvUi) { { if (selection.active) selection.toggle(entry.path) else menuFor = entry } } else null,
                     onMenu = { menuFor = entry },
                     onDelete = if (tvUi) ({ fileOps.delete(listOf(entry)) }) else null,
                 )
@@ -587,7 +588,7 @@ fun FileGridPane(
                                 selectionMode = selection.active,
                                 dateShown = dateShown,
                                 onClick = { if (selection.active) selection.toggle(entry.path) else open(entry) },
-                                onLongClick = if (tvUi) { { selection.set(selection.paths + entry.path) } } else null,
+                                onLongClick = if (tvUi) { { if (selection.active) selection.toggle(entry.path) else menuFor = entry } } else null,
                             )
                             if (tvUi && !selection.active) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
                         }
@@ -602,7 +603,7 @@ fun FileGridPane(
                             selectionMode = selection.active,
                             dateShown = dateShown,
                             onClick = { if (selection.active) selection.toggle(entry.path) else open(entry) },
-                            onLongClick = if (tvUi) { { selection.set(selection.paths + entry.path) } } else null,
+                            onLongClick = if (tvUi) { { if (selection.active) selection.toggle(entry.path) else menuFor = entry } } else null,
                         )
                         if (tvUi && !selection.active) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
                     }
@@ -759,6 +760,7 @@ private fun GalleryMediaCell(
     var focused by remember(entry.path) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth()
+            .folderFocus(entry.path)
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(4.dp))
             .tvFocusOutline(tvUi && focused, RoundedCornerShape(4.dp))
@@ -824,6 +826,7 @@ private fun GridCell(
     var focused by remember(entry.path) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth()
+            .folderFocus(entry.path)
             .onFocusChanged { focused = it.isFocused }
             .clip(shape)
             .background(if (selected) AppColors.AccentContainer else AppColors.Card)

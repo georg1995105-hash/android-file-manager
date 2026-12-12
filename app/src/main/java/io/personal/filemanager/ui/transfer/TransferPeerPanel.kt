@@ -19,10 +19,12 @@ import io.personal.filemanager.core.formatSize
 import io.personal.filemanager.data.transfer.TransferClient
 import io.personal.filemanager.data.transfer.TransferManager
 import io.personal.filemanager.data.transfer.TransferReceipt
+import io.personal.filemanager.data.transfer.TransferQueue
+import io.personal.filemanager.ui.components.tvRemoteFocus
+import java.io.IOException
 import kotlinx.coroutines.*
-import org.json.JSONObject
 
-/** Найденные устройства: одно нажатие — подключиться и сразу отправить выбранное; затем можно скачать их файлы. */
+/** Подключение открывает очередь для проверки. Передача начинается отдельной кнопкой. */
 @Composable
 fun TransferPeerPanel(manager: TransferManager) {
     val context = LocalContext.current
@@ -40,7 +42,7 @@ fun TransferPeerPanel(manager: TransferManager) {
     var message by session::message
     var job by session::job
     var busy by session::busy
-    fun launch(action: suspend () -> Unit) {
+    fun runTransfer(action: suspend () -> Unit) {
         if (busy) return
         runCatching { context.startForegroundService(android.content.Intent(context, io.personal.filemanager.data.transfer.TransferService::class.java)) }
             .onFailure { message = "Не удалось включить фоновую передачу: ${it.message}"; return }
@@ -56,47 +58,80 @@ fun TransferPeerPanel(manager: TransferManager) {
         val list = peer.api("/files").getJSONArray("files")
         files = (0 until list.length()).map { list.getJSONObject(it) }
     }
-    suspend fun sendSelected(peer: TransferClient, name: String) {
+    var queue by session::queue
+    suspend fun prepare(peer: TransferClient, name: String) {
+        val selected = manager.selectedFiles().distinctBy { it.file.absolutePath }
+        if (selected.isEmpty() || queue != null) return
         receipts = emptyList()
-        val selected = manager.selectedFiles()
-        if (selected.isEmpty()) return
-        peer.beginBatch()
-        val verified = mutableListOf<TransferReceipt>()
-        try {
-            selected.forEachIndexed { i, item ->
-                val receipt = peer.send(item) { message = "${i + 1} из ${selected.size}: $it" }
-                if (receipt != null) verified.add(receipt)
-            }
-        } finally {
-            // Сохраняем также подтверждения файлов, успевших дойти до обрыва связи.
-            if (client === peer && currentCoroutineContext().isActive) {
-                val shared = manager.selectedFiles()
-                val counts = verified.groupingBy { it.key }.eachCount()
-                receipts = verified.filter { receipt -> counts[receipt.key] == 1 && shared.any { it === receipt.item } }
-                    .distinctBy { it.item.file.absolutePath }
-            }
-        }
-        message = "Отправлено на «$name»: ${selected.size}"
+        val pending = TransferQueue(context.applicationContext, session, name, peer.base, requireNotNull(peer.pin),
+            peer.trusted, selected)
+        pending.measure(peer, manager)
+        currentCoroutineContext().ensureActive()
+        val shared = manager.selectedFiles()
+        check(selected.all { original -> shared.any { it === original } }) { "Выбор файлов изменился" }
+        queue = pending
+        pending.save()
+        message = "Проверьте очередь перед отправкой"
     }
-    suspend fun connect(name: String, rawAddress: String) {
-        receipts = emptyList()
+    suspend fun connect(name: String, rawAddress: String, previous: TransferQueue? = null, automatic: Boolean = false): TransferClient {
         message = "Подключение к «$name»…"
         val probe = TransferClient(rawAddress)
         val fingerprint = probe.inspect()
         currentCoroutineContext().ensureActive()
-        // Первое подключение запоминает сертификат устройства; если у того же устройства он сменился — останавливаемся.
         val known = prefs.getString(name, null)
-        if (known != null && known != fingerprint) {
+        if (automatic && known == null) error("Подключите устройство заново")
+        if ((known != null && known != fingerprint) || (previous != null && previous.pin != fingerprint)) {
             error("Сертификат «$name» изменился. Если приложение там переустанавливали — нажмите «Забыть устройства» и подключитесь снова.")
         }
         val peer = TransferClient(probe.base, fingerprint)
+        receipts = emptyList()
         client = peer; connectedName = name; files = emptyList()
-        message = "Подключение к «$name»…"
-        peer.pair("", Build.MODEL)
-        prefs.edit().putString(name, fingerprint).apply()
+        peer.pairTrusted(context.applicationContext, Build.MODEL, automatic) {
+            message = "Сверьте код $it и разрешите подключение на другом устройстве"
+        }
+        currentCoroutineContext().ensureActive()
+        if (peer.trusted) prefs.edit().putString(name, fingerprint).apply()
         message = "Подключено к «$name»"
-        sendSelected(peer, name)
-        refreshFiles(peer)
+        if (previous == null) {
+            prepare(peer, name)
+            refreshFiles(peer)
+        }
+        return peer
+    }
+    suspend fun resume(pending: TransferQueue, automatic: Boolean) {
+        try {
+            if (!automatic) pending.pause(false)
+            val current = client
+            val target = manager.discovery.peers.value.firstOrNull {
+                it.name.removePrefix("Мои файлы ") == pending.device
+            }?.address ?: pending.address
+            val peer = if (!pending.reconnect && current != null && current.pin == pending.pin && current.token.isNotEmpty())
+                current else connect(pending.device, target, pending, automatic)
+            if (pending.trusted) check(peer.trusted) { "Подключите доверенное устройство заново" }
+            pending.measure(peer, manager)
+            currentCoroutineContext().ensureActive()
+            if (queue !== pending || (automatic && pending.paused.value)) return
+            pending.send(manager, peer)
+            if (pending.pending.isEmpty() && queue === pending) queue = null
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            pending.reconnect = pending.trusted
+            pending.save()
+            message = if (pending.trusted) "Ждём «${pending.device}» в сети…" else "Устройство недоступно"
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            pending.reconnect = false
+            client = null
+            pending.save()
+            throw e
+        }
+    }
+    LaunchedEffect(session) {
+        if (!session.queueLoaded) {
+            val saved = withContext(Dispatchers.IO) { TransferQueue.load(context, session) }
+            if (!session.queueLoaded && queue == null) queue = saved
+            session.queueLoaded = true
+        }
     }
     DisposableEffect(Unit) {
         manager.discovery.discover()
@@ -105,29 +140,44 @@ fun TransferPeerPanel(manager: TransferManager) {
     val visible = peers.filterNot { it.address in own.addresses }
     val connected = client?.token?.isNotEmpty() == true
 
+    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.titleSmall)
+    val pending = queue
+    if (pending != null) {
+        val paused by pending.paused.collectAsStateWithLifecycle()
+        LaunchedEffect(own.running, pending, paused, pending.reconnect, busy) {
+            if (own.running && pending.reconnect && !paused && !busy) {
+                delay(5000)
+                if (queue === pending && !pending.paused.value) runTransfer { resume(pending, true) }
+            }
+        }
+        TransferQueuePanel(pending, busy, paused,
+            start = { runTransfer { resume(pending, false) } },
+            cancel = { session.discardQueue(); message = "Очередь отменена" })
+    }
+    val canConnect = !busy && session.queueLoaded && pending == null
     Text("Устройства рядом", style = MaterialTheme.typography.titleLarge)
     if (visible.isEmpty()) {
         Text("Поиск устройств в Wi-Fi…", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     visible.forEach { peer ->
         val name = peer.name.removePrefix("Мои файлы ").ifBlank { peer.name }
-        Button(enabled = !busy, onClick = { launch { connect(name, peer.address) } }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (own.shared > 0) "Отправить на «$name»" else "Подключиться к «$name»")
+        Button(enabled = canConnect, onClick = { runTransfer { connect(name, peer.address) } }, modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
+            Text(if (own.shared > 0) "Подготовить отправку на «$name»" else "Подключиться к «$name»")
         }
     }
-    TextButton(enabled = !busy, onClick = { manual = !manual }) { Text(if (manual) "Скрыть ввод адреса" else "Ввести адрес") }
+    TextButton(enabled = !busy, modifier = Modifier.tvRemoteFocus(), onClick = { manual = !manual }) { Text(if (manual) "Скрыть ввод адреса" else "Ввести адрес") }
     if (manual) {
         OutlinedTextField(address, { address = it }, enabled = !busy, label = { Text("Адрес с экрана другого устройства") },
-            placeholder = { Text("https://192.168.0.10:40000") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Button(enabled = !busy && address.isNotBlank(), onClick = {
-            launch { connect(address.trim().removePrefix("https://").substringBefore(':'), address) }
+            placeholder = { Text("https://192.168.0.10:40000") }, singleLine = true, modifier = Modifier.fillMaxWidth().tvRemoteFocus())
+        Button(enabled = canConnect && address.isNotBlank(), modifier = Modifier.tvRemoteFocus(), onClick = {
+            runTransfer { connect(address.trim().removePrefix("https://").substringBefore(':'), address) }
         }) { Text("Подключиться") }
     }
     val peer = client
     if (connected && peer != null && !busy && receipts.isNotEmpty() &&
         own.fingerprint.isNotBlank() && !peer.pin.isNullOrBlank() && peer.pin != own.fingerprint) {
         VerifiedTransfers(connectedName, receipts) { selected ->
-            launch {
+            runTransfer {
                 message = "Проверяем оригиналы и копии на «$connectedName»…"
                 val removed = manager.freeSpace(peer, selected)
                 message = "Удалено оригиналов: $removed из ${selected.size}." +
@@ -140,25 +190,22 @@ fun TransferPeerPanel(manager: TransferManager) {
         if (files.isEmpty()) Text("На том устройстве ничего не выбрано для отправки.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         files.forEach { file ->
             OutlinedButton(enabled = !busy, onClick = {
-                launch { client!!.receive(file, manager) { message = it }; message = "«${file.optString("name")}» — в «Полученных файлах»" }
-            }, modifier = Modifier.fillMaxWidth()) {
+                runTransfer { client!!.receive(file, manager) { message = it }; message = "«${file.optString("name")}» — в «Полученных файлах»" }
+            }, modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
                 Text("Скачать «${file.optString("name")}» (${formatSize(file.optLong("size"))})")
             }
         }
         Row {
-            TextButton(enabled = !busy, onClick = { launch { refreshFiles(client!!) } }) { Text("Обновить список") }
-            if (own.shared > 0) TextButton(enabled = !busy, onClick = { launch { sendSelected(client!!, connectedName) } }) { Text("Отправить выбранные (${own.shared})") }
+            TextButton(enabled = !busy, onClick = { runTransfer { refreshFiles(client!!) } }) { Text("Обновить список") }
+            if (own.shared > 0 && pending == null) TextButton(enabled = !busy, onClick = { runTransfer { prepare(client!!, connectedName) } }) { Text("Отправить выбранные (${own.shared})") }
         }
     }
-    if (busy) OutlinedButton(onClick = { job?.cancel(); client?.cancel(); message = "Отменено" }) { Text("Отменить") }
-    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.titleSmall)
-    if (prefs.all.isNotEmpty()) {
-        TextButton(enabled = !busy, onClick = {
-            session.cancel()
-            prefs.edit().clear().apply()
-            message = "Запомненные устройства забыты"
-        }) { Text("Забыть устройства") }
-    }
+    if (connected && peer != null && peer.trusted) RemoteFilesPanel(manager, peer, busy) { action -> runTransfer(action) }
+    if (busy && pending?.running != true) OutlinedButton(onClick = {
+        if (pending?.reconnect == true) pending.pause(true)
+        job?.cancel(); client?.cancel(); message = "Отменено"
+    }, modifier = Modifier.tvRemoteFocus()) { Text("Отменить") }
+
 }
 
 @Composable
@@ -177,7 +224,7 @@ private fun VerifiedTransfers(
         items(receipts, key = { it.key }) { receipt ->
             val checked = receipt.key in keys
             Row(
-                Modifier.fillMaxWidth().toggleable(checked, enabled = receipt.item.canDelete, role = Role.Checkbox) {
+                Modifier.fillMaxWidth().tvRemoteFocus().toggleable(checked, enabled = receipt.item.canDelete, role = Role.Checkbox) {
                     keys = if (it) keys + receipt.key else keys - receipt.key
                 }.padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -196,7 +243,7 @@ private fun VerifiedTransfers(
     }
     if (receipts.none { it.item.canDelete }) return
     Text("Выбрано: ${selected.size} · Освободится около $size")
-    OutlinedButton(onClick = { confirming = true }, enabled = selected.isNotEmpty()) {
+    OutlinedButton(modifier = Modifier.tvRemoteFocus(), onClick = { confirming = true }, enabled = selected.isNotEmpty()) {
         Text("Освободить место")
     }
     if (confirming) AlertDialog(
@@ -213,9 +260,9 @@ private fun VerifiedTransfers(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Отмена") } },
+        dismissButton = { TextButton(modifier = Modifier.tvRemoteFocus(), onClick = { confirming = false }) { Text("Отмена") } },
         confirmButton = {
-            TextButton(onClick = {
+            TextButton(modifier = Modifier.tvRemoteFocus(), onClick = {
                 confirming = false
                 onConfirm(selected)
             }) { Text("Удалить навсегда", color = MaterialTheme.colorScheme.error) }

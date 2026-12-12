@@ -20,8 +20,18 @@ if(typeof document!=='undefined'){
  async function api(path,method='GET',body=null,headers={}){const response=await fetch(path,{method,body,headers:{...headers,...(token?{Authorization:'Bearer '+token}:{})},signal:abort?.signal,cache:'no-store'});const value=await response.json();if(!response.ok)throw Error(value.error||'Ошибка');return value;}
  const pause=(ms=1000)=>new Promise(r=>setTimeout(r,ms));
  function device(){const u=navigator.userAgent;return /Android/.test(u)?'Телефон (браузер)':/iPhone|iPad/.test(u)?'iPhone (браузер)':/Windows/.test(u)?'Компьютер Windows':/Mac/.test(u)?'Mac':'Браузер';}
- // Подключение сразу при открытии страницы; без связи — тихий повтор.
- async function connect(){for(;;){try{const p=await api('/pair','POST',JSON.stringify({name:device(),code:''}));for(let i=0;i<60;i++){const s=await api('/pair/'+p.id);if(s.token){token=s.token;$('session').hidden=false;status('Подключено');await list();return;}await pause();}}catch(e){status('Нет связи с устройством, повторяю… Откройте «Передачу» на телефоне или ТВ.');await pause(3000);}}}
+ async function connect(){
+  try{
+   const p=await api('/pair','POST',JSON.stringify({name:device(),code:''}));
+   status('Разрешите подключение на телефоне или ТВ.');
+   for(let i=0;i<120;i++){
+    const s=await api('/pair/'+p.id);
+    if(s.token){token=s.token;$('session').hidden=false;status('Подключено');await list();return;}
+    await pause();
+   }
+   status('Время ожидания истекло. Обновите страницу для повторного запроса.');
+  }catch(e){status((e.message||'Нет связи')+'. Для повторного запроса обновите страницу.');}
+ }
  const chosen=()=>[...$('pick').files,...$('folder').files];
  function showChosen(){const f=chosen();$('chosen').textContent=f.length?'Выбрано: '+f.length+' · '+size(f.reduce((a,x)=>a+x.size,0)):'Ничего не выбрано';$('send').disabled=busy||!f.length;}
  $('pick').onchange=showChosen;$('folder').onchange=showChosen;

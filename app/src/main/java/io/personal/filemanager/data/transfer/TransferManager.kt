@@ -27,7 +27,7 @@ class TransferManager(private val context: Context) {
     private var server: LocalHttpsServer? = null
     private var browserServer: LocalHttpsServer? = null
     private val lock = Any()
-    internal val history = TransferHistory(context)
+    internal val history by lazy { TransferHistory(context) }
     internal val access = TransferAccess(context)
     private val partials = TransferPartials(context)
     private data class Upload(val owner: String, val name: String, val size: Long, val hash: String, val batch: String,

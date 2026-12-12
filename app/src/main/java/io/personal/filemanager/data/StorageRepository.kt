@@ -45,8 +45,11 @@ class StorageRepository(private val context: Context) {
 
     /** Android 11+: all files; Android 8-10: ask for legacy storage access. */
     fun hasAllFilesAccess(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
-        else ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android indexes the first volume internally, even when none is available yet.
+            try { Environment.isExternalStorageManager() }
+            catch (_: IndexOutOfBoundsException) { false }
+        } else ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
             PackageManager.PERMISSION_GRANTED &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
             PackageManager.PERMISSION_GRANTED

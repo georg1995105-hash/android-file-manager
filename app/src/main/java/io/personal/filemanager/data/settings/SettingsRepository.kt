@@ -16,6 +16,11 @@ import java.io.IOException
 
 private val Context.settingsStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
+internal data class RestoreSettingsSnapshot(
+    val exported: BackupSettings,
+    val rollback: suspend () -> Unit,
+)
+
 class SettingsRepository(context: Context) {
     private val store = context.applicationContext.settingsStore
 
@@ -131,15 +136,28 @@ class SettingsRepository(context: Context) {
     }
 
     /** Настройки для резервной копии. */
-    suspend fun exportSettings(): BackupSettings {
-        val p = data.first()
-        return BackupSettings(
-            uiConfigJson = p[keyUiConfig],
-            recentSort = p[keyRecentSort],
-            browserSort = p[keyBrowserSort],
-            browserDescending = p[keyBrowserDesc]?.toBooleanStrictOrNull(),
-            showHidden = p[keyShowHidden]?.toBooleanStrictOrNull(),
-        )
+    suspend fun exportSettings(): BackupSettings = toBackupSettings(data.first())
+
+    private fun toBackupSettings(p: Preferences) = BackupSettings(
+        uiConfigJson = p[keyUiConfig],
+        recentSort = p[keyRecentSort],
+        browserSort = p[keyBrowserSort],
+        browserDescending = p[keyBrowserDesc]?.toBooleanStrictOrNull(),
+        showHidden = p[keyShowHidden]?.toBooleanStrictOrNull(),
+    )
+
+    internal suspend fun captureForRestore(): RestoreSettingsSnapshot {
+        // Не используем Flow с подстановкой пустых настроек при ошибке чтения.
+        val before = store.data.first()
+        val keys = listOf(keyUiConfig, keyRecentSort, keyBrowserSort, keyBrowserDesc, keyShowHidden)
+        return RestoreSettingsSnapshot(toBackupSettings(before)) {
+            store.edit { current ->
+                for (key in keys) {
+                    val original = before[key]
+                    if (original == null) current.remove(key) else current[key] = original
+                }
+            }
+        }
     }
 
     /** Применение настроек из копии; некорректные значения нормализуются. */

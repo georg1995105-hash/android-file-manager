@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.personal.filemanager.core.formatFullDate
 import io.personal.filemanager.core.formatSize
 import io.personal.filemanager.data.backup.BackupCodec
+import io.personal.filemanager.data.backup.RestoreOutcome
 import io.personal.filemanager.data.backup.RestorePreview
 import io.personal.filemanager.data.backup.SecretStore
 import io.personal.filemanager.data.settings.BackupMark
@@ -72,6 +73,7 @@ fun BackupScreen() {
     var restorePassword by remember { mutableStateOf<CharArray?>(null) }
     var preview by remember { mutableStateOf<RestorePreview?>(null) }
     var autoDialog by remember { mutableStateOf(false) }
+    var rollbackWarning by remember { mutableStateOf(false) }
 
     val createLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val pw = pendingPassword
@@ -231,6 +233,16 @@ fun BackupScreen() {
         )
     }
 
+    if (rollbackWarning) {
+        AlertDialog(
+            onDismissRequest = { rollbackWarning = false },
+            title = { Text("Не удалось вернуть настройки") },
+            text = { Text("Восстановление не завершилось. Часть настроек могла измениться. Внутренний снимок прежних данных сохранён.") },
+            confirmButton = { TextButton(onClick = { rollbackWarning = false }) { Text("Понятно") } },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        )
+    }
+
     when (val p = preview) {
         null -> Unit
         RestorePreview.PasswordRequired, RestorePreview.WrongPassword -> PasswordDialog(
@@ -269,12 +281,22 @@ fun BackupScreen() {
                         preview = null
                         busy = "Восстановление…"
                         scope.launch {
-                            val r = backups.restore(decoded)
-                            busy = null
-                            restorePassword?.fill('\u0000')
-                            restorePassword = null
-                            r.onSuccess { FileActions.toast(context, "Данные восстановлены") }
-                                .onFailure { FileActions.toast(context, "Восстановление не выполнено, данные возвращены: ${it.message}") }
+                            try {
+                                when (backups.restore(decoded)) {
+                                    RestoreOutcome.Success -> FileActions.toast(context, "Данные восстановлены")
+                                    RestoreOutcome.SnapshotFailed -> FileActions.toast(
+                                        context, "Не удалось создать проверенный снимок. Данные не изменены.",
+                                    )
+                                    RestoreOutcome.RolledBack -> FileActions.toast(
+                                        context, "Восстановление не выполнено. Прежние данные и настройки сохранены.",
+                                    )
+                                    RestoreOutcome.RollbackFailed -> rollbackWarning = true
+                                }
+                            } finally {
+                                busy = null
+                                restorePassword?.fill('\u0000')
+                                restorePassword = null
+                            }
                         }
                     }) { Text("Восстановить") }
                 },

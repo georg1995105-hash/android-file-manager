@@ -7,16 +7,20 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.AtomicFile
 import io.personal.filemanager.BuildConfig
 import io.personal.filemanager.data.db.PersonalRepository
 import io.personal.filemanager.data.settings.BackupMark
 import io.personal.filemanager.data.settings.SettingsRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 
 sealed interface RestorePreview {
     data class Ready(val decoded: DecodeResult.Ok, val sourceName: String) : RestorePreview
@@ -35,6 +39,7 @@ class BackupManager(
     private val settings: SettingsRepository,
 ) {
     private val resolver get() = context.contentResolver
+    private val restoreMutex = Mutex()
 
     suspend fun buildPayload(): BackupPayload {
         val (notes, links, favorites) = personal.snapshot()
@@ -79,27 +84,45 @@ class BackupManager(
         }
     }
 
-    /**
-     * Применяет проверенную копию. Перед заменой сохраняется внутренний снимок текущих данных;
-     * база заменяется одной транзакцией, при ошибке выполняется откат к снимку.
-     */
-    suspend fun restore(decoded: DecodeResult.Ok): Result<Unit> = withContext(Dispatchers.IO) {
-        val safety = File(context.filesDir, "before-restore.${BackupCodec.FILE_EXTENSION}")
-        val currentBytes = BackupCodec.encode(buildPayload(), BuildConfig.VERSION_NAME, System.currentTimeMillis())
-        safety.writeBytes(currentBytes)
-        runCatching {
+    /** SQLite заменяется последней, одной транзакцией. При сбое возвращаем точные настройки. */
+    internal suspend fun restore(decoded: DecodeResult.Ok): RestoreOutcome = withContext(Dispatchers.IO) {
+        restoreMutex.withLock {
             val p = decoded.payload
-            personal.replaceAll(p.notes, p.links, p.favorites)
-            settings.importSettings(p.settings)
-        }.onFailure {
-            // Откат к состоянию до восстановления.
-            (BackupCodec.decode(currentBytes) as? DecodeResult.Ok)?.payload?.let { old ->
-                runCatching {
-                    personal.replaceAll(old.notes, old.links, old.favorites)
-                    settings.importSettings(old.settings)
-                }
-            }
+            restoreWithVerifiedSnapshot(
+                prepare = ::prepareRecovery,
+                applySettings = { settings.importSettings(p.settings) },
+                replaceDatabase = { personal.replaceAll(p.notes, p.links, p.favorites) },
+            )
         }
+    }
+
+    private suspend fun prepareRecovery(): RestoreRecovery {
+        val (notes, links, favorites) = personal.snapshot()
+        val previousSettings = settings.captureForRestore()
+        val payload = BackupPayload(notes, links, favorites, previousSettings.exported)
+        val bytes = BackupCodec.encode(payload, BuildConfig.VERSION_NAME, System.currentTimeMillis())
+        val recovery = AtomicFile(
+            File(context.filesDir, "before-restore-${UUID.randomUUID()}.${BackupCodec.FILE_EXTENSION}"),
+        )
+        try {
+            val output = recovery.startWrite()
+            try {
+                output.write(bytes)
+                recovery.finishWrite(output)
+            } catch (failure: Exception) {
+                recovery.failWrite(output)
+                throw failure
+            }
+            val saved = recovery.readFully()
+            check(saved.contentEquals(bytes) && BackupCodec.decode(saved) is DecodeResult.Ok) {
+                "Снимок перед восстановлением не прошёл проверку"
+            }
+        } catch (failure: Exception) {
+            recovery.delete()
+            throw failure
+        }
+        // Уникальное имя не даёт следующей попытке затереть снимок после неудачного отката.
+        return RestoreRecovery(restoreSettings = previousSettings.rollback, discard = recovery::delete)
     }
 
     // ---------- Автокопирование ----------

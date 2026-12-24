@@ -1,0 +1,50 @@
+package io.personal.filemanager.ui.hub
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class NexusStorageDashboardTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun liveValuesAndDifferentDestinations() {
+        var route = ""
+        compose.setContent {
+            MaterialTheme {
+                StorageDashboard(false, 1024L to 256L, "2 · 32 КБ",
+                    onFiles = { route = "files" }, onSend = { route = "transfer" },
+                    onReceive = { route = "received" }, onCloud = { route = "drive" }, onSearch = { route = "search" },
+                    recent = { Text("Документ.txt") }, extra = {})
+            }
+        }
+        compose.onNodeWithContentDescription("Заполнено: 75%", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("nexus-storage-memory").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("files", route) }
+        compose.onNodeWithTag("nexus-storage-send").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("transfer", route) }
+        compose.onNode(hasText("Полученные файлы") and hasClickAction()).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("received", route) }
+        compose.onNode(hasText("Личное облако") and hasClickAction()).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("drive", route) }
+        compose.onNodeWithText("Документ.txt").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun unknownStorageIsNotRenderedAsZero() {
+        compose.setContent {
+            MaterialTheme {
+                StorageDashboard(false, null, "Открыть папку приёма",
+                    onFiles = {}, onSend = {}, onReceive = {}, onCloud = {}, onSearch = {},
+                    recent = { Text("Нет доступа к файлам устройства") }, extra = {})
+            }
+        }
+        compose.onNodeWithText("Объём недоступен", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("Заполнено: 0%", useUnmergedTree = true).assertDoesNotExist()
+    }
+}

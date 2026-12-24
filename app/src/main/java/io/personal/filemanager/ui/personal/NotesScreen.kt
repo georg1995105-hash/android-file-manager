@@ -1,5 +1,9 @@
 package io.personal.filemanager.ui.personal
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.Arrangement
+import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.components.card
 import io.personal.filemanager.ui.components.tapClickable
 import android.content.Intent
 import android.content.ClipData
@@ -108,17 +112,23 @@ fun NotesScreen() {
                 list.isEmpty() -> EmptyState(
                     Icons.Filled.StickyNote2,
                     "Заметок пока нет",
-                    "Заметки хранятся только на телефоне и сохраняются автоматически. Для переноса используйте «Резервные копии».",
+                    "Заметки хранятся только на этом устройстве и сохраняются автоматически. Для переноса используйте «Резервные копии».",
                     action = { Button(onClick = { navigator.open(Routes.note(0)) }) { Text("Новая заметка") } },
                 )
                 filtered.isEmpty() -> EmptyState(Icons.Filled.Search, "Ничего не найдено", "Измените запрос.")
-                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                else -> LazyColumn(
+                     Modifier.fillMaxSize(),
+                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
+                     verticalArrangement = Arrangement.spacedBy(6.dp),
+                 ) {
                     items(filtered, key = { it.id }) { note ->
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .tapClickable { navigator.open(Routes.note(note.id)) }
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                                .tvRemoteFocus(RoundedCornerShape(16.dp))
+                                 .card(RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
+                                 .tapClickable { navigator.open(Routes.note(note.id)) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (note.pinned) {
@@ -160,7 +170,7 @@ fun NotesScreen() {
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                IconButton(onClick = { navigator.open(Routes.note(0)) }) {
+                IconButton(onClick = { navigator.open(Routes.note(0)) }, modifier = Modifier.tvRemoteFocus()) {
                     Icon(Icons.Filled.Add, contentDescription = "Новая заметка", tint = AppColors.Accent)
                 }
             }

@@ -1,5 +1,10 @@
 package io.personal.filemanager.ui.sections
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
+import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.components.card
 import io.personal.filemanager.ui.appSharedViewModel
 import io.personal.filemanager.ui.components.rememberListSearch
 import io.personal.filemanager.ui.components.ListSearchState
@@ -179,9 +184,13 @@ private fun InstalledAppsList(search: ListSearchState) {
     val list = all?.filter { search.matches(it.label, it.packageName) }
     when {
         list == null -> LoadingBox()
-        all.isNullOrEmpty() -> EmptyState(Icons.Filled.Android, "Нет данных", "Не удалось получить список приложений.")
+        all.isNullOrEmpty() -> EmptyState(Icons.Filled.Android, "Нет доступных приложений", "В этом профиле Android не вернул ни одного приложения с иконкой запуска.")
         list.isEmpty() -> EmptyState(Icons.Filled.Android, "Ничего не найдено", "Измените запрос.")
-        else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        else -> LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             item {
                 Text(
                     "Приложения с иконкой на рабочем столе: ${list.size}. Нажмите на приложение для действий.",
@@ -194,11 +203,13 @@ private fun InstalledAppsList(search: ListSearchState) {
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .tvRemoteFocus(RoundedCornerShape(16.dp))
+                        .card(RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
                         .combinedClickable(
                             onClick = { actionsFor = app },
                             onLongClick = { actionsFor = app },
                         )
-                        .padding(start = 20.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppIcon(app.packageName)

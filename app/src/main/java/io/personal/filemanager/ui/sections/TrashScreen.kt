@@ -1,5 +1,10 @@
 package io.personal.filemanager.ui.sections
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
+import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.components.card
 import io.personal.filemanager.ui.components.rememberListSearch
 import io.personal.filemanager.ui.components.ListSearchField
 import io.personal.filemanager.ui.components.ListSearchButton
@@ -81,7 +86,11 @@ fun TrashScreen() {
                 "Корзина пуста",
                 "Удалённые через приложение файлы попадают сюда и занимают место, пока корзину не очистить.",
             )
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            else -> LazyColumn(
+                 Modifier.fillMaxSize(),
+                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
+                 verticalArrangement = Arrangement.spacedBy(6.dp),
+             ) {
                 item {
                     Text(
                         "Файлы лежат в скрытой папке .FileManagerTrash того же носителя. Восстановление не перезаписывает " +
@@ -95,7 +104,8 @@ fun TrashScreen() {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            .card(RoundedCornerShape(16.dp))
+                             .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         KindBadge(FileTypes.kindOf(item.meta.name, item.meta.isDirectory), 44.dp)
@@ -115,11 +125,11 @@ fun TrashScreen() {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        IconButton(onClick = { operations.restore(listOf(item)) }) {
+                        IconButton(onClick = { operations.restore(listOf(item)) }, modifier = Modifier.tvRemoteFocus()) {
                             Icon(Icons.Filled.RestoreFromTrash, contentDescription = "Восстановить «${item.meta.name}»")
                         }
-                        IconButton(onClick = { purgeTargets = listOf(item) }) {
-                            Icon(Icons.Filled.DeleteForever, contentDescription = "Удалить навсегда «${item.meta.name}»")
+                        IconButton(onClick = { purgeTargets = listOf(item) }, modifier = Modifier.tvRemoteFocus()) {
+                            Icon(Icons.Filled.DeleteForever, contentDescription = "Удалить навсегда «${item.meta.name}»", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }

@@ -144,8 +144,22 @@ internal fun AccessFolderDialog(onPick: (File) -> Unit, onDismiss: () -> Unit) {
     FolderDialog(appContainer().transfer.history, onPick, onDismiss)
 }
 
+private data class TransferPathChoice(val file: File, val label: String, val regularFile: Boolean = false)
+
+@Composable
+internal fun TransferFilesDialog(history: TransferHistory, choose: (List<File>) -> Unit, close: () -> Unit) {
+    TransferPathDialog(history, null, choose, close)
+}
+
 @Composable
 private fun FolderDialog(history: TransferHistory, onPick: ((File) -> Unit)? = null, close: () -> Unit) {
+    TransferPathDialog(history, onPick, null, close)
+}
+
+@Composable
+private fun TransferPathDialog(
+    history: TransferHistory, onPick: ((File) -> Unit)?, onFiles: ((List<File>) -> Unit)?, close: () -> Unit,
+) {
     val context = LocalContext.current
     val storage = appContainer().storage
     var access by remember { mutableStateOf(storage.hasAllFilesAccess()) }
@@ -158,6 +172,32 @@ private fun FolderDialog(history: TransferHistory, onPick: ((File) -> Unit)? = n
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val current = folder
+    val selected = remember { mutableStateListOf<File>() }
+    var checking by remember { mutableStateOf(false) }
+    fun confirmFiles() {
+        val submit = onFiles ?: return
+        if (checking || selected.isEmpty()) return
+        val files = selected.toList()
+        checking = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val roots = history.roots().map { it.first.canonicalFile.toPath() }
+                    check(files.size in 1..100 && files.all { file ->
+                        file.canonicalFile == file && roots.any { file.toPath().startsWith(it) } &&
+                            Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) && file.canRead()
+                    }) { "Один из выбранных файлов больше недоступен" }
+                }
+                submit(files)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Не удалось прочитать выбранные файлы"
+            } finally {
+                checking = false
+            }
+        }
+    }
     fun up() {
         error = ""
         folder = if (current == root) null else current?.parentFile
@@ -187,19 +227,25 @@ private fun FolderDialog(history: TransferHistory, onPick: ((File) -> Unit)? = n
         BackHandler(enabled = current != null) { up() }
         Surface(shape = MaterialTheme.shapes.large) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.9f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (onPick == null) "Папка приёма" else "Доступ с телефона", style = MaterialTheme.typography.titleLarge)
+                Text(if (onFiles != null) "Файлы для отправки" else if (onPick == null) "Папка приёма" else "Доступ с телефона", style = MaterialTheme.typography.titleLarge)
                 if (current != null) Text(current.path, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                val choices by produceState<List<Pair<File, String>>?>(null, current, access) {
+                val choices by produceState<List<TransferPathChoice>?>(null, current, access, onFiles != null) {
                     value = null
                     value = withContext(Dispatchers.IO) {
                         runCatching {
-                            if (current == null) history.roots()
+                            if (current == null) history.roots().map { TransferPathChoice(it.first, it.second) }
                             else {
                                 check(current.canonicalFile == current)
-                                checkNotNull(current.listFiles()).filter {
-                                    !it.name.startsWith('.') && Files.isDirectory(it.toPath(), LinkOption.NOFOLLOW_LINKS)
-                                }.sortedBy { it.name.lowercase() }.map { it to it.name }
+                                checkNotNull(current.listFiles()).mapNotNull { item ->
+                                    when {
+                                        item.name.startsWith('.') -> null
+                                        Files.isDirectory(item.toPath(), LinkOption.NOFOLLOW_LINKS) -> TransferPathChoice(item, item.name)
+                                        onFiles != null && Files.isRegularFile(item.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                                            item.canRead() -> TransferPathChoice(item, item.name, regularFile = true)
+                                        else -> null
+                                    }
+                                }.sortedWith(compareBy<TransferPathChoice> { it.regularFile }.thenBy { it.label.lowercase() })
                             }
                         }.getOrNull()
                     }
@@ -208,7 +254,9 @@ private fun FolderDialog(history: TransferHistory, onPick: ((File) -> Unit)? = n
                 key(current) {
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (current == null) {
-                            if (onPick == null) {
+                            if (onFiles != null) {
+                                item { Text("Выберите накопитель, затем один или несколько файлов.") }
+                            } else if (onPick == null) {
                                 item { Button(onClick = { select(null) }, modifier = actionSize()) { Text("По умолчанию") } }
                             } else {
                                 item { Text("Телефон сможет просматривать, скачивать и удалять файлы в этой папке и её подпапках.") }
@@ -222,18 +270,40 @@ private fun FolderDialog(history: TransferHistory, onPick: ((File) -> Unit)? = n
                         } else item {
                             OutlinedButton(onClick = { up() }, modifier = actionSize()) { Text("На уровень выше") }
                         }
-                        items(choices.orEmpty()) { (file, label) ->
+                        if (onFiles != null && current != null && choices?.isEmpty() == true) {
+                            item { Text("Здесь нет доступных файлов или папок.") }
+                        }
+                        items(choices.orEmpty(), key = { it.file.absolutePath }) { (file, label, regularFile) ->
                             OutlinedButton(onClick = {
-                                if (current == null) root = file
                                 error = ""
-                                folder = file
-                            }, modifier = actionSize()) { Text(label) }
+                                if (!regularFile) {
+                                    if (current == null) root = file
+                                    folder = file
+                                } else if (file in selected) {
+                                    selected.remove(file)
+                                } else if (selected.size < 100) {
+                                    selected.add(file)
+                                } else {
+                                    error = "За один раз можно выбрать до 100 файлов"
+                                }
+                            }, modifier = actionSize()) {
+                                Text(when {
+                                    onFiles == null || current == null -> label
+                                    !regularFile -> "Папка · $label"
+                                    file in selected -> "✓ $label"
+                                    else -> label
+                                })
+                            }
                         }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = close, modifier = Modifier.weight(1f).tvRemoteFocus()) { Text("Отмена") }
-                    if (current != null) Button(onClick = { select(current) }, enabled = choices != null,
+                    if (onFiles != null) Button(
+                        onClick = ::confirmFiles, enabled = selected.isNotEmpty() && !checking,
+                        modifier = Modifier.weight(1f).tvRemoteFocus(),
+                    ) { Text("Выбрать (${selected.size})") }
+                    else if (current != null) Button(onClick = { select(current) }, enabled = choices != null,
                         modifier = Modifier.weight(1f).tvRemoteFocus()) {
                         Text(if (onPick == null) "Сохранять здесь" else "Выбрать папку")
                     }

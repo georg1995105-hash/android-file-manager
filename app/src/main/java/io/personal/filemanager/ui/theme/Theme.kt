@@ -7,9 +7,13 @@ import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.runtime.CompositionLocalProvider
 import io.personal.filemanager.ui.isTelevisionUi
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -17,17 +21,25 @@ import androidx.compose.ui.unit.sp
 
 /** Тёмно-синяя палитра по утверждённому макету. Цвета иконок разделов остаются настраиваемыми. */
 object AppColors {
-    val Background = Color(0xFF101827)
-    val Surface = Color(0xFF172235)
-    val Card = Color(0xFF202D40)
-    val CardBorder = Color(0xFF344762)
-    val Accent = Color(0xFF4D9DFF)
-    val AccentContainer = Color(0xFF193C70)
-    val OnAccentContainer = Color(0xFFDCEBFF)
-    val TextPrimary = Color(0xFFF2F4F7)
-    val TextSecondary = Color(0xFFB5BDCA)
-    val Divider = Color(0xFF304059)
-    val Danger = Color(0xFFFF5A5F)
+    val BackgroundTop = Color(0xFF263A4D)
+    val Background = Color(0xFF0F161F)
+    val CardTop = Color(0xFF35485A)
+    val Card = Color(0xFF212C39)
+    val Surface = Color(0xFF293947)
+    val CardBorder = Color(0xFF587083)
+    val Accent = Color(0xFFB7D6EF)
+    val ActionStart = Color(0xFFD0E7F7)
+    val ActionEnd = Color(0xFF8FB5DC)
+    val AccentContainer = Color(0xFF405A71)
+    val OnAccentContainer = Color(0xFFEDF4FC)
+    val Navigation = Color(0xFF2F4153)
+    val TextPrimary = Color(0xFFEDF4FC)
+    val TextSecondary = Color(0xFFA9BFD3)
+    val Divider = Color(0xFF486072)
+    val Danger = Color(0xFFFF9095)
+    val Backdrop = Brush.linearGradient(listOf(BackgroundTop, Background))
+    val MatteCard = Brush.linearGradient(listOf(CardTop, Card))
+    val IceAction = Brush.horizontalGradient(listOf(ActionStart, ActionEnd))
 }
 
 /** Встроенная палитра цветов значков (ключи — core/ColorKeys). */
@@ -62,19 +74,34 @@ private val scheme = darkColorScheme(
     primaryContainer = AppColors.AccentContainer,
     onPrimaryContainer = AppColors.OnAccentContainer,
     secondary = AppColors.Accent,
+    onSecondary = Color(0xFF102536),
+    secondaryContainer = AppColors.AccentContainer,
+    onSecondaryContainer = AppColors.OnAccentContainer,
+    tertiary = AppColors.ActionEnd,
+    onTertiary = Color(0xFF102536),
+    tertiaryContainer = AppColors.Navigation,
+    onTertiaryContainer = AppColors.TextPrimary,
     background = AppColors.Background,
     onBackground = AppColors.TextPrimary,
-    surface = AppColors.Background,
+    surface = AppColors.Surface,
     onSurface = AppColors.TextPrimary,
     surfaceVariant = AppColors.Card,
     onSurfaceVariant = AppColors.TextSecondary,
     surfaceContainer = AppColors.Surface,
     surfaceContainerLow = AppColors.Surface,
+    surfaceContainerLowest = AppColors.Background,
+    surfaceTint = AppColors.Accent,
     surfaceContainerHigh = AppColors.Card,
     surfaceContainerHighest = AppColors.Card,
     outline = AppColors.CardBorder,
     outlineVariant = AppColors.Divider,
     error = AppColors.Danger,
+)
+
+private val shapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(24.dp),
 )
 
 private val typography = Typography(
@@ -92,7 +119,7 @@ private val typography = Typography(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FileManagerTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, typography = typography) {
+    MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes) {
         if (isTelevisionUi()) {
             // Also cover standard Material controls and dialogs without bespoke TV outlines.
             CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration(

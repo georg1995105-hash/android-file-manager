@@ -1,5 +1,7 @@
 package io.personal.filemanager.ui.settings
 
+import io.personal.filemanager.ui.components.tvRemoteFocus
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,7 +69,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/** Черновик нижней панели: применяется только кнопкой «Сохранить» (как в макете). Переживает поворот. */
+/** Черновик ярлыков файлового менеджера: применяется только кнопкой «Сохранить» (как в макете). Переживает поворот. */
 class TabSettingsViewModel(private val container: AppContainer) : ViewModel() {
     private val _draft = MutableStateFlow<List<TabConfig>?>(null)
     val draft: StateFlow<List<TabConfig>?> = _draft.asStateFlow()
@@ -141,12 +143,13 @@ fun TabSettingsContent(draft: List<TabConfig>?, actions: TabEditActions) {
         }
         Column(
             Modifier
+                .align(Alignment.CenterHorizontally).widthIn(max = 860.dp).fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 12.dp),
         ) {
             Text(
-                "Выберите вкладки для нижней панели. Можно менять иконки, порядок (перетащите за ⠿) " +
+                "Здесь выбираются ярлыки для экрана «Файлы устройства». Можно менять значки, менять порядок " +
                     "и добавлять разделы. Остальные разделы доступны с главного экрана.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -192,16 +195,16 @@ fun TabSettingsContent(draft: List<TabConfig>?, actions: TabEditActions) {
                                 .padding(vertical = 6.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(handle.size(40.dp), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.DragIndicator, contentDescription = "Перетащить «${id.title}»", tint = AppColors.TextSecondary)
-                            }
+                            SettingsOrderHandle(id.title, handle,
+                                moveUp = if (index > 0) ({ actions.move(index, index - 1) }) else null,
+                                moveDown = if (index < tabs.lastIndex) ({ actions.move(index, index + 1) }) else null)
                             SectionIcon(tab.icon, tab.color, 34.dp)
                             Spacer(Modifier.width(14.dp))
                             Text(id.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                             CircleAction(onClick = { editing = tab.id }) {
                                 Icon(Icons.Filled.Edit, contentDescription = "Изменить значок «${id.title}»", modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { actions.remove(tab.id) }) {
+                            IconButton(modifier = Modifier.tvRemoteFocus(), onClick = { actions.remove(tab.id) }) {
                                 Icon(Icons.Filled.RemoveCircleOutline, contentDescription = "Убрать «${id.title}»")
                             }
                         }
@@ -230,7 +233,7 @@ fun TabSettingsContent(draft: List<TabConfig>?, actions: TabEditActions) {
                             SectionIcon(s.defaultIcon, s.defaultColor, 30.dp)
                             Spacer(Modifier.width(16.dp))
                             Text(s.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { actions.add(s) }, enabled = !full) {
+                            IconButton(modifier = Modifier.tvRemoteFocus(), onClick = { actions.add(s) }, enabled = !full) {
                                 Icon(Icons.Filled.AddCircleOutline, contentDescription = "Добавить «${s.title}»")
                             }
                         }

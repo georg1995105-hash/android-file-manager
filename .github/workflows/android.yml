@@ -25,6 +25,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: android-${{ github.ref }}
@@ -140,7 +141,17 @@ jobs:
           PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
         run: python3 tools/verify_drive_oauth.py
 
+      # The ordinary release publisher below is unchanged. For vc68 only, an exact
+      # accepted candidate is required when the production source advances.
+      - name: Resolve exact signed Nexus candidate
+        id: promotion
+        if: github.ref == 'refs/heads/feature/compact-create-files-20261110' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/promote_signed_candidate.py
+
       - name: Release APK
+        if: steps.promotion.outputs.reuse != 'true'
         continue-on-error: ${{ env.HAS_RELEASE_KEY != 'true' }}
         env:
           PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}

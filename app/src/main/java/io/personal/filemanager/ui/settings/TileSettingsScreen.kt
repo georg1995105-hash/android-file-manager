@@ -1,5 +1,7 @@
 package io.personal.filemanager.ui.settings
 
+import io.personal.filemanager.ui.components.tvRemoteFocus
+import androidx.compose.foundation.layout.widthIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.SharingStarted
@@ -168,14 +170,14 @@ fun TileSettingsContent(
         }
         Column(
             Modifier
-                .fillMaxSize()
+                .align(Alignment.CenterHorizontally).widthIn(max = 860.dp).fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp),
         ) {
             Text(
                 "Выберите значки для разделов на главном экране. Можно использовать предложенные иконки " +
-                    "или другие из набора, менять цвет, порядок (перетащите за ⠿) и скрывать разделы.",
+                    "или другие из набора, менять цвет, порядок и скрывать разделы.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -212,13 +214,15 @@ fun TileSettingsContent(
                 keyOf = { it.id },
                 onMove = onMove,
                 modifier = Modifier.padding(horizontal = 12.dp),
-            ) { tile, _, handle, dragging ->
+            ) { tile, index, handle, dragging ->
                 val id = SectionId.fromKey(tile.id) ?: return@ReorderableColumn
                 TileCard(
                     tile = tile,
                     title = id.title,
                     suggested = id.suggestedIcons,
                     handle = handle,
+                    moveUp = if (index > 0) ({ onMove(index, index - 1) }) else null,
+                    moveDown = if (index < list.lastIndex) ({ onMove(index, index + 1) }) else null,
                     dragging = dragging,
                     onPickIcon = { icon -> onUpdate(tile.id) { it.copy(icon = icon) } },
                     onToggleVisible = { onUpdate(tile.id) { it.copy(visible = !it.visible) } },
@@ -250,12 +254,15 @@ fun TileSettingsContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TileCard(
     tile: TileConfig,
     title: String,
     suggested: List<String>,
     handle: Modifier,
+    moveUp: (() -> Unit)?,
+    moveDown: (() -> Unit)?,
     dragging: Boolean,
     onPickIcon: (String) -> Unit,
     onToggleVisible: () -> Unit,
@@ -271,20 +278,18 @@ private fun TileCard(
             .padding(top = 10.dp, bottom = 12.dp, start = 4.dp, end = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(handle.size(40.dp), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.DragIndicator, contentDescription = "Перетащить «$title»", tint = AppColors.TextSecondary)
-            }
+            SettingsOrderHandle(title, handle, moveUp, moveDown)
             SectionIcon(tile.icon, tile.color, 44.dp, Modifier.alpha(if (tile.visible) 1f else 0.4f))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(
                     if (tile.visible) "На главной" else "Скрыт",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = onToggleVisible) {
+            IconButton(modifier = Modifier.tvRemoteFocus(), onClick = onToggleVisible) {
                 Icon(
                     if (tile.visible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
                     contentDescription = if (tile.visible) "Скрыть «$title»" else "Показать «$title»",
@@ -295,15 +300,14 @@ private fun TileCard(
                 "Сменить",
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onChange),
+                    .tvRemoteFocus(RoundedCornerShape(50)).clickable(onClick = onChange),
             )
         }
         Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+        FlowRow(
+            Modifier.fillMaxWidth().padding(start = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             choices.forEach { icon ->
                 IconChoice(icon, tile.color, selected = icon == tile.icon, onClick = { onPickIcon(icon) }, size = 52.dp)

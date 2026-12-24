@@ -1,0 +1,102 @@
+name: Nexus Fluid signed candidate acceptance
+on:
+  push:
+    tags: ['nexus-qa-*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  visual:
+    name: visual (${{ matrix.role }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 42
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {role: phone, level: '37.0', target: google_apis, profile: pixel_6, arch: x86_64}
+          - {role: tablet, level: 35, target: google_apis, profile: pixel_tablet, arch: x86_64}
+          - {role: tv, level: 28, target: android-tv, profile: tv_1080p, arch: x86}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin previously built candidate from successful android run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_REF_NAME}" =~ ^nexus-qa-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})$ ]] || { echo 'Bad QA tag format'; exit 2; }
+          run_id="${BASH_REMATCH[1]}"; artifact_id="${BASH_REMATCH[2]}"; apk_sha="${BASH_REMATCH[3]}"
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-run.json"
+          jq -e --arg sha "$GITHUB_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/android.yml" and .head_branch=="ui/nexus-fluid-20261225"' "$RUNNER_TEMP/nexus-run.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/nexus-artifact.json"
+          jq -e --argjson run "$run_id" --arg sha "$GITHUB_SHA" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .expired==false' "$RUNNER_TEMP/nexus-artifact.json" > /dev/null
+          # Request the exact artifact after validating owner, source run and commit.
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/nexus-candidate.zip"
+          export NEXUS_APK_SHA="$apk_sha"
+          python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-candidate.zip" "$RUNNER_TEMP/nexus-signed.apk"
+          echo "NEXUS_APK_SHA=$apk_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_SOURCE_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+      - name: Prepare the same QR library already declared by the application
+        run: |
+          set -euo pipefail
+          grep -Fq 'com.google.zxing:core:3.5.3' app/build.gradle.kts
+          base=https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar
+          curl --proto '=https' -fsSL --retry 2 "$base" -o "$RUNNER_TEMP/nexus-zxing.jar"
+          digest=$(curl --proto '=https' -fsSL --retry 2 "$base.sha1" | awk '{print $1}')
+          [[ "$digest" =~ ^[a-fA-F0-9]{40}$ ]]
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/nexus-zxing.jar" | sha1sum -c -
+          javac -cp "$RUNNER_TEMP/nexus-zxing.jar" -d "$RUNNER_TEMP" tools/nexus-qa/ReadQr.java
+      - name: Enable KVM for the isolated AVD
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-nexus-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Prepare Android 17 command-line tools (same as signed OTA)
+        if: matrix.role == 'phone'
+        run: |
+          set -euo pipefail
+          tool_root="$ANDROID_HOME/cmdline-tools"
+          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
+          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
+            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-proof"
+            ln -s 22.0 "$tool_root/latest"
+          fi
+          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
+      - name: Android 17 phone (pinned fractional API runner)
+        if: matrix.role == 'phone'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: '37.0'
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/nexus-qa/device.sh phone
+      - name: Android tablet / TV
+        if: matrix.role != 'phone'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.level }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          script: bash tools/nexus-qa/device.sh "${{ matrix.role }}"
+      - name: Build contact sheets from actual PNGs
+        if: always()
+        run: python3 tools/nexus-qa/sheet.py nexus-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nexus-Fluid-${{ matrix.role }}-${{ github.sha }}
+          path: nexus-evidence/
+          if-no-files-found: warn
+          retention-days: 10

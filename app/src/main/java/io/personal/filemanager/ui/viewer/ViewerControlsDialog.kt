@@ -1,5 +1,14 @@
 package io.personal.filemanager.ui.viewer
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
+import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.components.card
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,7 +46,7 @@ fun ViewerControlsDialog(current: List<ControlConfig>, onSave: (List<ControlConf
         onDismissRequest = onDismiss,
         title = { Text("Кнопки просмотра") },
         text = {
-            LazyColumn {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item {
                     Text(
                         "Порядок слева направо; «Ещё» всегда в конце. Скрытые действия остаются в меню «Ещё».",
@@ -47,16 +56,18 @@ fun ViewerControlsDialog(current: List<ControlConfig>, onSave: (List<ControlConf
                 }
                 itemsIndexed(list, key = { _, c -> c.id }) { index, c ->
                     val control = ViewerControl.fromKey(c.id) ?: return@itemsIndexed
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().card(RoundedCornerShape(14.dp)).padding(horizontal = 4.dp),
+                         verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = c.visible,
+                             modifier = Modifier.tvRemoteFocus().semantics { contentDescription = "Показывать: ${control.title}" },
                             onCheckedChange = { on -> update(list.map { if (it.id == c.id) it.copy(visible = on) else it }) },
                         )
                         Text(control.title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        IconButton(enabled = index > 0, onClick = {
+                        IconButton(enabled = index > 0, modifier = Modifier.tvRemoteFocus(), onClick = {
                             update(list.toMutableList().apply { add(index - 1, removeAt(index)) })
                         }) { Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Выше: ${control.title}") }
-                        IconButton(enabled = index < list.lastIndex, onClick = {
+                        IconButton(enabled = index < list.lastIndex, modifier = Modifier.tvRemoteFocus(), onClick = {
                             update(list.toMutableList().apply { add(index + 1, removeAt(index)) })
                         }) { Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Ниже: ${control.title}") }
                     }

@@ -134,6 +134,17 @@ fun HomeContent(state: HomeState, config: UiConfig?) {
         if (!state.hasAccess) {
             item { AccessBanner(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) }
         }
+        if (config != null && config.tabs.isNotEmpty()) {
+            item {
+                LocalFileShortcuts(
+                    tabs = config.tabs,
+                    onOpen = { navigator.openSection(it) },
+                    onConfigure = { navigator.openTabSettings() },
+                    onCreateRecent = LocalCreateDialog.current,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                )
+            }
+        }
         item {
             SectionHeader(
                 "Разделы",

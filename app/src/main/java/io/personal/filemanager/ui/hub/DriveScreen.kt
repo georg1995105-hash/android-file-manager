@@ -8,6 +8,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import io.personal.filemanager.ui.theme.AppColors
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -144,9 +146,13 @@ internal fun DriveScreen(shared:List<Uri>,onSharedConsumed:()->Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         ScreenTopBar(title="Личное облако",onBack={nav.back()})
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text("Google Диск",style=MaterialTheme.typography.titleLarge)
-            Text("Ваши файлы хранятся в вашем аккаунте Google. Подключите один и тот же аккаунт на своих устройствах.")
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth().background(AppColors.MatteCard, RoundedCornerShape(18.dp))
+                .border(1.dp, AppColors.CardBorder, RoundedCornerShape(18.dp)).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Google Диск", style = MaterialTheme.typography.titleLarge)
+                Text("Файлы хранятся в вашем аккаунте Google. На других устройствах используйте тот же аккаунт.", color = AppColors.TextSecondary)
+            }
             if(!enabled) {
                 Text("Google Диск недоступен до регистрации приложения в Google. Используйте передачу по Wi-Fi.")
                 Button(onClick={onSharedConsumed();nav.openSection(io.personal.filemanager.core.SectionId.TRANSFER)}){Text("Передача по Wi-Fi")}
@@ -161,7 +167,7 @@ internal fun DriveScreen(shared:List<Uri>,onSharedConsumed:()->Unit) {
                 }
             }else {
                 Text(account,style=MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                DriveActionGroup {
                     if(!tv)Button(enabled=!busy,onClick={picker.launch(arrayOf("*/*"))}){Text("Отправить файл")}
                     OutlinedButton(enabled=!busy,onClick={if(tv)task("Обновление…"){val t=withContext(Dispatchers.IO){auth.refresh()}?:error("Подключите аккаунт");refresh(t)}else connectPhone(true)}){Text("Обновить")}
                 }
@@ -169,11 +175,12 @@ internal fun DriveScreen(shared:List<Uri>,onSharedConsumed:()->Unit) {
                 if(files.isEmpty())Text("Здесь будут файлы, отправленные с ваших устройств.")
                 files.forEach{file->
                     key(file.id) {
-                        Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceContainer) {
+                        Surface(modifier = Modifier.fillMaxWidth().background(AppColors.MatteCard, RoundedCornerShape(16.dp))
+                .border(1.dp, AppColors.CardBorder, RoundedCornerShape(16.dp)), shape = RoundedCornerShape(16.dp), color = Color.Transparent) {
                             Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                                 Text(file.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
                                 Text(formatSize(file.size),style=MaterialTheme.typography.bodySmall)
-                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                                DriveActionGroup {
                                     DriveAction("Скачать",!busy) { task("Скачивание…"){
                                         val t=freshToken()
                                         val f=withContext(Dispatchers.IO){DriveApi(t).download(file,container.transfer.receivedDirectory,::report)}
@@ -221,4 +228,11 @@ private fun DriveAction(label:String,enabled:Boolean,onClick:()->Unit) {
             .tvFocusOutline(focused, RoundedCornerShape(24.dp), MaterialTheme.colorScheme.primary)) {
         Text(label)
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DriveActionGroup(content: @Composable () -> Unit) {
+    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) { content() }
 }

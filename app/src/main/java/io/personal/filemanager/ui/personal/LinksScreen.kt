@@ -1,5 +1,15 @@
 package io.personal.filemanager.ui.personal
 
+import android.content.res.Configuration
+import android.view.ViewTreeObserver
+import io.personal.filemanager.ui.components.card
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
@@ -22,7 +32,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -109,9 +118,30 @@ fun LinksScreen() {
     val grid = config.viewMode("LINKS") == FileViewMode.GRID
     var topMenu by remember { mutableStateOf(false) }
 
+    val configuration = LocalConfiguration.current
+    val isTv = (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+    val wide = isTv || configuration.screenWidthDp >= 720
+    // Only keep requesters for composed items, never the entire personal collection.
+    val rowFocus = remember { mutableMapOf<Long, FocusRequester>() }
+    var openedWithRemote by rememberSaveable { mutableStateOf<Long?>(null) }
+    val view = LocalView.current
+    if (isTv) DisposableEffect(view) {
+        val observer = view.viewTreeObserver
+        val listener = ViewTreeObserver.OnWindowFocusChangeListener { regained ->
+            if (regained) openedWithRemote?.let { id ->
+                openedWithRemote = null
+                view.post { rowFocus[id]?.let { runCatching { it.requestFocus() } } }
+            }
+        }
+        observer.addOnWindowFocusChangeListener(listener)
+        onDispose { if (observer.isAlive) observer.removeOnWindowFocusChangeListener(listener) }
+    }
+    fun openLink(link: Link) {
+        if (launchSavedLink(context, link.url) && isTv) openedWithRemote = link.id
+    }
     fun newLink() = Link(0, "", "", "", 0, 0)
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         val list = links
         ScreenTopBar(
             title = "Ссылки",
@@ -134,7 +164,7 @@ fun LinksScreen() {
                         contentDescription = if (grid) "Список" else "Сетка")
                 }
                 Box {
-                    IconButton(onClick = { topMenu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Меню") }
+                    IconButton(onClick = { topMenu = true }, modifier = Modifier.tvRemoteFocus()) { Icon(Icons.Filled.MoreVert, contentDescription = "Меню") }
                     DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
                         DropdownMenuItem(
                             text = { Text(if (iconsOn) "Не загружать значки сайтов" else "Загружать значки сайтов") },
@@ -144,71 +174,13 @@ fun LinksScreen() {
                 }
             },
         )
-        val filtered = list.orEmpty().filter {
+        val filtered = remember(list, query) { list.orEmpty().filter {
             query.isBlank() || it.title.contains(query, true) || it.url.contains(query, true) || it.note.contains(query, true)
-        }
-        Column(Modifier.weight(1f)) {
-            when {
-                list == null -> Unit
-                list.isEmpty() -> EmptyState(
-                    Icons.Filled.Link,
-                    "Ссылок пока нет",
-                    "Ссылки хранятся только на телефоне и открываются в установленном браузере. Приложение обращается к сайту " +
-                        "ссылки только за его значком (по HTTPS, без передачи других данных); это можно выключить в меню.",
-                    action = { Button(onClick = { editing = newLink() }) { Text("Добавить ссылку") } },
-                )
-                filtered.isEmpty() -> EmptyState(Icons.Filled.Search, "Ничего не найдено", "Измените запрос.")
-                grid -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(104.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(filtered, key = { it.id }) { link ->
-                        Box(Modifier.fillMaxWidth().heightIn(min = 108.dp)
-                            .tvRemoteFocus(RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp)).background(AppColors.Card)
-                            .clickable { openUrl(context, link.url) }) {
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SiteIcon(link.url, enabled = iconsOn, large = true)
-                                Text(link.displayTitle(), style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Box(Modifier.align(Alignment.TopEnd)) {
-                                LinkMenu(link, onEdit = { editing = link }, onDelete = { deleting = link })
-                            }
-                        }
-                    }
-                }
-                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(filtered, key = { it.id }) { link ->
-                        Row(Modifier.fillMaxWidth().tvRemoteFocus(RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp)).background(AppColors.Card)
-                            .clickable { openUrl(context, link.url) }.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            SiteIcon(link.url, enabled = iconsOn)
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(link.displayTitle(), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(link.url, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            LinkMenu(link, onEdit = { editing = link }, onDelete = { deleting = link })
-                        }
-                    }
-                }
-            }
-        }
+        } }
         if (!list.isNullOrEmpty()) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .imePadding()
-                    .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -226,11 +198,73 @@ fun LinksScreen() {
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                IconButton(onClick = { editing = newLink() }) {
+                IconButton(onClick = { editing = newLink() }, modifier = Modifier.tvRemoteFocus()) {
                     Icon(Icons.Filled.Add, contentDescription = "Добавить ссылку", tint = AppColors.Accent)
                 }
             }
         }
+        Column(Modifier.fillMaxWidth().weight(1f)) {
+            when {
+                list == null -> Unit
+                list.isEmpty() -> EmptyState(
+                    Icons.Filled.Link,
+                    "Ссылок пока нет",
+                    "Ссылки хранятся только на этом устройстве и открываются в установленном браузере. Приложение обращается к сайту " +
+                        "ссылки только за его значком (по HTTPS, без передачи других данных); это можно выключить в меню.",
+                    action = { Button(onClick = { editing = newLink() }) { Text("Добавить ссылку") } },
+                )
+                filtered.isEmpty() -> EmptyState(Icons.Filled.Search, "Ничего не найдено", "Измените запрос.")
+                grid -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(if (wide) 188.dp else 144.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(filtered, key = { it.id }) { link ->
+                        val shape = RoundedCornerShape(16.dp)
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                                .then(linkFocusTarget(link.id, isTv, rowFocus))
+                                .tvRemoteFocus(shape)
+                                .card(shape).clip(shape)
+                                .clickable(onClickLabel = "Открыть ссылку") { openLink(link) }
+                                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween) {
+                                SiteIcon(link.url, enabled = iconsOn)
+                                LinkMenu(link, onOpen = { openLink(link) }, onEdit = { editing = link }, onDelete = { deleting = link })
+                            }
+                            Text(link.displayTitle(), style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(link.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filtered, key = { it.id }) { link ->
+                        Row(Modifier.fillMaxWidth().then(linkFocusTarget(link.id, isTv, rowFocus)).tvRemoteFocus(RoundedCornerShape(14.dp))
+                            .card(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
+                            .clickable(onClickLabel = "Открыть ссылку") { openLink(link) }.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            SiteIcon(link.url, enabled = iconsOn)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(link.displayTitle(), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(link.url, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            LinkMenu(link, onOpen = { openLink(link) }, onEdit = { editing = link }, onDelete = { deleting = link })
+                        }
+                    }
+                }
+            }
+        }
+
     }
 
     editing?.let { link ->
@@ -264,13 +298,24 @@ fun LinksScreen() {
 }
 
 @Composable
-private fun LinkMenu(link: Link, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun linkFocusTarget(id: Long, enabled: Boolean, registry: MutableMap<Long, FocusRequester>): Modifier {
+    if (!enabled) return Modifier
+    val requester = remember(id) { FocusRequester() }
+    DisposableEffect(registry, id, requester) {
+        registry[id] = requester
+        onDispose { if (registry[id] === requester) registry.remove(id) }
+    }
+    return Modifier.focusRequester(requester)
+}
+
+@Composable
+private fun LinkMenu(link: Link, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.tvRemoteFocus()) { Icon(Icons.Filled.MoreVert, contentDescription = "Действия") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text("Открыть в браузере") }, onClick = { open = false; openUrl(context, link.url) })
+            DropdownMenuItem(text = { Text("Открыть в браузере") }, onClick = { open = false; onOpen() })
             DropdownMenuItem(text = { Text("Копировать адрес") }, onClick = {
                 open = false
                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(link.title, link.url))
@@ -290,11 +335,20 @@ private fun LinkMenu(link: Link, onEdit: () -> Unit, onDelete: () -> Unit) {
 }
 
 internal fun openUrl(context: android.content.Context, url: String) {
-    val safe = LinkRules.normalize(url) ?: return FileActions.toast(context, "Некорректный адрес")
-    try {
+    launchSavedLink(context, url)
+}
+
+private fun launchSavedLink(context: android.content.Context, url: String): Boolean {
+    val safe = LinkRules.normalize(url) ?: run {
+        FileActions.toast(context, "Некорректный адрес")
+        return false
+    }
+    return try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
     } catch (_: ActivityNotFoundException) {
         FileActions.toast(context, "Нет приложения для открытия ссылок")
+        false
     }
 }
 
@@ -308,7 +362,7 @@ private fun LinkDialog(initial: Link, onDismiss: () -> Unit, onSave: (title: Str
         onDismissRequest = onDismiss,
         title = { Text(if (initial.id == 0L) "Новая ссылка" else "Изменить ссылку") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = url, onValueChange = { url = it }, singleLine = true, label = { Text("Адрес (URL)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),

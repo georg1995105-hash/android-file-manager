@@ -1,5 +1,7 @@
 package io.personal.filemanager.ui.settings
 
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.widthIn
 import io.personal.filemanager.ui.components.tvRemoteFocus
 import android.app.Activity
 import android.content.Intent
@@ -169,10 +171,14 @@ fun UpdateScreen() {
 
     Column(Modifier.fillMaxSize()) {
         ScreenTopBar(title = "Обновления", onBack = { navigator.back() })
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 760.dp).fillMaxSize().verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("Передача ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
-            Text(message, style = MaterialTheme.typography.bodyLarge)
+            NexusSettingsPanel {
+                Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Передача ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
+                    Text(message, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             if (loading && progress < 0) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }

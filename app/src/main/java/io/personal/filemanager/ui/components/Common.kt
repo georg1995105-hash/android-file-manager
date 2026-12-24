@@ -114,7 +114,7 @@ fun Modifier.tapClickable(enabled: Boolean = true, onLongClick: () -> Unit = {},
 
 /** Inactive controls must not draw an accent outline at all; 0.dp is a hairline. */
 fun Modifier.tvFocusOutline(focused: Boolean, shape: androidx.compose.ui.graphics.Shape, color: Color = AppColors.Accent): Modifier =
-    if (focused) this.border(2.dp, color, shape).border(5.dp, Color.White, shape) else this
+    if (focused) this.border(3.dp, color, shape) else this
 
 /** Visible only for the current D-pad target, including already-coloured buttons. No extra focus target. */
 fun Modifier.tvRemoteFocus(shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(16.dp)): Modifier = composed {
@@ -126,8 +126,8 @@ fun Modifier.tvRemoteFocus(shape: androidx.compose.ui.graphics.Shape = RoundedCo
 
 fun Modifier.card(shape: RoundedCornerShape = RoundedCornerShape(18.dp)): Modifier =
     this
-        .background(AppColors.Card, shape)
-        .border(1.dp, AppColors.CardBorder, shape)
+        .background(AppColors.MatteCard, shape)
+        .border(1.dp, AppColors.Accent.copy(alpha = 0.19f), shape)
 
 @Composable
 fun EmptyState(

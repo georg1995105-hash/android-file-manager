@@ -118,7 +118,7 @@ internal fun NexusSettingsContent(
             }
             key(category) {
                 Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-                    ParameterPanel(parameters)
+                    NexusSettingsPanel(parameters)
                 }
             }
         }
@@ -134,13 +134,13 @@ internal fun NexusSettingsContent(
                     }
                 }
             }
-            ParameterPanel(parameters)
+            NexusSettingsPanel(parameters)
         }
     }
 }
 
 @Composable
-private fun ParameterPanel(content: @Composable ColumnScope.() -> Unit) {
+internal fun NexusSettingsPanel(content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(17.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(Brush.verticalGradient(listOf(colors.surfaceVariant, colors.surface)))

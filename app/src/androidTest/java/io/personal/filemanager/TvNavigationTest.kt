@@ -48,7 +48,7 @@ class TvNavigationTest {
         node.performKeyInput { pressKey(Key.DirectionCenter) }
     }
 
-    @Test fun tvLauncherAndBottomTabsRespondToRemote() {
+    @Test fun tvLauncherAndTopTabsRespondToRemote() {
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         val intent = Intent(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
@@ -65,8 +65,9 @@ class TvNavigationTest {
         rule.waitUntil(20_000) {
             rule.onAllNodesWithTag("hub-tab-SETTINGS").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithTag("hub-tab-LINKS").assertDoesNotExist()
-        rule.onNodeWithText("Ссылки").assertDoesNotExist()
+        rule.onNodeWithTag("hub-tab-LINKS").assertIsDisplayed()
+        remoteCenterOnTag("hub-tab-LINKS")
+        rule.onNodeWithTag("hub-tab-LINKS").assertIsSelected()
         remoteCenterOnTag("hub-tab-SETTINGS")
         rule.onNodeWithTag("hub-tab-SETTINGS").assertIsSelected()
         remoteCenterOnTag("hub-tab-STORAGE")
@@ -74,7 +75,7 @@ class TvNavigationTest {
     }
 
     /** Verify actual spatial D-pad focus traversal; direct RequestFocus would hide broken TV navigation. */
-    @Test fun tvDpadDownMovesFocusBetweenTabs() {
+    @Test fun tvDpadRightMovesFocusBetweenTabs() {
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         rule.waitUntil(20_000) {
             rule.onAllNodesWithTag("hub-tab-SETTINGS").fetchSemanticsNodes().isNotEmpty()
@@ -82,7 +83,7 @@ class TvNavigationTest {
         val first = rule.onNodeWithTag("hub-tab-STORAGE")
         first.performSemanticsAction(SemanticsActions.RequestFocus)
         first.assertIsFocused()
-        first.performKeyInput { pressKey(Key.DirectionDown) }
+        first.performKeyInput { pressKey(Key.DirectionRight) }
         rule.onNodeWithTag("hub-tab-TRANSFER").assertIsFocused()
         rule.onNodeWithTag("hub-tab-TRANSFER").performKeyInput {
             pressKey(Key.DirectionCenter)
@@ -173,7 +174,7 @@ class TvNavigationTest {
         transfer.assertIsNotFocused()
         assertTrue("Focused tab must have a bright ring", whiteEdgePixels(storage) > 0)
         assertEquals("Unfocused tab must not have a white ring", 0, whiteEdgePixels(transfer))
-        storage.performKeyInput { pressKey(Key.DirectionDown) }
+        storage.performKeyInput { pressKey(Key.DirectionRight) }
         transfer.assertIsFocused()
         storage.assertIsNotFocused()
         assertTrue("Focus ring must follow D-pad", whiteEdgePixels(transfer) > 0)

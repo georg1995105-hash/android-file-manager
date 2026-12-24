@@ -1,5 +1,6 @@
 package io.personal.filemanager.ui.vault
 
+import io.personal.filemanager.ui.components.tvRemoteFocus
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
@@ -307,7 +308,7 @@ fun VaultScreen() {
         return
     }
 
-    Column(Modifier.fillMaxSize().background(AppColors.Background)) {
+    Column(Modifier.fillMaxSize().background(AppColors.Backdrop)) {
         ScreenTopBar(
             title = if (unlocked && currentKind != null) vaultKindTitle(currentKind!!) else "Личный сейф",
             onBack = { goBack() },
@@ -509,7 +510,7 @@ fun VaultScreen() {
                         Modifier.weight(1f)) { currentKind = VaultKind.NOTE }
                 }
                 Text(
-                    "Файлы из памяти телефона копируются в сейф в зашифрованном виде. Оригиналы остаются на месте.",
+                    "Файлы с устройства копируются в сейф в зашифрованном виде. Оригиналы остаются на месте.",
                     color = AppColors.TextSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -534,6 +535,7 @@ fun VaultScreen() {
                             }
                         },
                         enabled = !busy,
+                        modifier = Modifier.tvRemoteFocus(),
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))

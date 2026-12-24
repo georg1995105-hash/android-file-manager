@@ -1,5 +1,10 @@
 package io.personal.filemanager.ui.personal
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
+import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.components.card
 import io.personal.filemanager.ui.components.rememberListSearch
 import io.personal.filemanager.ui.components.ListSearchField
 import io.personal.filemanager.ui.components.ListSearchButton
@@ -83,7 +88,11 @@ fun FavoritesScreen() {
                 "В избранном пусто",
                 "Добавляйте файлы и папки через меню «⋮» → «В избранное». Хранятся только пути, а не копии файлов.",
             )
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            else -> LazyColumn(
+                 Modifier.fillMaxSize(),
+                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
+                 verticalArrangement = Arrangement.spacedBy(6.dp),
+             ) {
                 items(list, key = { it.id }) { fav ->
                     val available = fav.path in existing
                     val fileInfo = remember(fav.path, available) {
@@ -92,8 +101,10 @@ fun FavoritesScreen() {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .tapClickable(enabled = available) { open(fav, navigator) }
-                            .padding(start = 20.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            .tvRemoteFocus(RoundedCornerShape(16.dp))
+                             .card(RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
+                             .tapClickable(enabled = available) { open(fav, navigator) }
+                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         KindBadge(FileTypes.kindOf(fav.name, fav.isDirectory), 44.dp, Modifier.alpha(if (available) 1f else 0.4f))
@@ -117,7 +128,7 @@ fun FavoritesScreen() {
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        IconButton(onClick = { scope.launch { container.personal.removeFavorite(fav.id) } }) {
+                        IconButton(onClick = { scope.launch { container.personal.removeFavorite(fav.id) } }, modifier = Modifier.tvRemoteFocus()) {
                             Icon(Icons.Filled.Star, contentDescription = "Убрать «${fav.name}» из избранного", tint = AppColors.Accent)
                         }
                     }

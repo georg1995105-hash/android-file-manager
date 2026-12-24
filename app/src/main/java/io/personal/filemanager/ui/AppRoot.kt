@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package io.personal.filemanager.ui
 
 import io.personal.filemanager.ui.components.tvFocusOutline
@@ -28,6 +30,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DropdownMenu
@@ -58,6 +63,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -138,7 +144,8 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
         else -> null
     }
     val showBar = currentTab != null
-    val wide = tvUi || LocalConfiguration.current.screenWidthDp >= 700
+    val chrome = nexusChromeMode(tvUi, LocalConfiguration.current.screenWidthDp)
+    val wide = chrome != NexusChrome.Phone
     val selectHub: (HubTab) -> Unit = { tab ->
         if (tab != currentTab) {
             if (tab == HubTab.STORAGE) nav.popBackStack(Routes.HOME, false)
@@ -263,14 +270,19 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
         io.personal.filemanager.ui.transfer.TransferApprovalDialog()
         FileOpsHost(bottomInset = if (showBar && !wide) 80.dp else 0.dp, extensions = rememberFavoritesExtension()) {
             Scaffold(
-                containerColor = AppColors.Background,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                modifier = Modifier.fillMaxSize().background(AppColors.Backdrop)
+                    .semantics { testTagsAsResourceId = true },
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                topBar = {
+                    if (showBar && chrome == NexusChrome.Television) HubNavigation(currentTab, false, selectHub)
+                },
                 bottomBar = {
                     if (showBar && !wide) HubNavigation(currentTab, false, selectHub)
                 },
             ) { inner ->
                 Row(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
-                    if (showBar && wide) HubNavigation(currentTab, true, selectHub)
+                    if (showBar && chrome == NexusChrome.Rail) HubNavigation(currentTab, true, selectHub)
                     NavHost(
                     navController = nav,
                     startDestination = Routes.HOME,

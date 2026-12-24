@@ -31,3 +31,12 @@ fun isStandardTelevisionUi(): Boolean {
     val pm = LocalContext.current.packageManager
     return isTelevisionMode(config.uiMode, pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK))
 }
+
+/** Window width chooses the touch layout; a TV always gets D-pad-first top navigation. */
+internal enum class NexusChrome { Phone, Rail, Television }
+
+internal fun nexusChromeMode(television: Boolean, widthDp: Int): NexusChrome = when {
+    television -> NexusChrome.Television
+    widthDp >= 600 -> NexusChrome.Rail
+    else -> NexusChrome.Phone
+}

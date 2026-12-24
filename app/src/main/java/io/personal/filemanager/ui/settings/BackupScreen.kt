@@ -1,5 +1,6 @@
 package io.personal.filemanager.ui.settings
 
+import androidx.compose.foundation.layout.widthIn
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -131,6 +132,7 @@ fun BackupScreen() {
         }
         Column(
             Modifier
+                .align(Alignment.CenterHorizontally).widthIn(max = 860.dp).fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)

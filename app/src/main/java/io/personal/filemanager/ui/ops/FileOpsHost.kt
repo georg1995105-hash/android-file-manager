@@ -1,4 +1,10 @@
 package io.personal.filemanager.ui.ops
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.focus.focusProperties
 
 import io.personal.filemanager.ui.theme.AppColors
 import io.personal.filemanager.core.pluralRu
@@ -386,11 +392,25 @@ private fun RenameDialog(entry: FileEntry, onDismiss: () -> Unit, onRename: susp
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val tv = io.personal.filemanager.ui.isTelevisionUi()
+    val renameFieldFocus = remember { FocusRequester() }
+    val renameCancelFocus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Переименовать") },
         text = {
             OutlinedTextField(
+                // On TV9 the single-line editor sometimes consumes D-pad
+                // Down after the IME has been dismissed. Make the actual
+                // Cancel button a deterministic exit without changing text,
+                // Back, Center, typing, or any of the rename operations.
+                modifier = if (tv) Modifier.focusRequester(renameFieldFocus)
+                    .focusProperties { down = renameCancelFocus }
+                    .onPreviewKeyEvent { event ->
+                        if (!busy && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                            runCatching { renameCancelFocus.requestFocus(); true }.getOrDefault(false)
+                        } else false
+                    } else Modifier,
                 value = value,
                 onValueChange = { value = it; error = null },
                 singleLine = true,
@@ -408,7 +428,7 @@ private fun RenameDialog(entry: FileEntry, onDismiss: () -> Unit, onRename: susp
                 }
             }) { Text("Готово") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+        dismissButton = { TextButton(modifier = if (tv) Modifier.focusRequester(renameCancelFocus).focusProperties { up = renameFieldFocus }.tvRemoteFocus() else Modifier, onClick = onDismiss) { Text("Отмена") } },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     )
 }

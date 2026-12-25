@@ -1,5 +1,11 @@
 package io.personal.filemanager.ui.sections
 
+import android.webkit.MimeTypeMap
+import io.personal.filemanager.data.MediaRepository
+import io.personal.filemanager.data.mergeReceivedSearch
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.withContext
 import io.personal.filemanager.ui.components.rememberFileView
 import io.personal.filemanager.ui.components.ViewModeButton
 import io.personal.filemanager.ui.components.FilesPane
@@ -86,7 +92,26 @@ class SearchViewModel(private val container: AppContainer) : ViewModel() {
         _state.value = _state.value.copy(query = query, loading = true)
         job = viewModelScope.launch {
             delay(300) // не искать на каждую букву
-            val results = runCatching { container.media.searchCancellable(query) }.getOrDefault(emptyList())
+            val indexed = runCatching { container.media.searchCancellable(query) }.getOrDefault(emptyList())
+            ensureActive()
+            // Older Android's provider may omit valid received documents. Only
+            // supplement actual retained receipt paths, never scan directories.
+            val results = withContext(Dispatchers.IO) {
+                val wanted = query.trim()
+                val paths = container.transfer.history.entries.value
+                    .filter { it.received && it.name.contains(wanted, ignoreCase = true) }
+                    .map { it.path }
+                if (paths.isEmpty() || !container.storage.hasAllFilesAccess()) indexed
+                else {
+                    val roots = listOf(File(container.storage.rootPath)) +
+                        container.storage.removableVolumes().map { File(it.path) }
+                    mergeReceivedSearch(indexed, paths, roots, wanted, MediaRepository.DEFAULT_LIMIT,
+                        checkActive = { ensureActive() },
+                        mimeTypeFor = { file ->
+                            MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase(Locale.ROOT))
+                        })
+                }
+            }
             ensureActive()
             _state.value = SearchState(query = query, loading = false, results = results)
         }

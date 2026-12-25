@@ -150,7 +150,7 @@ fun LinksScreen(showBack: Boolean = true) {
     val linkSearchFocus = remember { FocusRequester() }
     val linkSearchKeyboard = LocalSoftwareKeyboardController.current
     var tvSearchEditing by remember { mutableStateOf(false) }
-    var tvSearchClearFocused by remember { mutableStateOf(false) }
+    val linkSearchClearFocus = remember { FocusRequester() }
     var tvSearchImeSeen by remember { mutableStateOf(false) }
     val tvSearchImeVisible = isTv && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     LaunchedEffect(isTv, tvSearchEditing) {
@@ -285,12 +285,11 @@ fun LinksScreen(showBack: Boolean = true) {
                     placeholder = { Text("Поиск ссылок") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     trailingIcon = {
-                        if (query.isNotEmpty()) IconButton(
-                            modifier = Modifier.tvRemoteFocus().then(if (isTv) Modifier.onFocusChanged {
-                                tvSearchClearFocused = it.isFocused
-                                if (it.isFocused) tvSearchEditing = false
-                            } else Modifier),
-                            onClick = { query = ""; tvSearchClearFocused = false },
+                        // A TV Clear action must be a sibling focus target, not a
+                        // descendant of the focus-owning Android EditText.
+                        if (!isTv && query.isNotEmpty()) IconButton(
+                            modifier = Modifier.tvRemoteFocus(),
+                            onClick = { query = "" },
                         ) { Icon(Icons.Filled.Close, contentDescription = "Очистить") }
                     },
                     shape = RoundedCornerShape(18.dp),
@@ -306,11 +305,26 @@ fun LinksScreen(showBack: Boolean = true) {
                         .then(if (isTv) Modifier.testTag("nexus_links_search")
                             .onFocusChanged { if (!it.hasFocus) tvSearchEditing = false }
                             .onPreviewKeyEvent { event ->
-                                // Preserve the real Clear icon action, and allow the IME's
-                                // hardware Search action while it is actually on-screen.
+                                // Read-only remote navigation: BasicTextField itself can
+                                // otherwise consume Right as a cursor move after IME Back.
+                                // Do not intercept cursor navigation while editing.
+                                if (!tvSearchEditing && !tvSearchImeVisible &&
+                                    event.key == Key.DirectionRight
+                                ) {
+                                    return@onPreviewKeyEvent when (event.type) {
+                                        KeyEventType.KeyDown -> true
+                                        KeyEventType.KeyUp -> {
+                                            if (query.isNotEmpty()) linkSearchClearFocus.requestFocus()
+                                            else addFocus.requestFocus()
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                                // Allow the native IME hardware Search while on-screen.
                                 val ok = event.key == Key.DirectionCenter ||
                                     (event.key == Key.Enter && !tvSearchImeVisible)
-                                if (!ok || (query.isNotEmpty() && tvSearchClearFocused)) {
+                                if (!ok) {
                                     false
                                 } else when (event.type) {
                                     KeyEventType.KeyDown -> true
@@ -323,10 +337,34 @@ fun LinksScreen(showBack: Boolean = true) {
                             } else Modifier)
                         .nexusMaterial(RoundedCornerShape(18.dp), NexusLayer.Recess),
                 )
+                if (isTv && query.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(
+                        modifier = Modifier
+                            .focusRequester(linkSearchClearFocus)
+                            .focusProperties {
+                                left = linkSearchFocus
+                                right = addFocus
+                            }
+                            .tvRemoteFocus()
+                            .testTag("nexus_links_search_clear"),
+                        onClick = {
+                            // Return to the read-only search field before removal
+                            // of this conditional focus target. Never open the IME.
+                            tvSearchEditing = false
+                            linkSearchKeyboard?.hide()
+                            linkSearchFocus.requestFocus()
+                            query = ""
+                        },
+                    ) { Icon(Icons.Filled.Close, contentDescription = "Очистить") }
+                }
                 Spacer(Modifier.width(8.dp))
                 LinksAddAction(
                     withText = wide,
-                    modifier = Modifier.focusRequester(addFocus),
+                    modifier = Modifier.focusRequester(addFocus)
+                        .then(if (isTv) Modifier.focusProperties {
+                            left = if (query.isNotEmpty()) linkSearchClearFocus else linkSearchFocus
+                        } else Modifier),
                     onClick = { editing = newLink() }
                 )
             }

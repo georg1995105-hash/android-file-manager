@@ -3,6 +3,7 @@ package io.personal.filemanager.ui.sections
 import io.personal.filemanager.ui.components.rememberFileView
 import io.personal.filemanager.ui.components.ViewModeButton
 import io.personal.filemanager.ui.components.FilesPane
+import io.personal.filemanager.ui.components.SelectionState
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
@@ -155,6 +156,12 @@ fun BrowserScreen(title: String, rootPath: String, viewKey: String = "FILES") {
     val result by vm.result.collectAsStateWithLifecycle()
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     var path by rememberSaveable(rootPath) { mutableStateOf(rootPath) }
+    val selection = remember(path) { SelectionState() }
+    LaunchedEffect(path, result, hasAccess) {
+        if (hasAccess) (result as? FolderResult.Ok)?.let { current ->
+            selection.reconcile(current.entries.mapTo(HashSet()) { it.path })
+        }
+    }
     var restored by remember(rootPath) { mutableStateOf(false) }
     val history = remember(context.applicationContext) { BrowserHistory(context.applicationContext) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -234,6 +241,7 @@ fun BrowserScreen(title: String, rootPath: String, viewKey: String = "FILES") {
             AllFilesAccessRequired()
             return@Column
         }
+        MountedVolumeSelector(rootPath)
         Column(Modifier.weight(1f)) {
             when (val r = if (restored) result else null) {
                 null -> LoadingBox()
@@ -250,6 +258,7 @@ fun BrowserScreen(title: String, rootPath: String, viewKey: String = "FILES") {
                 } else {
                     key(path) { FilesPane(
                         entries = r.entries,
+                        selection = selection,
                         scrollKey = "folder:$path",
                         view = view,
                         dateShown = DateShown.MODIFIED,

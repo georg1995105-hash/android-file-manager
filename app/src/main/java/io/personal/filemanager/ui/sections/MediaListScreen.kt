@@ -9,6 +9,7 @@ import io.personal.filemanager.ui.components.ListSearchButton
 import io.personal.filemanager.ui.components.rememberFileView
 import io.personal.filemanager.ui.components.ViewModeButton
 import io.personal.filemanager.ui.components.FilesPane
+import io.personal.filemanager.ui.components.SelectionState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -205,7 +206,12 @@ fun MediaListBody(
     val hasAccess = rememberAllFilesAccess()
     val state by vm.state.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
-      val shown = if (search == null) state.entries else state.entries.filter { search.matches(it.name) }
+    val shown = if (search == null) state.entries else state.entries.filter { search.matches(it.name) }
+    val selection = remember(category) { SelectionState() }
+    val shownPaths = remember(shown) { shown.mapTo(HashSet()) { it.path } }
+    LaunchedEffect(shownPaths, state.loading, state.error, hasAccess) {
+        if (hasAccess && !state.loading && state.error == null) selection.reconcile(shownPaths)
+    }
 
     RefreshWhileVisible(vm.changes) { vm.refresh() }
     val opsVersion by appContainer().operations.version.collectAsStateWithLifecycle()
@@ -220,6 +226,7 @@ fun MediaListBody(
         else -> FilesPane(
             entries = shown,
             view = view,
+            selection = selection,
             galleryMode = category == MediaCategory.PHOTOS || category == MediaCategory.VIDEOS,
             // Recent membership and displayed date both use the same actual file event.
             // Other media sections keep their original sort/date behavior.

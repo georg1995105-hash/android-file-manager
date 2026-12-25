@@ -43,8 +43,6 @@ import io.personal.filemanager.data.MediaSort
 import io.personal.filemanager.core.FileKind
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import io.personal.filemanager.ui.personal.SiteIcon
-import io.personal.filemanager.ui.personal.openUrl
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -178,10 +176,7 @@ internal fun HubHome() {
     val container = appContainer()
     val nav = LocalNavigator.current
     val fileOps = io.personal.filemanager.ui.ops.LocalFileOps.current
-    val context = LocalContext.current
     val television = isTelevisionUi()
-    val iconsOn by container.settings.linkIcons.collectAsStateWithLifecycle(initialValue = true)
-    val links by container.personal.links.collectAsStateWithLifecycle(initialValue = null)
     val transfer by container.transfer.state.collectAsStateWithLifecycle()
     val opsVersion by container.operations.version.collectAsStateWithLifecycle()
     var revision by remember { mutableIntStateOf(0) }
@@ -246,39 +241,7 @@ internal fun HubHome() {
                 onOpen = { e -> if (e.isDirectory) nav.open(Routes.browser(e.path)) else nav.openFile(e, recentFeed.entries) },
                 onShowAll = { nav.openSection(SectionId.RECENT) }, onDelete = { e -> fileOps.delete(listOf(e)) })
         },
-        extra = { wide ->
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // Local lane width, not physical display density; keep this preview compact in a Bento lane.
-                val dense = wide && !television && maxWidth < 740.dp
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (dense) 8.dp else 12.dp)) {
-                    RemovableStorageCards(dense = dense)
-                    if (wide && !television && !links.isNullOrEmpty()) {
-                        Text("Сохранённые ссылки", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                        // Identical visible link records shouldn't repeat in a dashboard preview.
-                        // The stored collection is untouched and full list remains in the Links tab.
-                        links.orEmpty().distinctBy { it.url.trim() to it.title.ifBlank { it.url }.trim() }
-                            .take(if (dense) 2 else 4).chunked(2).forEach { pair ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    pair.forEach { link ->
-                                        val shape = RoundedCornerShape(14.dp)
-                                        val title = link.title.ifBlank { link.url }
-                                        Row(Modifier.weight(1f).nexusMaterial(shape, NexusLayer.Tile).tvRemoteFocus(shape)
-                                            .clickable(role = Role.Button) { openUrl(context, link.url) }
-                                            .heightIn(min = 48.dp)
-                                            .padding(horizontal = 10.dp, vertical = if (dense) 4.dp else 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            SiteIcon(link.url, iconsOn, large = !dense)
-                                            Text(title, color = AppColors.TextPrimary, maxLines = if (dense) 1 else 2,
-                                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                        }
-                                    }
-                                    if (pair.size == 1 && !dense) Spacer(Modifier.weight(1f))
-                                }
-                            }
-                    }
-                }
-            }
-        }
+
     )
 }
 
@@ -333,30 +296,6 @@ private fun HubRecentItems(
 }
 
 @Composable
-private fun HubCard(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) =
-    HubCard(title, subtitle, icon, modifier, false, onClick = onClick)
-
-@Composable
-private fun HubCard(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, compact: Boolean, dense: Boolean = false, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(18.dp)
-    val surface = if (dense) Modifier.nexusMaterial(shape, NexusLayer.Tile)
-        else Modifier.clip(shape).background(AppColors.MatteCard).border(1.dp, AppColors.CardBorder, shape)
-    Row(modifier.onFocusChanged { focused = it.isFocused }.then(surface)
-        .tvFocusOutline(focused, shape, AppColors.Accent)
-        .clickable(role = Role.Button, onClick = onClick).heightIn(min = if (compact) 58.dp else 88.dp)
-        .padding(horizontal = if (dense) 12.dp else 16.dp, vertical = if (dense) 8.dp else 16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (dense) 10.dp else 14.dp)) {
-        Icon(icon, null, tint = if (dense) AppColors.Accent else Blue, modifier = Modifier.size(if (compact) 26.dp else 34.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (dense) 2.dp else 4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Icon(Icons.Filled.ChevronRight, null, tint = AppColors.TextSecondary)
-    }
-}
-
-@Composable
 internal fun HubSettings() {
     io.personal.filemanager.ui.settings.AppSettingsScreen(showBack = false)
 }
@@ -367,36 +306,5 @@ private fun HubDeleteButton(name:String,onClick:()->Unit) {
     IconButton(onClick=onClick,modifier=Modifier.onFocusChanged { focused=it.isFocused }
         .tvFocusOutline(focused, RoundedCornerShape(10.dp), Blue)) {
         Icon(Icons.Filled.Delete,"Удалить «$name»", tint = AppColors.Accent)
-    }
-}
-
-@Composable
-private fun RemovableStorageCards(dense: Boolean = false) {
-    val context = LocalContext.current
-    val storage = appContainer().storage
-    val nav = LocalNavigator.current
-    var revision by remember { mutableIntStateOf(0) }
-    io.personal.filemanager.ui.components.RefreshWhileVisible(null) { revision++ }
-    DisposableEffect(context) {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(context: android.content.Context, intent: android.content.Intent) { revision++ }
-        }
-        val filter = android.content.IntentFilter().apply {
-            addAction(android.content.Intent.ACTION_MEDIA_MOUNTED)
-            addAction(android.content.Intent.ACTION_MEDIA_UNMOUNTED)
-            addAction(android.content.Intent.ACTION_MEDIA_REMOVED)
-            addAction(android.content.Intent.ACTION_MEDIA_EJECT)
-            addAction(android.content.Intent.ACTION_MEDIA_BAD_REMOVAL)
-            addDataScheme("file")
-        }
-        val registered = runCatching { androidx.core.content.ContextCompat.registerReceiver(context, receiver, filter, androidx.core.content.ContextCompat.RECEIVER_EXPORTED) }.isSuccess
-        onDispose { if (registered) context.unregisterReceiver(receiver) }
-    }
-    val volumes by produceState<List<io.personal.filemanager.data.RemovableVolume>>(emptyList(), revision) {
-        value = withContext(Dispatchers.IO) { storage.removableVolumes() }
-    }
-    volumes.forEach { volume ->
-        HubCard(volume.title, if(volume.readOnly) "Только чтение" else "Внешний накопитель",
-            Icons.Filled.Storage, Modifier.fillMaxWidth(), compact = true, dense = dense) { nav.open(Routes.browser(volume.path)) }
     }
 }

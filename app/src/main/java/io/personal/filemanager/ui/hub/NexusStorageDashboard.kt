@@ -53,7 +53,6 @@ internal fun StorageDashboard(
     onCloud: () -> Unit,
     onSearch: () -> Unit,
     recent: @Composable ColumnScope.(Boolean) -> Unit,
-    extra: @Composable ColumnScope.(Boolean) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().then(if (television) Modifier else Modifier.statusBarsPadding()),
         contentAlignment = Alignment.TopCenter) {
@@ -106,11 +105,16 @@ internal fun StorageDashboard(
                 if (landscapeBand) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
                         if (compactBento) {
-                            // Keep mounted volumes and link previews in the available left lane.
-                            // The height of the right-hand recent feed must not push them down.
+                            // With the extra Home previews removed, stack the two
+                            // compact shortcuts in this lane. Keep independent
+                            // content heights; never stretch them to the feed.
                             Column(Modifier.weight(1.63f), verticalArrangement = Arrangement.spacedBy(gap)) {
-                                shortcuts(Modifier.fillMaxWidth())
-                                extra(wide)
+                                ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
+                                    Modifier.fillMaxWidth().testTag("nexus-storage-received"), onReceive, true,
+                                    compactRow = true, dense = true)
+                                ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
+                                    Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, true,
+                                    compactRow = true, dense = true)
                             }
                         } else {
                             shortcuts(Modifier.weight(1.63f))
@@ -139,7 +143,6 @@ internal fun StorageDashboard(
                 }
                 RecentPanel(Modifier.fillMaxWidth(), recent, false, compactPreview)
             }
-            if (!compactBento) extra(wide)
         }
     }
 }

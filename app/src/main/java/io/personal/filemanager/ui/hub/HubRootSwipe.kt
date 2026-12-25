@@ -24,13 +24,18 @@ internal enum class HubSwipeDirection(val step: Int) { LEFT(1), RIGHT(-1) }
 internal fun adjacentHubIndex(index: Int, count: Int, direction: HubSwipeDirection): Int? =
     (index + direction.step).takeIf { index in 0 until count && it in 0 until count }
 
+internal fun hubSwipeEdgeGuard(systemInset: Float, minimum: Float, safety: Float): Float =
+    max(minimum, systemInset + safety)
+
 internal fun canStartHubSwipe(x: Float, width: Float, leftGuard: Float, rightGuard: Float): Boolean =
     x.isFinite() && width.isFinite() && width > leftGuard + rightGuard &&
         x >= leftGuard && x <= width - rightGuard
 
 /**
- * Pure decision state, separate from Compose event dispatch. A direction is
- * claimed only on a real pressed move, never inferred from an UP or a tap.
+ * Direction ownership and tab activation are deliberately separate. Own an
+ * unconsumed clear horizontal move at the device's ordinary touch slop, so a
+ * later small Y drift cannot hand it to a vertical scroll. Commit an actual
+ * adjacent tab only on an intentional distance and a valid release.
  */
 internal class HubSwipeTracker(
     private val downX: Float,
@@ -43,9 +48,9 @@ internal class HubSwipeTracker(
     private val allowRight: Boolean,
 ) {
     private val slop = touchSlop.coerceAtLeast(1f)
-    private val distance = max(slop, minDistance)
-    private val ratio = 1.7f
-    private var intent: HubSwipeDirection? = null
+    private val distance = max(slop * 2.5f, minDistance)
+    private val claimRatio = 1.25f
+    private val finishRatio = 1.4f
     private var maxCross = 0f
     private var maxForward = 0f
     private var lastTime = downTime
@@ -60,7 +65,7 @@ internal class HubSwipeTracker(
 
     private fun validSample(x: Float, y: Float, time: Long, childClaimed: Boolean): Boolean {
         if (cancelled || childClaimed || !x.isFinite() || !y.isFinite() ||
-            time < lastTime || time - downTime > 1_000L ||
+            time < lastTime || time - downTime > 1_500L ||
             (claimed == null && time - downTime >= longPressTimeout)
         ) {
             cancel()
@@ -73,46 +78,54 @@ internal class HubSwipeTracker(
     fun move(x: Float, y: Float, time: Long, childClaimed: Boolean = false) {
         if (!validSample(x, y, time, childClaimed)) return
         val dx = x - downX
+        val forwardAbs = abs(dx)
         val dy = abs(y - downY)
         maxCross = max(maxCross, dy)
-        if (intent == null) {
-            if (max(abs(dx), dy) < slop) return
-            // Give a vertical or ambiguous first slop crossing to scroll/drag.
-            if (abs(dx) < ratio * maxCross) { cancel(); return }
-            intent = if (dx < 0f) HubSwipeDirection.LEFT else HubSwipeDirection.RIGHT
-            if (intent == HubSwipeDirection.LEFT && !allowLeft ||
-                intent == HubSwipeDirection.RIGHT && !allowRight
+        if (claimed == null) {
+            // Already-consumed child scrolls never reach here. Give a clear
+            // vertical first movement the gesture, but do not permanently
+            // cancel a slightly diagonal sample before intention emerges.
+            if (maxCross >= slop && maxCross > forwardAbs * 1.15f) {
+                cancel()
+                return
+            }
+            if (forwardAbs < slop || forwardAbs < claimRatio * maxCross) return
+            val direction = if (dx < 0f) HubSwipeDirection.LEFT else HubSwipeDirection.RIGHT
+            if (direction == HubSwipeDirection.LEFT && !allowLeft ||
+                direction == HubSwipeDirection.RIGHT && !allowRight
             ) { cancel(); return }
+            claimed = direction
         }
-        val forward = if (intent == HubSwipeDirection.LEFT) -dx else dx
+        val forward = if (claimed == HubSwipeDirection.LEFT) -dx else dx
         maxForward = max(maxForward, forward)
-        // Reject direction reversal and a drag that strays vertically, even if
-        // it later comes back to the original Y coordinate.
-        if (forward < -slop || maxCross > slop && forward < ratio * maxCross) {
-            cancel()
-            return
-        }
-        if (claimed == null && forward >= distance && forward >= ratio * maxCross) {
-            claimed = intent
-        }
+        // Do not withdraw ownership for a common curved horizontal swipe.
+        // A genuine reversal or a sustained vertical excursion that overtakes
+        // the horizontal progress is still a cancellation.
+        if (forward < -slop || maxCross > slop && maxCross > maxForward * 1.15f) cancel()
     }
 
     fun release(x: Float, y: Float, time: Long, childClaimed: Boolean = false): HubSwipeDirection? {
-        // Deliberately cannot claim a swipe for the first time on release.
+        // Never acquire on an UP event. Require meaningful travel during real
+        // pressed moves and a valid direction on release.
         val direction = claimed ?: return null
         if (!validSample(x, y, time, childClaimed)) return null
         val forward = if (direction == HubSwipeDirection.LEFT) downX - x else x - downX
+        val peak = max(maxForward, forward)
         maxCross = max(maxCross, abs(y - downY))
+        // Small release recoil is normal; a substantial return or a diagonal/
+        // vertical drag is not. A large final UP alone cannot satisfy travel.
         return direction.takeIf {
-            forward >= distance && forward >= ratio * maxCross && forward >= maxForward * 0.65f
+            peak >= distance && maxForward >= distance * 0.6f &&
+                forward >= max(distance * 0.78f, peak * 0.65f) &&
+                peak >= finishRatio * maxCross && forward >= 1.15f * maxCross
         }
     }
 }
 
 /**
  * Root content only. Observe child-first Main events and never consume an
- * ordinary DOWN/tap. Once a horizontal *pressed movement* crosses the strict
- * claim threshold and no child has consumed it, consuming that move cancels
+ * ordinary DOWN/tap. Once a clear horizontal *pressed movement* crosses the
+ * OS touch slop and no child has consumed it, consuming that move cancels
  * a pending child's tap at Final pass. Never navigate on DOWN or on a lone UP.
  */
 @Composable
@@ -129,9 +142,16 @@ internal fun Modifier.hubRootSwipe(
     if (WindowInsets.ime.getBottom(density) > 0) return this
     val mandatory = WindowInsets.mandatorySystemGestures
     val system = WindowInsets.systemGestures
-    val extra = with(density) { 32.dp.toPx() }
-    val left = max(mandatory.getLeft(density, layoutDirection), system.getLeft(density, layoutDirection)).toFloat() + extra
-    val right = max(mandatory.getRight(density, layoutDirection), system.getRight(density, layoutDirection)).toFloat() + extra
+    val minimum = with(density) { 32.dp.toPx() }
+    val safety = with(density) { 8.dp.toPx() }
+    val left = hubSwipeEdgeGuard(
+        max(mandatory.getLeft(density, layoutDirection), system.getLeft(density, layoutDirection)).toFloat(),
+        minimum, safety,
+    )
+    val right = hubSwipeEdgeGuard(
+        max(mandatory.getRight(density, layoutDirection), system.getRight(density, layoutDirection)).toFloat(),
+        minimum, safety,
+    )
     val latestSelect = rememberUpdatedState(onSelect)
     return this.pointerInput(current, left, right) {
         val tabIndex = HubTab.entries.indexOf(current)
@@ -147,7 +167,7 @@ internal fun Modifier.hubRootSwipe(
             if (downFinal == null || downFinal.id != down.id || downFinal.type != PointerType.Touch || !downFinal.pressed) return@awaitEachGesture
             val tracker = HubSwipeTracker(
                 down.position.x, down.position.y, down.uptimeMillis,
-                viewConfiguration.touchSlop, 56.dp.toPx(), viewConfiguration.longPressTimeoutMillis,
+                viewConfiguration.touchSlop, 40.dp.toPx(), viewConfiguration.longPressTimeoutMillis,
                 allowLeft = adjacentHubIndex(tabIndex, count, HubSwipeDirection.LEFT) != null,
                 allowRight = adjacentHubIndex(tabIndex, count, HubSwipeDirection.RIGHT) != null,
             )

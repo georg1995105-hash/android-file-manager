@@ -155,6 +155,7 @@ fun FilesPane(
     headerText: String? = null,
     contentPadding: PaddingValues = PaddingValues(bottom = 16.dp),
     scrollKey: String? = null,
+    selection: SelectionState = remember { SelectionState() },
 ) {
     val context = LocalContext.current
     val history = remember(context.applicationContext) { BrowserHistory(context.applicationContext) }
@@ -164,7 +165,7 @@ fun FilesPane(
             value = if (positionKey == null) ScrollPosition() else withContext(Dispatchers.IO) { history.readScroll(positionKey) }
         }.value
     }
-    val selection = remember { SelectionState() }
+    val visibleEntries = remember(entries) { entries.distinctBy { it.path } }
     if (position == null) { LoadingBox(); return }
     val persist: ((Int, Int) -> Unit)? = positionKey?.let { k -> { index, offset -> history.saveScroll(k, index, offset) } }
     val headerStyle = MaterialTheme.typography.bodySmall
@@ -185,7 +186,7 @@ fun FilesPane(
                 }
             }
             FileGridPane(
-                entries = entries,
+                entries = visibleEntries,
                 modifier = modifier,
                 columns = view.columns,
                 dateShown = dateShown,
@@ -208,7 +209,7 @@ fun FilesPane(
                 }
             }
             FileListPane(
-                entries = entries,
+                entries = visibleEntries,
                 dateShown = dateShown,
                 modifier = modifier,
                 onOpen = onOpen,

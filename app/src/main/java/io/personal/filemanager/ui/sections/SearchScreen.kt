@@ -3,6 +3,7 @@ package io.personal.filemanager.ui.sections
 import io.personal.filemanager.ui.components.rememberFileView
 import io.personal.filemanager.ui.components.ViewModeButton
 import io.personal.filemanager.ui.components.FilesPane
+import io.personal.filemanager.ui.components.SelectionState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -99,6 +100,12 @@ fun SearchScreen() {
     val hasAccess = rememberAllFilesAccess()
     val vm = appViewModel { SearchViewModel(it) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val selection = remember(state.query) { SelectionState() }
+    LaunchedEffect(state.query, state.loading, state.results, hasAccess) {
+        if (hasAccess && !state.loading) state.results?.let { current ->
+            selection.reconcile(current.mapTo(HashSet()) { it.path })
+        }
+    }
     var text by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val view = rememberFileView("SEARCH")
@@ -199,7 +206,7 @@ fun SearchScreen() {
                 state.loading && results == null -> LoadingBox()
                 results == null -> EmptyState(Icons.Filled.Search, "Что найти?", if (tvUi) "Введите часть имени файла." else "Введите часть имени файла внизу экрана.")
                 results.isEmpty() -> EmptyState(Icons.Filled.SearchOff, "Ничего не найдено", "Проверьте написание или введите другую часть имени.")
-                else -> FilesPane(entries = results, view = view, dateShown = DateShown.MODIFIED)
+                else -> FilesPane(entries = results, view = view, dateShown = DateShown.MODIFIED, selection = selection)
             }
         }
         if (!tvUi) searchField()

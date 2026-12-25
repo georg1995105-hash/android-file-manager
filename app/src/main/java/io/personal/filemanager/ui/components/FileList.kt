@@ -31,7 +31,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,10 +97,12 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -124,8 +128,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
-import kotlin.math.max
-import kotlin.math.min
 
 /** Множественный выбор по пути файла. */
 @Stable
@@ -136,11 +138,25 @@ class SelectionState {
     val active: Boolean get() = paths.isNotEmpty()
 
     fun toggle(path: String) {
-        paths = if (path in paths) paths - path else paths + path
+        paths = FileSelectionPolicy.toggle(paths, path)
     }
 
     fun set(all: Collection<String>) {
-        paths = all.toSet()
+        paths = FileSelectionPolicy.all(all)
+    }
+
+    fun reconcile(visible: Collection<String>) {
+        paths = FileSelectionPolicy.reconcile(paths, visible)
+    }
+
+    fun begin(path: String, visible: Collection<String>) {
+        paths = FileSelectionPolicy.begin(paths, path, visible)
+    }
+
+    fun tap(path: String, visible: Collection<String>): Boolean {
+        val result = FileSelectionPolicy.tap(paths, path, visible)
+        paths = result.paths
+        return result.handled
     }
 
     fun clear() {
@@ -148,24 +164,14 @@ class SelectionState {
     }
 }
 
-/**
- * Галерейное выделение диапазона: состояние всегда пересчитывается от снимка,
- * который был до долгого нажатия. Поэтому движение пальца назад корректно
- * снимает элементы, которые вышли из текущего диапазона.
- */
+/** Range uses the original selection and the actual visual path order. */
 internal fun dragSelectionResult(
     allPaths: List<String>,
     base: Set<String>,
     anchorIndex: Int,
     currentIndex: Int,
     selecting: Boolean,
-): Set<String> {
-    if (anchorIndex !in allPaths.indices || currentIndex !in allPaths.indices) return base
-    val from = min(anchorIndex, currentIndex)
-    val to = max(anchorIndex, currentIndex)
-    val range = allPaths.subList(from, to + 1).toSet()
-    return if (selecting) base + range else base - range
-}
+): Set<String> = FileSelectionPolicy.dragRange(allPaths, base, anchorIndex, currentIndex, selecting)
 
 /** Какая дата показывается в строке файла. */
 enum class DateShown { MODIFIED, ADDED, RECENT }
@@ -221,11 +227,13 @@ fun FileRow(
         modifier = modifier
             .fillMaxWidth()
             .testTag("local-file-row-${entry.name}")
+            .clip(GRID_TILE_SHAPE)
             .background(if (selected) AppColors.AccentContainer.copy(alpha = 0.55f) else Color.Transparent)
             .folderFocus(entry.path)
             .then(rowRemoteOrder)
             .onFocusChanged { focused = it.isFocused }
-            .tvFocusOutline(tvUi && focused, RoundedCornerShape(8.dp))
+            .then(if (selected) Modifier.border(2.dp, AppColors.Accent, GRID_TILE_SHAPE) else Modifier)
+            .tvFocusOutline(tvUi && focused, GRID_TILE_SHAPE)
             .then(
                 if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 else Modifier.clickable(onClick = onClick)
@@ -291,181 +299,156 @@ private fun FileDeleteButton(name: String, modifier: Modifier = Modifier, onClic
     }
 }
 
+/**
+ * One parent recognizer claims a genuine long press. Consume the following
+ * movement AND release at Initial pass, before a descendant clickable can
+ * interpret the release as a second tap (toggle the same selected path).
+ * Ordinary taps/scrolls before the long-press timeout are still handled by
+ * the existing item and Lazy container. Never begin a range or edge scroll
+ * just because the user holds still near an edge.
+ */
+@Composable
+private fun Modifier.dragSelectFiles(
+    orderedPaths: List<String>,
+    selection: SelectionState,
+    hitPath: (Offset) -> String?,
+    scroll: suspend (Float) -> Float,
+    edgeDp: Int,
+    maxStepDp: Int,
+): Modifier {
+    val latestPaths by rememberUpdatedState(orderedPaths)
+    val latestHit by rememberUpdatedState(hitPath)
+    val latestScroll by rememberUpdatedState(scroll)
+    return pointerInput(selection, edgeDp, maxStepDp) {
+        coroutineScope {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val paths = latestPaths
+                val initialPath = latestHit(down.position)
+                val long = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                // A refresh may have moved a different file under the finger.
+                // Claim release of this old press, but don't select the wrong file.
+                val anchorPath = initialPath?.takeIf { it == latestHit(long.position) && latestPaths == paths }
+                val indexByPath = paths.withIndex().associate { it.value to it.index }
+                val anchor = anchorPath?.let(indexByPath::get) ?: -1
+                val base = FileSelectionPolicy.reconcile(selection.paths, paths)
+                val selecting = anchorPath == null || anchorPath !in base
+                var lastIndex = anchor
+                var pointer = long.position
+                var speed = 0f
+                var scrolling: Job? = null
+                var moved = false
+                var invalidated = anchor < 0
+
+                fun currentOrder(): Boolean {
+                    if (latestPaths != paths) invalidated = true
+                    return !invalidated
+                }
+
+                fun stopEdgeScroll() {
+                    speed = 0f
+                    scrolling?.cancel()
+                    scrolling = null
+                }
+
+                fun updateRange(position: Offset) {
+                    if (!moved || !currentOrder()) return
+                    val index = latestHit(position)?.let(indexByPath::get) ?: return
+                    if (index == lastIndex) return
+                    selection.set(dragSelectionResult(paths, base, anchor, index, selecting))
+                    lastIndex = index
+                }
+
+                fun edgeScroll(position: Offset) {
+                    pointer = position
+                    if (!moved || !currentOrder()) {
+                        stopEdgeScroll()
+                        return
+                    }
+                    val edge = edgeDp.dp.toPx()
+                    val step = maxStepDp.dp.toPx()
+                    speed = when {
+                        position.y < edge -> -step * ((edge - position.y) / edge).coerceIn(0.25f, 1f)
+                        position.y > size.height - edge -> step * ((position.y - (size.height - edge)) / edge).coerceIn(0.25f, 1f)
+                        else -> 0f
+                    }
+                    if (speed == 0f) stopEdgeScroll()
+                    else if (scrolling == null) {
+                        scrolling = launch {
+                            while (isActive && speed != 0f && currentOrder()) {
+                                latestScroll(speed)
+                                updateRange(pointer)
+                                delay(16)
+                            }
+                        }
+                    }
+                }
+
+                // Initial hold is a single idempotent selection, not a toggle or drag.
+                if (anchor >= 0) selection.begin(paths[anchor], paths)
+                long.consume()
+                try {
+                    // Initial pass reaches children before Main-pass clickable.
+                    // Keep consuming until release even if membership changed meanwhile.
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == long.id }
+                        event.changes.forEach { it.consume() }
+                        if (change == null || !change.pressed) {
+                            stopEdgeScroll()
+                            // Finish ownership of any other pointers in this gesture.
+                            var remaining = event
+                            while (remaining.changes.any { it.pressed }) {
+                                remaining = awaitPointerEvent(PointerEventPass.Initial)
+                                remaining.changes.forEach { it.consume() }
+                            }
+                            break
+                        }
+                        if (!moved && (change.position - long.position).getDistance() >= viewConfiguration.touchSlop) {
+                            moved = true
+                        }
+                        if (!currentOrder()) {
+                            stopEdgeScroll()
+                        } else if (moved) {
+                            updateRange(change.position)
+                            edgeScroll(change.position)
+                        }
+                    }
+                } finally {
+                    stopEdgeScroll()
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Modifier.dragSelectFilesInList(
-    entries: List<FileEntry>,
-    state: LazyListState,
-    selection: SelectionState,
-): Modifier = pointerInput(entries) {
-    val allPaths = entries.map { it.path }
-    val indexByPath = allPaths.withIndex().associate { it.value to it.index }
-    coroutineScope {
-        var anchorIndex = -1
-        var base = emptySet<String>()
-        var selecting = true
-        var lastIndex = -1
-        var pointer = Offset.Unspecified
-        var autoScrollSpeed = 0f
-        var autoScrollJob: Job? = null
+    paths: List<String>, state: LazyListState, selection: SelectionState,
+): Modifier = dragSelectFiles(paths, selection,
+    hitPath = { position ->
+        // Visible item offsets start at viewportStartOffset, which can be
+        // negative because of before-content padding.
+        val info = state.layoutInfo
+        val y = position.y + info.viewportStartOffset
+        info.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.key as? String
+    },
+    scroll = { state.scrollBy(it) }, edgeDp = 64, maxStepDp = 28)
 
-        fun hit(position: Offset): Int? {
-            val y = position.y.toInt()
-            val key = state.layoutInfo.visibleItemsInfo
-                .firstOrNull { y >= it.offset && y < it.offset + it.size }
-                ?.key as? String
-            return key?.let(indexByPath::get)
-        }
-
-        fun update(index: Int) {
-            if (anchorIndex < 0 || index == lastIndex) return
-            selection.set(dragSelectionResult(allPaths, base, anchorIndex, index, selecting))
-            lastIndex = index
-        }
-
-        fun updateEdgeScroll(position: Offset) {
-            pointer = position
-            val edge = 64.dp.toPx()
-            val maxStep = 28.dp.toPx()
-            autoScrollSpeed = when {
-                position.y < edge -> -maxStep * ((edge - position.y) / edge).coerceIn(0.25f, 1f)
-                position.y > size.height - edge ->
-                    maxStep * ((position.y - (size.height - edge)) / edge).coerceIn(0.25f, 1f)
-                else -> 0f
-            }
-            if (autoScrollSpeed == 0f) {
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-            } else if (autoScrollJob == null) {
-                autoScrollJob = launch {
-                    while (isActive && autoScrollSpeed != 0f) {
-                        state.scrollBy(autoScrollSpeed)
-                        if (pointer != Offset.Unspecified) hit(pointer)?.let(::update)
-                        delay(16)
-                    }
-                }
-            }
-        }
-
-        detectDragGesturesAfterLongPress(
-            onDragStart = { position ->
-                val index = hit(position) ?: return@detectDragGesturesAfterLongPress
-                anchorIndex = index
-                base = selection.paths
-                selecting = allPaths[index] !in base
-                lastIndex = -1
-                update(index)
-                updateEdgeScroll(position)
-            },
-            onDragEnd = {
-                autoScrollSpeed = 0f
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-                anchorIndex = -1
-            },
-            onDragCancel = {
-                autoScrollSpeed = 0f
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-                anchorIndex = -1
-            },
-            onDrag = { change, _ ->
-                if (anchorIndex >= 0) {
-                    change.consume()
-                    hit(change.position)?.let(::update)
-                    updateEdgeScroll(change.position)
-                }
-            },
-        )
-    }
-}
-
+@Composable
 private fun Modifier.dragSelectFilesInGrid(
-    entries: List<FileEntry>,
-    state: LazyGridState,
-    selection: SelectionState,
-): Modifier = pointerInput(entries) {
-    val allPaths = entries.map { it.path }
-    val indexByPath = allPaths.withIndex().associate { it.value to it.index }
-    coroutineScope {
-        var anchorIndex = -1
-        var base = emptySet<String>()
-        var selecting = true
-        var lastIndex = -1
-        var pointer = Offset.Unspecified
-        var autoScrollSpeed = 0f
-        var autoScrollJob: Job? = null
-
-        fun hit(position: Offset): Int? {
-            val x = position.x.toInt()
-            val y = position.y.toInt()
-            val key = state.layoutInfo.visibleItemsInfo.firstOrNull {
-                x >= it.offset.x && x < it.offset.x + it.size.width &&
-                    y >= it.offset.y && y < it.offset.y + it.size.height
-            }?.key as? String
-            return key?.let(indexByPath::get)
-        }
-
-        fun update(index: Int) {
-            if (anchorIndex < 0 || index == lastIndex) return
-            selection.set(dragSelectionResult(allPaths, base, anchorIndex, index, selecting))
-            lastIndex = index
-        }
-
-        fun updateEdgeScroll(position: Offset) {
-            pointer = position
-            val edge = 72.dp.toPx()
-            val maxStep = 30.dp.toPx()
-            autoScrollSpeed = when {
-                position.y < edge -> -maxStep * ((edge - position.y) / edge).coerceIn(0.25f, 1f)
-                position.y > size.height - edge ->
-                    maxStep * ((position.y - (size.height - edge)) / edge).coerceIn(0.25f, 1f)
-                else -> 0f
-            }
-            if (autoScrollSpeed == 0f) {
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-            } else if (autoScrollJob == null) {
-                autoScrollJob = launch {
-                    while (isActive && autoScrollSpeed != 0f) {
-                        state.scrollBy(autoScrollSpeed)
-                        if (pointer != Offset.Unspecified) hit(pointer)?.let(::update)
-                        delay(16)
-                    }
-                }
-            }
-        }
-
-        detectDragGesturesAfterLongPress(
-            onDragStart = { position ->
-                val index = hit(position) ?: return@detectDragGesturesAfterLongPress
-                anchorIndex = index
-                base = selection.paths
-                selecting = allPaths[index] !in base
-                lastIndex = -1
-                update(index)
-                updateEdgeScroll(position)
-            },
-            onDragEnd = {
-                autoScrollSpeed = 0f
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-                anchorIndex = -1
-            },
-            onDragCancel = {
-                autoScrollSpeed = 0f
-                autoScrollJob?.cancel()
-                autoScrollJob = null
-                anchorIndex = -1
-            },
-            onDrag = { change, _ ->
-                if (anchorIndex >= 0) {
-                    change.consume()
-                    hit(change.position)?.let(::update)
-                    updateEdgeScroll(change.position)
-                }
-            },
-        )
-    }
-}
+    paths: List<String>, state: LazyGridState, selection: SelectionState,
+): Modifier = dragSelectFiles(paths, selection,
+    hitPath = { position ->
+        val info = state.layoutInfo
+        val y = position.y + info.viewportStartOffset
+        val x = position.x
+        info.visibleItemsInfo.firstOrNull {
+            x >= it.offset.x && x < it.offset.x + it.size.width &&
+                y >= it.offset.y && y < it.offset.y + it.size.height
+        }?.key as? String
+    },
+    scroll = { state.scrollBy(it) }, edgeDp = 72, maxStepDp = 30)
 
 /**
  * Полноценный список файлов: открытие, долгое нажатие — выбор, меню действий, сведения,
@@ -487,9 +470,13 @@ fun FileListPane(
     val tvUi = isTelevisionUi()
     val fileOps = LocalFileOps.current
     val files = remember(entries) { entries.filter { !it.isDirectory } }
+    val pathKeys = remember(entries) { entries.map { it.path }.distinct() }
+    val visiblePaths = remember(pathKeys) { pathKeys.toSet() }
+    val visibleSelection = selection.paths.intersect(visiblePaths)
+    val selectionMode = visibleSelection.isNotEmpty()
     val open: (FileEntry) -> Unit = onOpen ?: { navigator.openFile(it, files) }
     // «Назад» в режиме выбора снимает выбор, а не уходит с экрана.
-    BackHandler(enabled = selection.active) { selection.clear() }
+    BackHandler(enabled = selectionMode) { selection.clear() }
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
     var detailsFor by remember { mutableStateOf<FileEntry?>(null) }
     val listState = rememberLazyListState(initialPosition.index.coerceAtMost(entries.lastIndex.coerceAtLeast(0)), initialPosition.offset)
@@ -499,26 +486,23 @@ fun FileListPane(
     }
 
     // Выбранные, но исчезнувшие из списка файлы снимаются с выбора.
-    LaunchedEffect(entries) {
-        val present = entries.mapTo(HashSet()) { it.path }
-        if (selection.paths.any { it !in present }) selection.set(selection.paths.filter { it in present })
-    }
+    LaunchedEffect(visiblePaths) { selection.reconcile(visiblePaths) }
 
     Box(modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().dragSelectFilesInList(entries, listState, selection),
-            contentPadding = PaddingValues(start = contentPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), end = contentPadding.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding() + if (selection.active) 140.dp else 0.dp),
+            modifier = Modifier.fillMaxSize().dragSelectFilesInList(pathKeys, listState, selection),
+            contentPadding = PaddingValues(start = contentPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), end = contentPadding.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding() + if (selectionMode) 140.dp else 0.dp),
         ) {
             header?.invoke(this)
             items(entries, key = { it.path }) { entry ->
                 FileRow(
                     entry = entry,
                     dateShown = dateShown,
-                    selected = entry.path in selection.paths,
-                    selectionMode = selection.active,
-                    onClick = { if (selection.active) selection.toggle(entry.path) else open(entry) },
-                    onLongClick = if (tvUi) { { if (selection.active) selection.toggle(entry.path) else menuFor = entry } } else null,
+                    selected = entry.path in visibleSelection,
+                    selectionMode = selectionMode,
+                    onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
+                    onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) menuFor = entry } } else null,
                     onMenu = { menuFor = entry },
                     onDelete = if (tvUi) ({ fileOps.delete(listOf(entry)) }) else null,
                 )
@@ -543,7 +527,7 @@ fun FileListPane(
             entry = entry,
             onDismiss = { menuFor = null },
             onOpen = { open(entry) },
-            onSelect = { selection.toggle(entry.path) },
+            onSelect = { selection.begin(entry.path, visiblePaths) },
             onDetails = { detailsFor = entry },
         )
     }
@@ -573,6 +557,10 @@ fun FileGridPane(
     val tvUi = isTelevisionUi()
     val fileOps = LocalFileOps.current
     val files = remember(entries) { entries.filter { !it.isDirectory } }
+    val pathKeys = remember(entries) { entries.map { it.path }.distinct() }
+    val visiblePaths = remember(pathKeys) { pathKeys.toSet() }
+    val visibleSelection = selection.paths.intersect(visiblePaths)
+    val selectionMode = visibleSelection.isNotEmpty()
     val open: (FileEntry) -> Unit = onOpen ?: { navigator.openFile(it, files) }
     var detailsFor by remember { mutableStateOf<FileEntry?>(null) }
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
@@ -581,11 +569,8 @@ fun FileGridPane(
         DisposableEffect(gridState) { onDispose { onScrollPosition(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) } }
         LaunchedEffect(gridState) { snapshotFlow { if (gridState.isScrollInProgress) null else gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }.filterNotNull().distinctUntilChanged().collect { onScrollPosition(it.first, it.second) } }
     }
-    BackHandler(enabled = selection.active) { selection.clear() }
-    LaunchedEffect(entries) {
-        val present = entries.mapTo(HashSet()) { it.path }
-        if (selection.paths.any { it !in present }) selection.set(selection.paths.filter { it in present })
-    }
+    BackHandler(enabled = selectionMode) { selection.clear() }
+    LaunchedEffect(visiblePaths) { selection.reconcile(visiblePaths) }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val monthGroups = remember(entries, dateShown, galleryMode) {
@@ -600,15 +585,19 @@ fun FileGridPane(
                 }
             } else emptyMap()
         }
+        // Gallery groups may reorder raw entries; range follows the displayed order.
+        val visualPaths = remember(pathKeys, monthGroups, galleryMode) {
+            if (galleryMode) monthGroups.values.flatten().map { it.path }.distinct() else pathKeys
+        }
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             state = gridState,
-            modifier = Modifier.fillMaxSize().dragSelectFilesInGrid(entries, gridState, selection),
+            modifier = Modifier.fillMaxSize().dragSelectFilesInGrid(visualPaths, gridState, selection),
             contentPadding = PaddingValues(
                 start = if (galleryMode) 2.dp else GRID_SIDE,
                 end = if (galleryMode) 2.dp else GRID_SIDE,
                 top = 4.dp,
-                bottom = contentPadding.calculateBottomPadding() + if (selection.active) 140.dp else 0.dp,
+                bottom = contentPadding.calculateBottomPadding() + if (selectionMode) 140.dp else 0.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(if (galleryMode) 3.dp else GRID_GAP),
             verticalArrangement = Arrangement.spacedBy(if (galleryMode) 3.dp else GRID_GAP),
@@ -627,13 +616,13 @@ fun FileGridPane(
                         Column {
                             GalleryMediaCell(
                                 entry = entry,
-                                selected = entry.path in selection.paths,
-                                selectionMode = selection.active,
+                                selected = entry.path in visibleSelection,
+                                selectionMode = selectionMode,
                                 dateShown = dateShown,
-                                onClick = { if (selection.active) selection.toggle(entry.path) else open(entry) },
-                                onLongClick = if (tvUi) { { if (selection.active) selection.toggle(entry.path) else menuFor = entry } } else null,
+                                onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
+                                onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) menuFor = entry } } else null,
                             )
-                            if (tvUi && !selection.active) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
+                            if (tvUi && !selectionMode) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
                         }
                     }
                 }
@@ -642,13 +631,13 @@ fun FileGridPane(
                     Column {
                         GridCell(
                             entry = entry,
-                            selected = entry.path in selection.paths,
-                            selectionMode = selection.active,
+                            selected = entry.path in visibleSelection,
+                            selectionMode = selectionMode,
                             dateShown = dateShown,
-                            onClick = { if (selection.active) selection.toggle(entry.path) else open(entry) },
-                            onLongClick = if (tvUi) { { if (selection.active) selection.toggle(entry.path) else menuFor = entry } } else null,
+                            onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
+                            onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) menuFor = entry } } else null,
                         )
-                        if (tvUi && !selection.active) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
+                        if (tvUi && !selectionMode) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
                     }
                 }
             }
@@ -660,7 +649,7 @@ fun FileGridPane(
             entry = entry,
             onDismiss = { menuFor = null },
             onOpen = { open(entry) },
-            onSelect = { selection.toggle(entry.path) },
+            onSelect = { selection.begin(entry.path, visiblePaths) },
             onDetails = { detailsFor = entry },
         )
     }
@@ -670,118 +659,56 @@ fun FileGridPane(
 // Almost edge-to-edge, matching a modern gallery; no bulky card margins.
 private val GRID_SIDE = 2.dp
 private val GRID_GAP = 3.dp
-// Mixed grids (for example «Новые») must keep every tile on the same row baseline.
-private val GRID_UNIFORM_FOOTER_HEIGHT = 62.dp
-private val GRID_NAME_SLOT_HEIGHT = 16.dp
-private val GRID_DATE_SLOT_HEIGHT = 24.dp
-private val GRID_META_LAST_LINE_HEIGHT = 14.dp
+// Square thumbnails remain unchanged. The compact footer has room for font
+// scaling and a consistent 7dp rounded-card inner bottom clearance.
+private val GRID_TILE_SHAPE = RoundedCornerShape(7.dp)
 
-/**
- * Compact metadata shown under every square thumbnail, never on top of it;
- * "Новые" uses MediaStore date-added when supplied, other sections use modification time.
- * Unknown dates are not substituted with the current time.
- */
+/** Actual file date and metadata below the preview (not overlaying thumbnails). */
 @Composable
 private fun FileGridMetadata(
     entry: FileEntry,
     dateShown: DateShown,
     includeName: Boolean,
     uniformHeight: Boolean = false,
+    selected: Boolean,
 ) {
     val (epoch, fallback) = remember(entry, dateShown) { entry.stampTime(dateShown) }
     val stamp = remember(epoch) { gridStamp(epoch) }
     val date = remember(stamp, fallback) {
         stamp?.oneLine?.let { if (fallback) "изм. $it" else it } ?: "Дата неизвестна"
     }
-
-    // This is a footer BELOW the thumbnail, not a scrim covering its lower edge.
-    Column(
-        modifier = Modifier.fillMaxWidth()
-            .then(if (uniformHeight) Modifier.height(GRID_UNIFORM_FOOTER_HEIGHT) else Modifier)
-            .background(AppColors.Card)
-            .padding(horizontal = 5.dp, vertical = 3.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp),
+    val meta = if (!entry.isDirectory) formatSize(entry.size) else entry.childCount?.let { "$it объектов" }
+    val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .background(if (selected) AppColors.AccentContainer else AppColors.Card)
+            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 7.dp)
     ) {
-        if (uniformHeight) {
-            // Reserve the filename line even for photo/video: the name stays hidden,
-            // but mixed rows no longer become shorter than APK/document rows.
-            Box(Modifier.fillMaxWidth().height(GRID_NAME_SLOT_HEIGHT)) {
-                if (includeName) {
-                    Text(
-                        entry.name,
-                        color = AppColors.TextPrimary,
+        // Use natural minimum line metrics instead of rigid 62dp slots with a
+        // permanently empty second date line. At narrower widths/large fonts
+        // keep space for two date lines and allow the footer to grow naturally.
+        val nameLine = (14f * scale).dp
+        val metaLine = (12f * scale).dp
+        val dateLines = if (maxWidth < (88f * scale).dp) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (includeName || uniformHeight) {
+                Box(Modifier.fillMaxWidth().heightIn(min = nameLine)) {
+                    if (includeName) Text(entry.name, color = AppColors.TextPrimary,
                         style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Box(Modifier.fillMaxWidth().height(GRID_DATE_SLOT_HEIGHT)) {
-                Text(
-                    date,
-                    color = AppColors.TextSecondary,
-                    fontSize = 10.sp,
-                    maxLines = 2,
-                    softWrap = true,
-                    lineHeight = 12.sp,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box(Modifier.fillMaxWidth().height(GRID_META_LAST_LINE_HEIGHT)) {
-                when {
-                    !entry.isDirectory -> Text(
-                        formatSize(entry.size),
-                        color = AppColors.TextSecondary,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    entry.childCount != null -> Text(
-                        "${entry.childCount} объектов",
-                        color = AppColors.TextSecondary,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                    )
+            if (meta != null || uniformHeight) {
+                Box(Modifier.fillMaxWidth().heightIn(min = metaLine)) {
+                    if (meta != null) Text(meta, color = AppColors.TextSecondary,
+                        fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1,
+                        softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
-        } else {
-            if (includeName) {
-                Text(
-                    entry.name,
-                    color = AppColors.TextPrimary,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                date,
-                color = AppColors.TextSecondary,
-                fontSize = 10.sp,
-                maxLines = 2,
-                softWrap = true,
-                lineHeight = 12.sp,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!entry.isDirectory) {
-                Text(
-                    formatSize(entry.size),
-                    color = AppColors.TextSecondary,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            } else {
-                entry.childCount?.let { count ->
-                    Text(
-                        "$count объектов",
-                        color = AppColors.TextSecondary,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                    )
-                }
+            Box(Modifier.fillMaxWidth().heightIn(min = metaLine * dateLines)) {
+                Text(date, color = AppColors.TextSecondary, fontSize = 10.sp,
+                    maxLines = 2, softWrap = true, lineHeight = 12.sp,
+                    overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -805,8 +732,9 @@ private fun GalleryMediaCell(
         Modifier.fillMaxWidth()
             .folderFocus(entry.path)
             .onFocusChanged { focused = it.isFocused }
-            .clip(RoundedCornerShape(4.dp))
-            .tvFocusOutline(tvUi && focused, RoundedCornerShape(4.dp))
+            .clip(GRID_TILE_SHAPE)
+            .then(if (selected) Modifier.border(2.dp, AppColors.Accent, GRID_TILE_SHAPE) else Modifier)
+            .tvFocusOutline(tvUi && focused, GRID_TILE_SHAPE)
             .then(
                 if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 else Modifier.clickable(onClick = onClick)
@@ -827,7 +755,7 @@ private fun GalleryMediaCell(
                 )
             }
         }
-        FileGridMetadata(entry, dateShown, includeName = false, uniformHeight = uniformFooter)
+        FileGridMetadata(entry, dateShown, includeName = false, uniformHeight = uniformFooter, selected = selected)
     }
 }
 
@@ -865,7 +793,7 @@ private fun GridCell(
         return
     }
 
-    val shape = RoundedCornerShape(7.dp)
+    val shape = GRID_TILE_SHAPE
     val tvUi = isTelevisionUi()
     var focused by remember(entry.path) { mutableStateOf(false) }
     Column(
@@ -893,7 +821,7 @@ private fun GridCell(
                 )
             }
         }
-        FileGridMetadata(entry, dateShown, includeName = true, uniformHeight = true)
+        FileGridMetadata(entry, dateShown, includeName = true, uniformHeight = true, selected = selected)
     }
 }
 
@@ -930,7 +858,9 @@ fun SelectionBar(
     val transferManager = io.personal.filemanager.ui.appContainer().transfer
     val transferNavigator = LocalNavigator.current
     val fileOps = LocalFileOps.current
-    val chosen = remember(entries, selection.paths) { entries.filter { it.path in selection.paths } }
+    val visible = remember(entries) { entries.distinctBy { it.path } }
+    val chosen = remember(visible, selection.paths) { visible.filter { it.path in selection.paths } }
+    if (chosen.isEmpty()) return
     var more by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
@@ -945,7 +875,7 @@ fun SelectionBar(
                 Icon(Icons.Filled.Close, contentDescription = "Отменить выбор")
             }
             Text("Выбрано: ${chosen.size}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = { selection.set(entries.map { it.path }) }, modifier = Modifier.tvRemoteFocus()) {
+            IconButton(onClick = { selection.set(visible.map { it.path }) }, modifier = Modifier.tvRemoteFocus()) {
                 Icon(Icons.Filled.SelectAll, contentDescription = "Выбрать все")
             }
         }

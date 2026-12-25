@@ -7,6 +7,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
 
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.focus.focusProperties
@@ -141,6 +144,35 @@ fun LinksScreen(showBack: Boolean = true) {
     val configuration = LocalConfiguration.current
     val isTv = (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
     val wide = isTv || configuration.screenWidthDp >= 720
+    // On TV, navigation focus is not text editing. A read-only field can
+    // receive D-pad focus without starting the native IME (including API 28).
+    // Only the remote's explicit OK/Enter enters editing.
+    val linkSearchFocus = remember { FocusRequester() }
+    val linkSearchKeyboard = LocalSoftwareKeyboardController.current
+    var tvSearchEditing by remember { mutableStateOf(false) }
+    var tvSearchClearFocused by remember { mutableStateOf(false) }
+    var tvSearchImeSeen by remember { mutableStateOf(false) }
+    val tvSearchImeVisible = isTv && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    LaunchedEffect(isTv, tvSearchEditing) {
+        if (isTv && tvSearchEditing) {
+            withFrameNanos { }
+            runCatching { linkSearchFocus.requestFocus() }
+            withFrameNanos { }
+            linkSearchKeyboard?.show()
+        }
+    }
+    LaunchedEffect(isTv, tvSearchEditing, tvSearchImeVisible) {
+        if (!isTv || !tvSearchEditing) {
+            tvSearchImeSeen = false
+        } else if (tvSearchImeVisible) {
+            tvSearchImeSeen = true
+        } else if (tvSearchImeSeen) {
+            // The real native IME was visible and Back dismissed it.
+            // Retain the query and field focus, but resume navigation mode.
+            tvSearchEditing = false
+            tvSearchImeSeen = false
+        }
+    }
     // Only keep requesters for composed items, never the entire personal collection.
     val rowFocus = remember { mutableMapOf<Long, FocusRequester>() }
     val addFocus = remember { FocusRequester() }
@@ -244,10 +276,22 @@ fun LinksScreen(showBack: Boolean = true) {
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
+                    readOnly = isTv && !tvSearchEditing,
+                    keyboardOptions = if (isTv) KeyboardOptions(imeAction = ImeAction.Search) else KeyboardOptions.Default,
+                    keyboardActions = if (isTv) KeyboardActions(onSearch = {
+                        linkSearchKeyboard?.hide()
+                        tvSearchEditing = false
+                    }) else KeyboardActions.Default,
                     placeholder = { Text("Поиск ссылок") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     trailingIcon = {
-                        if (query.isNotEmpty()) IconButton(modifier = Modifier.tvRemoteFocus(), onClick = { query = "" }) { Icon(Icons.Filled.Close, contentDescription = "Очистить") }
+                        if (query.isNotEmpty()) IconButton(
+                            modifier = Modifier.tvRemoteFocus().then(if (isTv) Modifier.onFocusChanged {
+                                tvSearchClearFocused = it.isFocused
+                                if (it.isFocused) tvSearchEditing = false
+                            } else Modifier),
+                            onClick = { query = ""; tvSearchClearFocused = false },
+                        ) { Icon(Icons.Filled.Close, contentDescription = "Очистить") }
                     },
                     shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -256,7 +300,27 @@ fun LinksScreen(showBack: Boolean = true) {
                         focusedBorderColor = AppColors.Accent,
                         unfocusedBorderColor = Color.Transparent,
                     ),
-                    modifier = Modifier.weight(1f).tvRemoteFocus(RoundedCornerShape(18.dp))
+                    modifier = Modifier.weight(1f)
+                        .then(if (isTv) Modifier.focusRequester(linkSearchFocus) else Modifier)
+                        .tvRemoteFocus(RoundedCornerShape(18.dp))
+                        .then(if (isTv) Modifier.testTag("nexus_links_search")
+                            .onFocusChanged { if (!it.hasFocus) tvSearchEditing = false }
+                            .onPreviewKeyEvent { event ->
+                                // Preserve the real Clear icon action, and allow the IME's
+                                // hardware Search action while it is actually on-screen.
+                                val ok = event.key == Key.DirectionCenter ||
+                                    (event.key == Key.Enter && !tvSearchImeVisible)
+                                if (!ok || (query.isNotEmpty() && tvSearchClearFocused)) {
+                                    false
+                                } else when (event.type) {
+                                    KeyEventType.KeyDown -> true
+                                    KeyEventType.KeyUp -> {
+                                        if (tvSearchEditing) linkSearchKeyboard?.show() else tvSearchEditing = true
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            } else Modifier)
                         .nexusMaterial(RoundedCornerShape(18.dp), NexusLayer.Recess),
                 )
                 Spacer(Modifier.width(8.dp))

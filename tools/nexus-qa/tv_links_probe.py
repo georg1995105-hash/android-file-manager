@@ -253,6 +253,85 @@ def dismiss_saved_search_keyboard(v,title):
         time.sleep(.25)
     raise AssertionError("Native saved-list keyboard did not close after one confirmed Back")
 
+def prove_saved_search_remote(title,query):
+    # Direct r2 video/XML proved the native IME opened from arrows alone.
+    # The new UI must not mask that regression with our general Back recovery.
+    v=ui()
+    tag="@nexus_links_search"
+    tagged=matches(v,tag)
+    assert len(tagged)==1,"Actual TV saved-link search tag missing"
+    dest=bounds(target_for(v,tagged[0]))
+    remote(tag,target_box=dest)
+
+    def field(tree):
+        f=focus(tree)
+        exact=matches(tree,tag)
+        assert len(exact)==1 and f is not None and f.get("package")==pkg and f.get("class")=="android.widget.EditText", "Physical D-pad did not focus the actual saved-link editor"
+        assert bounds(f)==bounds(target_for(tree,exact[0])), "Saved-link search focus geometry differs"
+        return f
+
+    def hidden(st):
+        return st["currentAppWindow"] and not st["imeVisible"] and not st["imeVisibleBit"] and not st["imeVisibleWindow"]
+
+    v=ui();field(v)
+    time.sleep(.35)
+    assert hidden(native_state()),"Unsolicited native IME after D-pad-only search focus"
+    capture("saved-search-directed-focus-no-native-ime")
+    assert hidden(native_state()),"Native IME appeared without explicit Center"
+
+    def await_keyboard():
+        for _ in range(12):
+            current=ui()
+            state=native_state()
+            editor=state["editor"] or {}
+            if state["imeVisible"] and editor.get("owner")==pkg:
+                field(current)
+                assert int(editor.get("inputType","0"),0)&15==1,"Actual saved-link input is not a text editor"
+                assert int(editor.get("imeOptions","0"),0)&255==3,"Actual saved-link IME Search action missing"
+                return current
+            time.sleep(.25)
+        raise AssertionError("Explicit physical OK/Enter did not open the saved-link native IME")
+
+    def await_back(expected_query):
+        for _ in range(12):
+            current=ui()
+            if hidden(native_state()):
+                assert field(current).get("text") == expected_query,"Native Back lost actual typed query"
+                assert matches(current,title),"Native Back left the saved links screen"
+                return current
+            time.sleep(.25)
+        raise AssertionError("Native keyboard did not close on one real Back")
+
+    key(23)  # real TV remote Center on the exact search EditText
+    await_keyboard();capture("saved-search-center-opens-ime")
+    shell("input","text",query)
+    for _ in range(12):
+        current=ui()
+        if field(current).get("text")==query and matches(current,title):
+            break
+        time.sleep(.25)
+    else:
+        raise AssertionError("Typed search text did not produce the actual saved link")
+    capture("saved-search-typed-real-matching-link")
+    key(4);await_back(query);capture("saved-search-back-keeps-query")
+    # Verify the alternate explicit Enter gesture without focus/touch shortcuts.
+    key(66);await_keyboard();capture("saved-search-enter-reopens-ime")
+    key(4);await_back(query)
+    # Clear remains a real separately reachable action, not an injected state.
+    activate("Очистить")
+    v=ui()
+    assert matches(v,"Поиск ссылок") and matches(v,title),"Search Clear did not retain the real saved link"
+    assert hidden(native_state()),"Clear unexpectedly summoned native IME"
+    capture("saved-search-clear-real-action")
+    # This first post-search card navigation must succeed directly: no Back
+    # fallback here can conceal the unsolicited-IME focus regression.
+    card=target_for(v,matches(v,title)[0])
+    remote(title,target_box=bounds(card))
+    v=ui();card=target_for(v,matches(v,title)[0])
+    assert focus(v) is not None and bounds(focus(v))==bounds(card),"D-pad after Back did not focus the real saved link"
+    assert hidden(native_state()),"Native keyboard reappeared during normal card navigation"
+    capture("saved-card-directed-focus-after-search-back")
+
 def open_existing(v,n):
     # The natural TV path focuses the saved card first, then its distinct
     # overflow. Do not equate the card's focus with the nested action.
@@ -332,6 +411,9 @@ def probe():
     v,n,restarted=saved_record(suffix,url)
     assert restarted==title,"Saved actual link title changed after restart"
     lib["snap"]("tv-link-after-restart")
+    prove_saved_search_remote(title,suffix)
+    v,n,restarted=saved_record(suffix,url)
+    assert restarted==title,"Saved actual link title changed during search"
     v=open_existing(v,n)
     for role,expected in (("address",url),("title",title),("note",note)):assert_field_row(v,role,expected)
     capture("edit-existing-persisted-fields")

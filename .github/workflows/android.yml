@@ -109,7 +109,7 @@ jobs:
           SHORT=$(echo "$GITHUB_SHA" | cut -c1-7)
           # dist/ — только то, что ставит пользователь (подписанный RELEASE universal, шаг ниже).
           # DEBUG-сборка проверяется здесь и кладётся в debug-dist/ только для служебного пререлиза [apk].
-          mkdir -p dist debug-dist
+          mkdir -p debug-dist
           for SRC in app/build/outputs/apk/debug/*universal*.apk; do
             ABI=universal
             "$BT/aapt2" dump badging "$SRC" > badging.txt

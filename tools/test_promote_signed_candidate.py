@@ -20,6 +20,46 @@ class PromotionTests(unittest.TestCase):
     digest = "2" * 64
     repo = 112233
 
+    def test_debug_inspection_leaves_dist_for_release_owner(self):
+        # The protected resolver refuses pre-existing dist by design. Debug
+        # inspection must create only its own output, while ordinary signing
+        # still creates and populates an initially absent release directory.
+        repo = Path(__file__).resolve().parents[1]
+        workflow = (repo / ".github/workflows/android.yml").read_text()
+        inspect = workflow.split("      - name: Inspect APK\n", 1)[1].split("\n      - name:", 1)[0]
+        mkdirs = [line.strip() for line in inspect.splitlines() if line.strip().startswith("mkdir ")]
+        self.assertEqual(mkdirs, ["mkdir -p debug-dist"],
+                         "Debug inspection must leave protected dist absent")
+        self.assertLess(workflow.index("      - name: Inspect APK"),
+                        workflow.index("      - name: Resolve exact signed Nexus candidate"))
+        builder = (repo / "tools/build_signed_release.sh").read_text()
+        self.assertIn('--output-dir "${RELEASE_OUTPUT_DIR:-dist}"', builder)
+        import release_signing as signer
+        # Exercise the actual filesystem ownership of publish_outputs independently
+        # of its separately tested signature inspector; no real key/APK is used here.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            source = root / "release"
+            source.mkdir()
+            payload = b"ordinary signed output directory unit fixture"
+            (source / "app-universal-release.apk").write_bytes(payload)
+            dist = root / "dist"
+            self.assertFalse(dist.exists())
+            certificate = "3" * 64
+            digest = hashlib.sha256(payload).hexdigest()
+            identity = dict(package="io.personal.filemanager", version_code=CODE,
+                            version_name=VERSION, certificate_sha256=certificate,
+                            sha256=digest, signature_verified=True, debuggable=False,
+                            zipalign_16k=True)
+            with patch.object(signer, "build_tools", return_value=Path("/fixture-tools")), \
+                    patch.object(signer, "inspect", return_value=identity.copy()) as inspected:
+                signer.publish_outputs(source, dist, certificate)
+            inspected.assert_called_once()
+            self.assertEqual((dist / APK).read_bytes(), payload)
+            self.assertEqual(json.loads((dist / "RELEASE_IDENTITY.json").read_text()),
+                             [dict(identity, file=APK, abi="universal")])
+            self.assertEqual((dist / "SHA256SUMS.txt").read_text(), f"{digest}  {APK}\n")
+
     def test_exact_single_immutable_marker(self):
         tag = f"nexus-qa-12-34-{self.digest}"
         self.assertEqual(marker_for_head(self.head, f"{self.head}\trefs/tags/{tag}\n"),

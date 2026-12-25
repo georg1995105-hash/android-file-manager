@@ -135,9 +135,11 @@ fun TransferScreen(
         if (receiving.isNotEmpty()) {
             val current = receiving.first()
             TransferMaterialBlock(tag = "transfer.receive.active", layer = NexusLayer.Instrument) {
-                Text(if (receiving.size == 1) "Приём файла" else "Приём файлов: " + receiving.size,
-                    style = MaterialTheme.typography.labelLarge)
-                Text(current.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                val sender = if (current.peer.isBlank()) "Приём файла" else "Приём от ${current.peer}"
+                Text(if (receiving.size == 1) sender else "$sender · активных: ${receiving.size}",
+                    style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(current.name.substringAfterLast('/'), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 val count = current.bytes
                 val size = current.total
                 if (size > 0) {

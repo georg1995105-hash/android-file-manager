@@ -398,7 +398,7 @@ internal fun TransferPeerPanel(
             TransferMaterialBlock(tag = "transfer.send.active", layer = NexusLayer.Instrument) {
                 Text("Отправка на ${pending.device}", style = MaterialTheme.typography.labelLarge)
                 val file = pending.active ?: pending.pending.firstOrNull()
-                if (file != null) Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                if (file != null) Text(file.name.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium)
                 if (pending.running && pending.total > 0) {
                     val ratio = (pending.done.toFloat() / pending.total).coerceIn(0f, 1f)

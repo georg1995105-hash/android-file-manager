@@ -59,19 +59,30 @@ fun AppSettingsScreen(showBack: Boolean = true) {
     val category = NexusSettingsCategory.valueOf(categoryName)
     val system = LocalConfiguration.current
     val tv = io.personal.filemanager.ui.isTelevisionUi()
+    val phone = !tv && system.smallestScreenWidthDp < 600
+    val rootPhone = phone && !showBack
     val theme by settings.nexusTheme.collectAsStateWithLifecycle(initialValue = AppColors.theme)
     val tvLinksVisible by settings.tvLinksVisible.collectAsStateWithLifecycle(initialValue = false)
     var themePicker by rememberSaveable { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize()) {
-        ScreenTopBar(title = "Настройки", onBack = if (showBack) ({ navigator.back() }) else null)
+    Column(
+        Modifier.fillMaxSize().then(if (rootPhone) {
+            // The selected primary navigation item already labels this root.
+            // Retain the safe top inset even without a visible screen header.
+            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+        } else Modifier)
+    ) {
+        if (!rootPhone) {
+            ScreenTopBar(title = "Настройки", onBack = if (showBack) ({ navigator.back() }) else null)
+        }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val sideBySide = tv || (system.smallestScreenWidthDp >= 600 && maxWidth >= 440.dp)
             NexusSettingsContent(
                 category = category,
                 select = { categoryName = it.name },
                 sideBySide = sideBySide,
-                phoneBottomCategories = !tv && system.smallestScreenWidthDp < 600,
+                phoneBottomCategories = phone,
+                bottomAlignShortParameters = rootPhone,
                 modifier = Modifier.fillMaxSize(),
                 categoryWidth = (maxWidth * 0.31f).coerceIn(144.dp, 246.dp)
             ) {
@@ -159,6 +170,7 @@ internal fun NexusSettingsContent(
     modifier: Modifier = Modifier,
     categoryWidth: androidx.compose.ui.unit.Dp = 190.dp,
     phoneBottomCategories: Boolean = false,
+    bottomAlignShortParameters: Boolean = false,
     parameters: @Composable ColumnScope.() -> Unit
 ) {
     val group = RoundedCornerShape(20.dp)
@@ -188,7 +200,12 @@ internal fun NexusSettingsContent(
     } else if (phoneBottomCategories) {
         // AppRoot already consumes the measured floating navigation inset.
         // The remaining IME inset is local to this screen; no fixed nav height.
-        BoxWithConstraints(modifier.imePadding().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)) {
+        BoxWithConstraints(
+            modifier.imePadding().padding(
+                start = 12.dp, end = 12.dp, top = 4.dp,
+                bottom = if (bottomAlignShortParameters) 12.dp else 4.dp,
+            )
+        ) {
             val crampedHeight = maxHeight < 280.dp
             // Capture the BoxWithConstraints receiver before entering ColumnScope.
             val compactCategoryRow = crampedHeight && maxWidth >= 330.dp
@@ -197,8 +214,25 @@ internal fun NexusSettingsContent(
                 .coerceAtLeast(1.dp)
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 key(category) {
-                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                        NexusSettingsPanel(parameters)
+                    if (bottomAlignShortParameters) {
+                        // This weighted box owns the remaining viewport, not
+                        // the panel's height. A short scroll child wraps and
+                        // meets the category grid; a long one occupies the
+                        // entire viewport with ordinary top-start scrolling.
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.BottomCenter,
+                            propagateMinConstraints = false,
+                        ) {
+                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                NexusSettingsPanel(parameters)
+                            }
+                        }
+                    } else {
+                        // Nested phone settings retain the existing header/layout.
+                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                            NexusSettingsPanel(parameters)
+                        }
                     }
                 }
                 // Independent scroll only matters when landscape, a short

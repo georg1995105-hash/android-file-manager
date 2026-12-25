@@ -256,6 +256,7 @@ fun TransferScreen(
     val configuration = LocalConfiguration.current
     BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().testTag("transfer.screen"),
         contentAlignment = Alignment.TopCenter) {
+        val modeActionsInRow = maxWidth >= 260.dp
         val wide = maxWidth >= 640.dp
         val wideTablet = wide && !isTv
         val compactPhone = !isTv && configuration.smallestScreenWidthDp < 600 && !wide
@@ -296,7 +297,7 @@ fun TransferScreen(
                     ),
                 ) { Text(label, style = MaterialTheme.typography.titleMedium) }
             }
-            if (maxWidth >= 260.dp) {
+            if (modeActionsInRow) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     modeAction(TransferEntryMode.RECEIVE, "Принять", Modifier.weight(1f))
                     modeAction(TransferEntryMode.SEND, "Отправить", Modifier.weight(1f))

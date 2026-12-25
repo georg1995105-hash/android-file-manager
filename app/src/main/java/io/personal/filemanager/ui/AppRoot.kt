@@ -144,7 +144,10 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
         else -> null
     }
     val showBar = currentTab != null
-    val chrome = nexusChromeMode(tvUi, LocalConfiguration.current.screenWidthDp)
+    val window = LocalConfiguration.current
+    // A rotated handset stays a handset; narrow split windows also use compact chrome.
+    val widthClass = minOf(window.screenWidthDp, window.smallestScreenWidthDp.takeIf { it > 0 } ?: window.screenWidthDp)
+    val chrome = nexusChromeMode(tvUi, widthClass)
     val wide = chrome != NexusChrome.Phone
     val selectHub: (HubTab) -> Unit = { tab ->
         if (tab != currentTab) {
@@ -275,14 +278,13 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
                 topBar = {
-                    if (showBar && chrome == NexusChrome.Television) HubNavigation(currentTab, false, selectHub)
+                    if (showBar && wide) HubNavigation(currentTab, top = true, onSelect = selectHub)
                 },
                 bottomBar = {
-                    if (showBar && !wide) HubNavigation(currentTab, false, selectHub)
+                    if (showBar && !wide) HubNavigation(currentTab, top = false, onSelect = selectHub)
                 },
             ) { inner ->
                 Row(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
-                    if (showBar && chrome == NexusChrome.Rail) HubNavigation(currentTab, true, selectHub)
                     NavHost(
                     navController = nav,
                     startDestination = Routes.HOME,

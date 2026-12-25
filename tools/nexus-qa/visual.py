@@ -18,13 +18,45 @@ def cmd(args, limit=30, check=True):
     return sp.run(args, stdout=sp.PIPE, stderr=sp.PIPE, check=check, timeout=limit).stdout
 def shell(*args): return cmd(["adb","shell",*map(str,args)]).decode(errors="replace").strip()
 def key(k): shell("input","keyevent",k)
-def ui():
+def _non_tv_ui():
     for _ in range(3):
         try:
             shell("uiautomator","dump","/sdcard/window_nexus.xml")
             return ET.fromstring(cmd(["adb","exec-out","cat","/sdcard/window_nexus.xml"]))
         except (ET.ParseError, sp.SubprocessError): time.sleep(.35)
     raise AssertionError("Android did not return valid UI hierarchy")
+_tv_api = None
+
+def ui():
+    if not tv: return _non_tv_ui()
+    global _tv_api
+    if _tv_api is None:
+        _tv_api = shell("getprop", "ro.build.version.sdk")
+    if _tv_api == "28":
+        # Public, live interactive-window observation; no reuse of stock
+        # active-window dump behind a modal or native input method.
+        from tv_window_dump import read_windows
+        return read_windows()
+    # The Android9 CLI can report idle/root errors without a failing process
+    # status. Never reuse yesterday's or the previous window's XML.
+    last = None
+    for _ in range(3):
+        file = "/data/local/tmp/nexus-ui-" + uuid.uuid4().hex + ".xml"
+        try:
+            status = shell("uiautomator", "dump", file)
+            if "error:" in status.lower():
+                raise RuntimeError(status[:160])
+            root = ET.fromstring(cmd(["adb", "exec-out", "cat", file]))
+            if root.tag != "hierarchy" or root.find(".//node") is None:
+                raise RuntimeError("Empty UI hierarchy")
+            return root
+        except (ET.ParseError, sp.SubprocessError, RuntimeError) as err:
+            last = err
+        finally:
+            cmd(["adb", "shell", "rm", "-f", file], check=False)
+        time.sleep(.25)
+    raise AssertionError(f"Android did not return fresh UI hierarchy: {last}")
+
 def bounds(n):
     v=[int(x) for x in re.findall(r"-?\d+",n.get("bounds",""))]
     return tuple(v) if len(v)==4 else (0,0,0,0)
@@ -224,6 +256,30 @@ def home_view():
     # Verifies macro orientation/dimensions; independently review genuine raster captures.
     frame=images[-1];w,h=frame["width"],frame["height"]
     assert (w>h)==(a.role in ("tablet-landscape","tv")), (a.role,w,h)
+
+    # Actual four touch/focus targets, not a decoratively positioned title.
+    # This gate measures the owner's current geometry on the known emulator
+    # profiles, independent of whether the section names have translations.
+    controls = []
+    for tag in ("STORAGE", "TRANSFER", "LINKS", "SETTINGS"):
+        nodes = matches(v, "@hub-tab-" + tag)
+        assert len(nodes) == 1, (a.role, "missing or duplicated root tab", tag)
+        n = target_for(v, nodes[0])
+        assert n.get("clickable") == "true" or n.get("focusable") == "true", (tag, "inert")
+        controls.append(bounds(n))
+    assert all(0 <= l < r <= w and 0 <= t < b <= h for l,t,r,b in controls), (a.role, controls)
+    xs = sorted(controls)
+    assert all(one[2] <= two[0]+2 for one,two in zip(xs,xs[1:])), (a.role,"overlapping tabs",controls)
+    assert max(t for l,t,r,b in controls) < min(b for l,t,r,b in controls), (a.role,"not one row",controls)
+    if a.role == "phone":
+        assert min(t for l,t,r,b in controls) >= h*.70,(a.role,"bottom navigation missing",controls)
+        nav_edge = "bottom"
+    else:
+        assert max(b for l,t,r,b in controls) <= h*.30,(a.role,"top navigation missing",controls)
+        nav_edge = "top"
+    (out/"root-nav-geometry.json").write_text(json.dumps({"role":a.role,"edge":nav_edge,"image":frame["file"],
+        "width":w,"height":h,"tabs":dict(zip(("STORAGE","TRANSFER","LINKS","SETTINGS"),controls))},indent=2))
+
     if a.role in ("tablet-landscape","tv"):
         want=1.6 if a.role=="tablet-landscape" else 16/9
         assert abs(w/h-want)<.03, (w,h,want)
@@ -295,7 +351,7 @@ def settings_view():
     x=[t[0] for t in points];y=[t[1] for t in points]
     if a.role=="phone":
         assert x[1]>x[0] and x[3]>x[2] and max(abs(y[1]-y[0]),abs(y[3]-y[2]))<35 and y[2]>y[0],("phone 2x2",points)
-    if a.role in ("tablet-landscape","tv"):
+    if a.role in ("tablet-landscape","tablet-portrait","tv"):
         detail=matches(v,anchors[0])[0]
         assert max(x)-min(x)<w*.1 and center(detail)[0]>max(x) and all(y[i]<y[i+1] for i in range(3)),("left rail/detail",points)
     for i,cat in enumerate(cats):
@@ -349,7 +405,13 @@ def wait_visible_after_ime(predicate, description):
     """Read the real target first; if obscured, one confirmed IME Back then verify target again."""
     back_sent=False
     for attempt in range(8):
-        v=ui()
+        try:
+            v=ui()
+        except AssertionError:
+            if not tv: raise
+            if not back_sent and native_ime_state()["confirmed"]:
+                key(4);back_sent=True
+            time.sleep(.35);continue
         ready=predicate(v)
         if ready:
             # Even if service reports shown, a reachable app hierarchy wins.

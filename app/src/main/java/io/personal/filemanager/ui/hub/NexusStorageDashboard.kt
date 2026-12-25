@@ -4,10 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -20,22 +21,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.personal.filemanager.ui.theme.AppColors
+import androidx.compose.ui.unit.sp
 import io.personal.filemanager.core.formatSize
+import io.personal.filemanager.ui.theme.AppColors
+import io.personal.filemanager.ui.theme.NexusLayer
+import io.personal.filemanager.ui.theme.nexusMaterial
 import kotlin.math.roundToInt
 
-// The shell owns system bars and the navigation pane; width here is the usable content width.
 @Composable
 internal fun StorageDashboard(
     television: Boolean,
@@ -49,163 +55,216 @@ internal fun StorageDashboard(
     recent: @Composable ColumnScope.(Boolean) -> Unit,
     extra: @Composable ColumnScope.(Boolean) -> Unit
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().then(if (television) Modifier else Modifier.statusBarsPadding())) {
-        val wide = maxWidth >= 680.dp
-        val largeText = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.4f
-        val spread = wide && !largeText
-        val pairShortcuts = maxWidth >= 335.dp && !largeText
-        // Fit the two Bento bands to usable wide-screen height, not device pixels.
-        // On touch phones keep compact minimums; long content can grow and scroll.
-        val heroHeight = if (spread) (maxHeight * .26f).coerceIn(156.dp, 218.dp) else 106.dp
-        val tilesHeight = if (spread) (maxHeight * .235f).coerceIn(136.dp, 192.dp) else 114.dp
-        val gap = if (wide) 12.dp else 8.dp
-        val inset = if (television) 20.dp else if (wide) 18.dp else 12.dp
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = inset, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(gap)
-        ) {
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (television) Modifier else Modifier.statusBarsPadding()),
+        contentAlignment = Alignment.TopCenter) {
+        val scale = LocalDensity.current.fontScale
+        val wide = maxWidth >= 640.dp && scale < 1.4f
+        val landscapeBand = wide && (television || (maxWidth >= 820.dp && maxWidth >= maxHeight))
+        val paired = maxWidth >= 335.dp && scale < 1.4f
+        val gap = if (wide) 12.dp else 9.dp
+        // Wide screens have a readable content measure, not a row stretched to the bezel.
+        val inset = if (television) 24.dp else if (wide) 22.dp else 14.dp
+        val hero = if (wide) (maxWidth * .17f).coerceIn(152.dp, 192.dp) else 136.dp
+        Column(Modifier.widthIn(max = if (television) 1180.dp else 1140.dp).fillMaxWidth()
+            .verticalScroll(rememberScrollState()).padding(horizontal = inset, vertical = if (wide) 10.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(gap)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Хранилище", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
-                IconButton(onClick = onSearch, modifier = Modifier.homeOutline().testTag("nexus-storage-search")) {
+                Text("Хранилище", modifier = Modifier.weight(1f), color = AppColors.TextPrimary,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = if (television) 32.sp else if (wide) 30.sp else 28.sp,
+                        letterSpacing = (-.8).sp), fontWeight = FontWeight.Bold)
+                var findFocused by remember { mutableStateOf(false) }
+                IconButton(onClick = onSearch, modifier = Modifier
+                    .testTag("nexus-storage-search").onFocusChanged { findFocused = it.isFocused }
+                    .clip(CircleShape).background(AppColors.Surface)
+                    .then(if (findFocused) Modifier.border(3.dp, AppColors.ActionStart, CircleShape) else Modifier)) {
                     Icon(Icons.Outlined.Search, contentDescription = "Поиск локальных файлов", tint = AppColors.Accent)
                 }
             }
-            if (spread) {
+            if (wide) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    HomeMemoryCard(storage, onFiles, Modifier.weight(1.65f).fillMaxHeight(), television, true, heroHeight)
-                    HomeSendCard(onSend, Modifier.weight(1f).fillMaxHeight(), true, heroHeight)
+                    MemoryPanel(storage, onFiles, Modifier.weight(1.63f).fillMaxHeight(), true, television, hero)
+                    SendPanel(onSend, Modifier.weight(1f).fillMaxHeight(), true, hero)
                 }
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    HomeAction("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
-                        Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, tilesHeight, true)
-                    HomeAction("Личное облако", "Google Диск", Icons.Outlined.Cloud,
-                        Modifier.weight(.9f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, tilesHeight, true)
-                    HomeRecent(Modifier.weight(1.55f).fillMaxHeight(), recent, true, tilesHeight)
+                // A long recent filename must not stretch two unrelated shortcuts.
+                // Portrait tablets place the feed below, so filenames retain their measure.
+                val shortcuts: @Composable (Modifier) -> Unit = { m ->
+                    Row(m.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, true)
+                        ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, true)
+                    }
                 }
-            } else {
-                HomeMemoryCard(storage, onFiles, Modifier.fillMaxWidth(), television, false, 106.dp)
-                HomeSendCard(onSend, Modifier.fillMaxWidth(), false, 54.dp)
-                if (pairShortcuts) {
-                    // These two simple icon/text columns support intrinsic height.
-                    // Use the taller title/subtitle at this width, without truncating either card.
-                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        HomeAction("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive)
-                        HomeAction("Личное облако", "Google Диск", Icons.Outlined.Cloud,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud)
+                if (landscapeBand) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
+                        shortcuts(Modifier.weight(1.63f))
+                        RecentPanel(Modifier.weight(1f), recent, true)
                     }
                 } else {
-                    HomeAction("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
-                        Modifier.fillMaxWidth().testTag("nexus-storage-received"), onReceive)
-                    HomeAction("Личное облако", "Google Диск", Icons.Outlined.Cloud,
-                        Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud)
+                    shortcuts(Modifier.fillMaxWidth())
+                    RecentPanel(Modifier.fillMaxWidth(), recent, true)
                 }
-                HomeRecent(Modifier.fillMaxWidth(), recent, false, 114.dp)
+            } else {
+                MemoryPanel(storage, onFiles, Modifier.fillMaxWidth(), false, television, hero)
+                SendPanel(onSend, Modifier.fillMaxWidth(), false, 58.dp)
+                if (paired) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, false)
+                        ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, false)
+                    }
+                } else {
+                    ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
+                        Modifier.fillMaxWidth().testTag("nexus-storage-received"), onReceive, false, compactRow = true)
+                    ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
+                        Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, false, compactRow = true)
+                }
+                RecentPanel(Modifier.fillMaxWidth(), recent, false)
             }
-            extra(spread)
+            extra(wide)
         }
     }
 }
 
 private val homeShape = RoundedCornerShape(20.dp)
+private val tileShape = RoundedCornerShape(17.dp)
 
 @Composable
-private fun Modifier.homeOutline(): Modifier {
+private fun Modifier.homeAction(layer: NexusLayer, action: () -> Unit): Modifier {
     var focus by remember { mutableStateOf(false) }
-    return this.onFocusChanged { focus = it.hasFocus }
-        .then(if (focus) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, homeShape) else Modifier)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = if (layer == NexusLayer.Tile) tileShape else homeShape
+    val ring = if (layer == NexusLayer.Ice) AppColors.Background else AppColors.ActionStart
+    return onFocusChanged { focus = it.isFocused }.nexusMaterial(shape, layer)
+        .then(if (focus) Modifier.border(3.dp, ring, shape) else Modifier)
+        .then(if (pressed) Modifier.background(ring.copy(alpha = .09f), shape) else Modifier)
+        .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = action)
 }
 
 @Composable
-private fun Modifier.homeSurface(action: (() -> Unit)? = null, bright: Boolean = false): Modifier {
-    val colors = MaterialTheme.colorScheme
-    var focused by remember { mutableStateOf(false) }
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    // Material's default focused-state overlay washed out white text on TV.
-    // Keep press feedback and a distinct contrasting focus ring with this card's own colors.
-    val gradient = when {
-        bright && pressed -> SolidColor(AppColors.ActionEnd)
-        bright -> AppColors.IceAction
-        focused || pressed -> SolidColor(AppColors.AccentContainer)
-        else -> AppColors.MatteCard
-    }
-    return this.onFocusChanged { focused = it.isFocused }
-        .clip(homeShape).background(gradient)
-        .border(if (focused) 3.dp else 1.dp, if (focused && bright) AppColors.Background
-            else if (focused) colors.primary else AppColors.CardBorder.copy(alpha = .58f), homeShape)
-        .then(if (action != null) Modifier.clickable(interactionSource = interactions, indication = null,
-            role = Role.Button, onClick = action) else Modifier)
-}
-
-@Composable
-private fun HomeMemoryCard(storage: Pair<Long,Long>?, onFiles: () -> Unit, modifier: Modifier, tv: Boolean, wide: Boolean, minHeight: Dp) {
+private fun MemoryPanel(storage: Pair<Long,Long>?, open: () -> Unit, modifier: Modifier, wide: Boolean, tv: Boolean, minHeight: Dp) {
     val total = storage?.first?.takeIf { it > 0L }
     val free = if (total != null) storage?.second?.coerceIn(0L, total) else null
-    val used = if (total != null && free != null) total - free else null
-    val fraction = if (total != null && used != null) (used.toDouble() / total).toFloat() else null
-    val colors = MaterialTheme.colorScheme
-    Row(modifier.testTag("nexus-storage-memory").homeSurface(onFiles).heightIn(min = minHeight)
-        .padding(if (wide) 20.dp else 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Внутренняя память", style = if (wide) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
-            Text(if (used != null) "Занято ${formatSize(used)}" else "Объём недоступен",
-                style = if (wide) MaterialTheme.typography.headlineSmall else if (tv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-                color = colors.onSurface)
-            if (free != null && total != null) Text("Свободно ${formatSize(free)} из ${formatSize(total)}",
-                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-            if (tv) Text("Файлы устройства", style = MaterialTheme.typography.labelLarge, color = colors.primary)
-        }
-        if (fraction != null) {
-            val label = "${(fraction * 100).roundToInt()}%"
-            Box(Modifier.size(if (wide) 96.dp else 56.dp).clearAndSetSemantics { contentDescription = "Заполнено: $label" },
-                contentAlignment = Alignment.Center) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val stroke = (if (wide) 6.dp else 4.dp).toPx()
-                    val bounds = Size(size.width - stroke, size.height - stroke)
-                    val top = Offset(stroke / 2f, stroke / 2f)
-                    drawArc(colors.outlineVariant, -90f, 360f, false, top, bounds, style = Stroke(stroke))
-                    if (fraction > 0f) drawArc(colors.primary, -90f, 360f * fraction, false, top, bounds,
-                        style = Stroke(stroke, cap = StrokeCap.Round))
+    val used = if (free != null && total != null) total - free else null
+    val ratio = if (used != null && total != null) used.toDouble().div(total).toFloat().coerceIn(0f,1f) else null
+    val pad = if (wide) 21.dp else 16.dp
+    Row(modifier.testTag("nexus-storage-memory").homeAction(NexusLayer.Instrument, open)
+        .heightIn(min = minHeight).padding(pad),
+        horizontalArrangement = Arrangement.spacedBy(if (wide) 18.dp else 11.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("Внутренняя память", style = MaterialTheme.typography.labelLarge,
+                color = AppColors.TextSecondary)
+            if (used == null || free == null || total == null) {
+                Text("Объём недоступен", color = AppColors.TextPrimary, style = MaterialTheme.typography.titleLarge)
+            } else {
+                val formatted = formatSize(used)
+                val cut = formatted.indexOfLast { it.isWhitespace() || it == '\u00a0' }
+                val numeric = if (cut < 1) formatted else formatted.substring(0, cut)
+                val unit = if (cut < 1) "" else formatted.substring(cut + 1)
+                val big = if (wide) 42.sp else 34.sp
+                val metric = buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Medium, letterSpacing = (-1.6).sp)) { append(numeric) }
+                    if (unit.isNotEmpty()) withStyle(SpanStyle(fontSize = if (wide) 19.sp else 16.sp,
+                        fontWeight = FontWeight.Medium, letterSpacing = 0.sp)) { append(" "); append(unit) }
                 }
-                Text(label, style = if (wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                Text(metric, fontSize = big, lineHeight = if (wide) 46.sp else 38.sp,
+                    color = AppColors.TextPrimary)
+                Text("из ${formatSize(total)}", color = AppColors.TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(if (wide) 5.dp else 2.dp))
+                Text("Свободно ${formatSize(free)}", color = AppColors.Accent,
+                    style = MaterialTheme.typography.labelLarge)
             }
+            if (tv) Text("Файлы устройства", style = MaterialTheme.typography.labelMedium, color = AppColors.TextSecondary)
+        }
+        if (ratio != null) Meter(ratio, if (wide) 88.dp else 62.dp, wide)
+    }
+}
+
+@Composable
+private fun Meter(value: Float, diameter: Dp, wide: Boolean) {
+    val label = "${(value * 100).roundToInt()}%"
+    Box(Modifier.size(diameter).clearAndSetSemantics { contentDescription = "Заполнено: $label" },
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = (if (wide) 6.dp else 4.dp).toPx()
+            val bounds = Size(size.width - stroke, size.height - stroke)
+            val origin = Offset(stroke / 2f, stroke / 2f)
+            drawArc(AppColors.Accent.copy(alpha=.17f), -90f, 360f, false, origin, bounds, style = Stroke(stroke))
+            if (value > 0f) drawArc(AppColors.Accent, -90f, value * 360f, false, origin, bounds,
+                style = Stroke(stroke, cap=StrokeCap.Round))
+        }
+        Text(label, color=AppColors.TextPrimary, style=if(wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun SendArrow(modifier: Modifier) {
+    Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val ink = AppColors.BackgroundTop
+        val start = Offset(w*.17f,h*.83f); val end = Offset(w*.81f,h*.19f)
+        val s = (w*.075f).coerceAtLeast(1f)
+        drawLine(ink,start,end,s,cap=StrokeCap.Round)
+        drawLine(ink,Offset(w*.35f,end.y),end,s,cap=StrokeCap.Round)
+        drawLine(ink,end,Offset(end.x,h*.65f),s,cap=StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun SendPanel(send: () -> Unit, modifier: Modifier, wide: Boolean, minHeight: Dp) {
+    val surface = modifier.testTag("nexus-storage-send").homeAction(NexusLayer.Ice, send).heightIn(min = minHeight)
+    if (wide) {
+        Column(surface.padding(horizontal = 19.dp, vertical = 13.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            SendArrow(Modifier.size(42.dp).align(Alignment.End))
+            Text("Отправить файлы", style = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold, letterSpacing = (-.5).sp), color=AppColors.Background,
+                modifier = Modifier.widthIn(max = 190.dp))
+        }
+    } else Row(surface.padding(horizontal = 17.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Отправить файлы", color=AppColors.Background,
+            style=MaterialTheme.typography.titleMedium, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
+        SendArrow(Modifier.size(28.dp))
+    }
+}
+
+@Composable
+private fun ActionPanel(title:String, subtitle:String, icon:ImageVector, modifier:Modifier, open:()->Unit,
+                        wide:Boolean, compactRow:Boolean=false) {
+    val area = modifier.homeAction(NexusLayer.Tile, open)
+    val label: @Composable ()->Unit = {
+        Text(title, color=AppColors.TextPrimary, style=if (wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+            fontWeight=FontWeight.SemiBold)
+        Text(subtitle, color=AppColors.TextSecondary, style=MaterialTheme.typography.bodyMedium)
+    }
+    if (compactRow) {
+        Row(area.heightIn(min=64.dp).padding(horizontal=14.dp,vertical=10.dp),
+            horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
+            Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(28.dp));Column(Modifier.weight(1f)){label()}
+        }
+    } else {
+        Column(area.heightIn(min = if (wide) 112.dp else 102.dp).padding(horizontal=15.dp,vertical=13.dp)) {
+            Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(if (wide) 33.dp else 28.dp))
+            Spacer(Modifier.height(if (wide) 12.dp else 8.dp));label()
         }
     }
 }
 
 @Composable
-private fun HomeSendCard(onSend: () -> Unit, modifier: Modifier, wide: Boolean, minHeight: Dp) {
-    val ink = AppColors.Background
-    Row(modifier.testTag("nexus-storage-send").homeSurface(onSend, bright = true).heightIn(min = minHeight)
-        .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
-        Icon(Icons.Outlined.Send, contentDescription = null, tint = ink, modifier = Modifier.size(if (wide) 32.dp else 26.dp))
-        Text("Отправить файлы", style = if (wide) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium, color = ink, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun HomeAction(
-    title: String, subtitle: String, icon: ImageVector, modifier: Modifier, action: () -> Unit,
-    minHeight: Dp = 114.dp, wide: Boolean = false,
-) {
-    val colors = MaterialTheme.colorScheme
-    Column(modifier.homeSurface(action).heightIn(min = minHeight).padding(if (wide) 18.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(if (wide) 9.dp else 5.dp)) {
-        Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(if (wide) 32.dp else 26.dp))
-        Text(title, style = if (wide) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-            color = colors.onSurface, fontWeight = FontWeight.SemiBold)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun HomeRecent(modifier: Modifier, content: @Composable ColumnScope.(Boolean) -> Unit, wide: Boolean, minHeight: Dp) {
-    Column(modifier.homeSurface().heightIn(min = minHeight).padding(if (wide) 18.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Недавние файлы", style = if (wide) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+private fun RecentPanel(modifier: Modifier, content:@Composable ColumnScope.(Boolean)->Unit, wide:Boolean) {
+    val area = if (wide) modifier.nexusMaterial(tileShape,NexusLayer.Recess).padding(15.dp)
+        else modifier.padding(horizontal=3.dp,vertical=4.dp)
+    Column(area,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            if (wide) Icon(Icons.Outlined.Schedule,null,tint=AppColors.Accent,modifier=Modifier.size(22.dp))
+            Text("Недавние файлы", color=AppColors.TextPrimary, style=MaterialTheme.typography.titleMedium,
+                fontWeight=FontWeight.SemiBold)
+        }
         content(wide)
     }
 }

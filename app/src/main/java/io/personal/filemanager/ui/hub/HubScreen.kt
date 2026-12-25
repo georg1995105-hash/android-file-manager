@@ -59,6 +59,8 @@ import io.personal.filemanager.core.formatSize
 import io.personal.filemanager.data.FileEntry
 import io.personal.filemanager.ui.*
 import io.personal.filemanager.ui.theme.AppColors
+import io.personal.filemanager.ui.theme.NexusLayer
+import io.personal.filemanager.ui.theme.nexusMaterial
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,34 +76,32 @@ internal enum class HubTab(val label: String, val icon: ImageVector, val route: 
     SETTINGS("Настройки", Icons.Outlined.Settings, Routes.HUB_SETTINGS),
 }
 
+/** One four-stop dock. Wide windows move it above content instead of stealing a left column. */
 @Composable
-internal fun HubNavigation(current: HubTab?, side: Boolean, onSelect: (HubTab) -> Unit) {
+internal fun HubNavigation(current: HubTab?, top: Boolean, onSelect: (HubTab) -> Unit) {
     val tv = isTelevisionUi()
-    val shell = RoundedCornerShape(if (side) 22.dp else 28.dp)
-    val panel = Modifier.clip(shell).background(AppColors.Navigation)
-        .border(1.dp, AppColors.Accent.copy(alpha = 0.14f), shell)
-    when {
-        tv -> Box(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 24.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(Modifier.widthIn(max = 820.dp).fillMaxWidth().then(panel).padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                HubTab.entries.forEach { tab -> HubNavItem(tab, current == tab, true, true, Modifier.weight(1f), onSelect) }
-            }
-        }
-        side -> Column(
-            Modifier.width(112.dp).statusBarsPadding().navigationBarsPadding()
-                .padding(start = 8.dp, top = 8.dp, end = 4.dp, bottom = 8.dp).then(panel)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            HubTab.entries.forEach { tab -> HubNavItem(tab, current == tab, false, false, Modifier.fillMaxWidth(), onSelect) }
-        }
-        else -> Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center) {
-            Row(Modifier.widthIn(max = 520.dp).fillMaxWidth().then(panel).padding(3.dp)) {
-                HubTab.entries.forEach { tab -> HubNavItem(tab, current == tab, false, false, Modifier.weight(1f), onSelect) }
+    val shell = RoundedCornerShape(if (top) 24.dp else 25.dp)
+    val shellInsets = if (top) Modifier.statusBarsPadding() else Modifier.navigationBarsPadding()
+    val fontScale = LocalConfiguration.current.fontScale.coerceAtLeast(1f)
+    Box(
+        Modifier.fillMaxWidth().then(shellInsets).padding(
+            horizontal = if (top) 16.dp else 10.dp,
+            vertical = if (tv) 7.dp else 5.dp
+        ), contentAlignment = Alignment.Center
+    ) {
+        BoxWithConstraints(Modifier.widthIn(max = if (tv) 754.dp else if (top) 654.dp else 440.dp).fillMaxWidth()) {
+            val inline = top && maxWidth >= 500.dp * fontScale
+            Row(
+                Modifier.fillMaxWidth().clip(shell)
+                    .background(Brush.verticalGradient(listOf(AppColors.CardTop, AppColors.Navigation)))
+                    .border(1.dp, AppColors.Accent.copy(alpha = .16f), shell)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HubTab.entries.forEach { tab ->
+                    HubNavItem(tab, current == tab, inline, tv, Modifier.weight(1f), onSelect)
+                }
             }
         }
     }
@@ -113,23 +113,37 @@ private fun HubNavItem(
     modifier: Modifier, onSelect: (HubTab) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(if (horizontal) 20.dp else 16.dp)
-    val bg = if (focused || selected) AppColors.AccentContainer else Color.Transparent
-    val fg = if (focused || selected) AppColors.TextPrimary else AppColors.TextSecondary
+    val shape = RoundedCornerShape(if (horizontal) 18.dp else 20.dp)
+    val fg = if (selected) AppColors.Card else if (focused) AppColors.TextPrimary else AppColors.TextSecondary
     val navInteraction = remember { MutableInteractionSource() }
-    val font = if (tv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium
-    Box(modifier.heightIn(min = if (tv) 52.dp else 54.dp).testTag("hub-tab-${tab.name}")
-        .onFocusChanged { focused = it.isFocused }.clip(shape).background(bg)
-        .tvFocusOutline(focused, shape, AppColors.ActionStart)
-        .clickable(interactionSource = navInteraction, indication = if (tv) null else LocalIndication.current, role = Role.Tab) { onSelect(tab) }.semantics { this.selected = selected }
-        .padding(horizontal = 2.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center) {
-        if (horizontal) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(tab.icon, null, tint = fg, modifier = Modifier.size(24.dp))
-            Text(tab.label, color = fg, style = font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        } else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Icon(tab.icon, null, tint = if (focused || selected) fg else AppColors.Accent, modifier = Modifier.size(21.dp))
-            Text(tab.label, color = fg, style = font, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    val font = when {
+        tv -> MaterialTheme.typography.titleMedium
+        horizontal -> MaterialTheme.typography.labelLarge
+        else -> MaterialTheme.typography.labelMedium
+    }
+    val surface = when {
+        selected -> Modifier.nexusMaterial(shape, NexusLayer.Ice)
+        focused -> Modifier.clip(shape).background(AppColors.AccentContainer)
+        else -> Modifier.clip(shape)
+    }
+    Box(
+        modifier.heightIn(min = if (tv) 52.dp else 48.dp)
+            .testTag("hub-tab-${tab.name}").onFocusChanged { focused = it.isFocused }
+            .then(surface)
+            .tvFocusOutline(focused, shape, if (selected) AppColors.Card else AppColors.ActionStart)
+            .clickable(interactionSource = navInteraction, indication = if (tv) null else LocalIndication.current, role = Role.Tab) { onSelect(tab) }
+            .semantics { this.selected = selected }
+            .padding(horizontal = 3.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (horizontal) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Icon(tab.icon, null, tint = if (selected) fg else AppColors.Accent, modifier = Modifier.size(if (tv) 23.dp else 20.dp))
+            Text(tab.label, color = fg, style = font, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Icon(tab.icon, null, tint = if (selected) fg else AppColors.Accent, modifier = Modifier.size(20.dp))
+            Text(tab.label, color = fg, style = font, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

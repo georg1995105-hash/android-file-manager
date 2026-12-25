@@ -627,6 +627,10 @@ def run_extra_routes(ctx, diagnostic_tv=False):
 
     def extra_file_actions():
         ensure_folder()
+        if tv:
+            fixture_path = "/sdcard/Download/" + dirname + "/" + files["text"]
+            initial_hash = shell("sha256sum", fixture_path).split()[0]
+            assert re.fullmatch(r"[a-f0-9]{64}", initial_hash)
         snap("extra-memory-file-browser")
         label = "Действия с «" + files["text"] + "»"
         if tv:
@@ -661,44 +665,59 @@ def run_extra_routes(ctx, diagnostic_tv=False):
                           and n.get("package") == "io.personal.filemanager" and ctx["visible"](n)
                           and n.get("text") == files["text"]]
                 return fields if matches(v, "Переименовать") and matches(v, "Отмена") and matches(v, "Готово") and fields else None
-            ctx["wait_visible_after_ime"](rename_ready, "actual rename dialog with editable filename and cancel")
+            observed, _ = ctx["wait_visible_after_ime"](rename_ready, "actual rename dialog with editable filename and cancel")
+            snap("extra-file-rename-dialog", observed=observed)
+            # On real API28 r2 Back was consumed without closing Rename.
+            # Observe the actual next window: if the same original-name dialog
+            # remains, cancel it using exact D-pad focus and a single Center.
+            # Never mistake an IME dismissal for completed cancellation.
+            key(4)
+            for _ in range(8):
+                current = ui()
+                if folder_reached(current):
+                    break
+                if rename_ready(current):
+                    snap("extra-tv-rename-after-first-back", observed=current)
+                    tv_enter_exact("Отмена")
+                    break
+                time.sleep(.25)
+            else:
+                raise AssertionError("Original rename dialog or fixture folder not observed after real Back")
         else:
             activate("Переименовать")
             wait("Переименовать", attempts=6)
             wait("Отмена", attempts=6)
-        # Only enter and cancel the real rename dialog. No filename or persistent setting is modified.
-        snap("extra-file-rename-dialog")
-        if tv:
-            tv_enter_exact("Отмена")
-        else:
+            snap("extra-file-rename-dialog")
             activate("Отмена")
         v, _ = wait(dirname, attempts=8)
         assert folder_reached(v), "Rename cancel did not return to exact fixture folder"
+        if tv:
+            assert matches(v, files["text"]) and shell("sha256sum", fixture_path).split()[0] == initial_hash, "Cancel must preserve original name and bytes"
+            snap("extra-tv-cancel-preserved-original", observed=v)
 
+
+    tv_native = None
     def tv_search_editor_evidence():
-        service = shell("dumpsys", "input_method")
-        head = re.search(r"(?m)^(\s*)mCurAttribute\s*[:=].*$", service)
-        block = ""
-        if head:
-            lines = service[head.start():].splitlines()
-            block = lines[0]
-            indentation = len(lines[0]) - len(lines[0].lstrip())
-            for line in lines[1:21]:
-                if line.strip() and len(line) - len(line.lstrip()) <= indentation:
-                    break
-                block += "\n" + line
-        attributes = {}
-        for name, pattern in (("package", r"\bpackageName\s*[:=]\s*([A-Za-z0-9_.]+)"),
-                              ("imeOptions", r"\bimeOptions\s*[:=]\s*(0[xX][0-9a-fA-F]+|[0-9]+)"),
-                              ("inputType", r"\binputType\s*[:=]\s*(0[xX][0-9a-fA-F]+|[0-9]+)")):
-            match = re.search(pattern, block)
-            if match:
-                attributes[name] = match.group(1)
-        return {"currentSearchEditor": _current_search_editor(service),
-                "currentEditorAttributes": attributes,
-                "native": ctx["native_ime_state"](),
-                "currentEditorPresent": bool(re.search(r"(?m)^\s*mCurAttribute\s*[:=]", service)),
-                "shownFlags": re.findall(r"\b(?:mInputShown|mIsInputViewShown)\s*=\s*(?:true|false)\b", service)}
+        # Reuse the native probe already validated by the TV9 link editor.
+        # Android9 exposes the active connection as mCurrentTextBoxAttribute
+        # or mInputEditorInfo on these builds; mCurAttribute alone is insufficient.
+        nonlocal tv_native
+        if tv_native is None:
+            import runpy
+            tv_native = runpy.run_path(str(Path(__file__).with_name("tv_links_probe.py")))
+            tv_native["configure"](ctx)
+        state = tv_native["native_state"]()
+        editor = state["editor"] or {}
+        ime = str(editor.get("imeOptions") or "0")
+        typ = str(editor.get("inputType") or "0")
+        owned = editor.get("owner") == ctx["pkg"] and (state["currentAppWindow"] or state["imeFocusedWindow"])
+        search = owned and (int(ime, 0) & 255) == 3 and (int(typ, 0) & 15) == 1
+        return {"currentSearchEditor": editor if search else None,
+                "currentEditorPresent": bool(editor), "window": state["focusLine"],
+                "currentEditorAttributes": editor,
+                "native":{"shown":state["imeVisible"], "focused":state["imeFocusedWindow"] and state["imeVisible"],
+                          "confirmed":state["imeVisible"]},
+                "shownFlags":["mInputShown="+str(state["imeShownField"]).lower()], "windowVisibilityBit":state["imeVisibleBit"]}
 
     def tv_current_search_input(before):
         # The preceding screenshot/hierarchy proves the actual app search field
@@ -724,11 +743,144 @@ def run_extra_routes(ctx, diagnostic_tv=False):
             json.dumps({"before": before, "attempts": evidence}, indent=2), encoding="utf-8")
         raise AssertionError("Exact TV Search field was activated, but no current app SEARCH editor with a shown native input was proved; no text sent")
 
-    def search_result(v):
-        return bool(matches(v, "Поиск") and matches(v, files["text"])
-                    and matches(v, "@local-file-row-" + files["text"]) and matches(v, "~Найдено:"))
+    def tv_primary_path(path):
+        # Android9 shell readlink -f can fail after ADB already proved the
+        # exact file bytes. The device is a single-user disposable emulator.
+        # Compare absolute names in the same known emulated-primary mount,
+        # not arbitrary suffix matches or guessed provider locations.
+        if not path.startswith("/") or any(p in (".", "..") for p in path.split("/")):
+            return None
+        for alias in ("/storage/emulated/0", "/storage/self/primary", "/sdcard", "/mnt/sdcard", "/storage/emulated/legacy"):
+            if path.startswith(alias + "/"):
+                suffix = path[len(alias):]
+                if "//" not in suffix and not suffix.endswith("/"):
+                    return "/storage/emulated/0" + suffix
+        return None
 
-    def tv_wait_search_result():
+    def tv_search_index_evidence(filename, path, payload, phase, attempts=16):
+        # The provider query is read-only and the APK must later prove its
+        # actual UI result. Never manufacture MediaStore rows for adb fixtures.
+        assert tv and shell("getprop", "ro.build.version.sdk") == "28"
+        assert shell("getprop", "ro.kernel.qemu") == "1" or shell("getprop", "ro.boot.qemu") == "1"
+        from shlex import quote
+        actual = ctx["read_device_binary"](path, payload)
+        assert actual == payload, "Search fixture bytes differ: " + filename
+        canonical = tv_primary_path(path)
+        assert canonical and canonical.endswith("/" + filename), "Unexpected primary-storage fixture path"
+        assert ctx["read_device_binary"](canonical, payload) == payload, "Canonical primary path bytes differ"
+        permissions = shell("dumpsys", "package", "io.personal.filemanager")
+        grants = {k: bool(re.search(r"(?m)^\s*android\.permission\." + k + r": granted=true(?:,|$)", permissions))
+                  for k in ("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE")}
+        assert all(grants.values()), "Android9 search/transfer runtime grants not present"
+        proof_file = ctx["out"] / "extra-tv-search-index-evidence.json"
+        previous = json.loads(proof_file.read_text()) if proof_file.exists() else []
+        proof = {"phase": phase, "file": filename, "physicalPath": path,
+                 "canonicalPath": canonical, "bytes": len(actual),
+                 "sha256": hashlib.sha256(actual).hexdigest(), "runtimeGrants": grants,
+                 "mediaStoreRows": [], "indexed": False}
+        try:
+            for _ in range(attempts):
+                raw = shell("content", "query", "--uri", "content://media/external/file",
+                            "--projection", "_data:_display_name:mime_type")
+                if re.search(r"(?i)(error while accessing provider|securityexception|permission denial|illegalargumentexception|no content provider)", raw):
+                    raise AssertionError("Android9 shell could not verify the MediaStore index: " + raw[:300])
+                # Keep only our controlled disposable fixture rows, never other records.
+                rows = [l.strip() for l in raw.splitlines() if
+                        re.search(r"(?:^|,\s*)_display_name=" + re.escape(filename) + r"(?:,|$)", l)]
+                proof["mediaStoreRows"] = rows
+                for row in rows:
+                    m = re.search(r"(?:^Row: \d+ |,\s*)_data=(.*?)(?:,\s*_display_name=)", row)
+                    mime = re.search(r"(?:^|,\s*)mime_type=([^,]+)", row)
+                    if not m or not mime or mime.group(1).strip().lower() in ("", "null", "none"):
+                        continue
+                    row_path = m.group(1).strip()
+                    if tv_primary_path(row_path) == canonical:
+                        assert ctx["read_device_binary"](row_path, payload) == payload, "MediaStore row does not refer to exact fixture bytes"
+                        proof["indexed"] = True
+                        proof["mime"] = mime.group(1).strip()
+                        return True
+                time.sleep(.65)
+            return False
+        finally:
+            proof_file.write_text(json.dumps(previous + [proof], ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def tv_receive_search_fixture():
+        # Use the normal browser receiver protocol already exercised in transfer_view.
+        # All data, endpoint, user approval, and resulting bytes are from this disposable
+        # TV emulator; nothing is injected into the app's index or private storage.
+        from urllib.parse import urlparse
+        import urllib.request
+        filename = prefix + "received-search.txt"
+        payload = b"Nexus QA real browser transfer for indexed filename search.\n"
+        launch()
+        nav("Передача")
+        v, _ = wait("Приём файлов", attempts=10)
+        started = bool(matches(v, "Включить передачу"))
+        if started:
+            activate("Включить передачу")
+        try:
+            v, _ = wait("QR подключения", attempts=12)
+            assert matches(v, "Приём включён"), "Real receiver did not start"
+            urls = [u for n in v.iter("node") for l in ctx["words"](n)
+                    for u in re.findall(r"https?://[^\s;,]+", l)]
+            candidates = [urlparse(u) for u in urls]
+            p = next((u for u in candidates if u.scheme == "http" and u.hostname and u.port), None)
+            assert p is not None, "Current receiver has no visible normal HTTP browser URL"
+            fwd = ctx["shell_forward"](p.port)
+            try:
+                base = "http://127.0.0.1:" + fwd
+                credential = None
+                with urllib.request.urlopen(urllib.request.Request(base + "/", headers={"Host": p.netloc}), timeout=8) as response:
+                    assert response.status == 200 and "Выбрать файлы".encode() in response.read(32768)
+                def request(method, route, data=None, headers=None):
+                    hs = {"Host": p.netloc}
+                    if isinstance(data, dict):
+                        data = json.dumps(data).encode()
+                        hs["Content-Type"] = "application/json"
+                    if credential:
+                        hs["Authorization"] = "Bearer " + credential
+                    hs.update(headers or {})
+                    req = urllib.request.Request(base + route, data=data, headers=hs, method=method)
+                    with urllib.request.urlopen(req, timeout=12) as res:
+                        return json.loads(res.read(80000))
+                pair = request("POST", "/pair", {"name": "Nexus QA disposable search browser"})["id"]
+                assert request("GET", "/pair/" + pair).get("token") is None
+                wait("Разрешить", attempts=8)
+                activate("Разрешить")  # real visible receiver approval by D-pad
+                credential = request("GET", "/pair/" + pair)["token"]
+                assert credential, "Receiver did not authorize the actual pairing"
+                batch = request("POST", "/batch")["id"]
+                fid = request("POST", "/offer", {"name": filename, "size": len(payload), "batch": batch})["id"]
+                assert request("PUT", "/upload/" + fid, payload, {"X-Offset": "0"})["offset"] == len(payload)
+                request("POST", "/upload/" + fid)
+                status = request("GET", "/upload/" + fid)
+                assert status["done"], "Native receiver did not commit actual search fixture"
+                hits = cmd(["adb", "shell", "find", "/sdcard/", "-type", "f", "-name", filename], check=False).decode().splitlines()
+                hits = [h.strip() for h in hits if h.strip().startswith("/sdcard/") and h.strip().endswith("/" + filename)]
+                assert len(hits) == 1, "Exactly one real received test file required"
+                received_path = hits[0]
+                assert ctx["read_device_binary"](received_path, payload) == payload
+                (ctx["out"] / "extra-tv-received-search-proof.json").write_text(json.dumps({
+                    "file": filename, "path": received_path, "bytes": len(payload),
+                    "sha256": hashlib.sha256(payload).hexdigest(), "receiverCommitted": True,
+                    "realUiPairing": True}, ensure_ascii=False, indent=2), encoding="utf-8")
+            finally:
+                cmd(["adb", "forward", "--remove", "tcp:" + fwd])
+        finally:
+            if started:
+                activate("Остановить передачу")
+                wait("Приём выключен", attempts=10)
+        return filename, received_path, payload
+
+    def search_result(v, wanted, query):
+        count = any(re.search(r"^Найдено: [1-9]\d* файл", w)
+                    for n in v.iter("node") for w in ctx["words"](n))
+        entered = any(n.get("class") == "android.widget.EditText" and n.get("visible-to-user", "true") == "true"
+                      and n.get("text") == query for n in v.iter("node"))
+        return bool(matches(v, "Поиск") and entered and count and matches(v, wanted)
+                    and matches(v, "@local-file-row-" + wanted))
+
+    def tv_wait_search_result(wanted, query, suffix=""):
         submitted = False
         for attempt in range(14):
             v = None
@@ -740,7 +892,7 @@ def run_extra_routes(ctx, diagnostic_tv=False):
             # Submit once through the real keyboard's SEARCH editor after typing.
             # No extra IME action if the native surface already closed.
             if not submitted and e["currentSearchEditor"] and e["native"]["shown"]:
-                (ctx["out"] / "extra-tv-search-editor-before-submit.json").write_text(
+                (ctx["out"] / ("extra-tv-search-editor-before-submit" + suffix + ".json")).write_text(
                     json.dumps(e, indent=2), encoding="utf-8")
                 key(66)
                 submitted = True
@@ -748,47 +900,81 @@ def run_extra_routes(ctx, diagnostic_tv=False):
                 continue
             # Android9 may leave mInputShown and surface flags stale. A verified
             # actual result hierarchy with a non-focused native keyboard wins.
-            if v is not None and search_result(v) and not e["native"]["focused"]:
+            if v is not None and search_result(v, wanted, query) and not e["native"]["focused"]:
                 return v
             time.sleep(.35)
-        raise AssertionError("Actual indexed SearchScreen result and count did not appear after verified input")
+        raise AssertionError("Actual indexed SearchScreen result and count did not appear after verified input for " + wanted)
 
-    def extra_search():
+    def tv_search_file(wanted, query, suffix=""):
         launch()
         nav("Хранилище")
+        focus_tv_exact("@nexus-storage-search")
+        snap("extra-tv-home-search-focused" + suffix)
+        key(23)  # ordinary remote OK on the actual home search button
+        v, tagged = wait("@nexus-search-field", attempts=10)
+        assert matches(v, "Поиск") and matches(v, "Имя файла") and not matches(v, "@nexus-storage-search"), "TV Search must render its own field before IME"
+        field = ctx["target_for"](v, tagged)
+        assert field.get("focusable") == "true", "TV Search field is not focusable"
+        focused = ctx["remote"]("@nexus-search-field", target_box=ctx["bounds"](field))
+        assert ctx["bounds"](focused) == ctx["bounds"](field), "TV input did not get exact focus"
+        before = tv_search_editor_evidence()
+        assert not before["native"]["focused"], "TV Search opened a focused keyboard before the user's OK"
+        snap("extra-tv-search-before-edit" + suffix)
+        key(23)  # activate the real editable field, not a second home action
+        tv_current_search_input(before)
+        # Keep each real editor state even when both indexed fixtures are tested.
+        if suffix:
+            proof = ctx["out"] / "extra-tv-search-editor-before-input.json"
+            if proof.exists(): proof.rename(ctx["out"] / ("extra-tv-search-editor-before-input" + suffix + ".json"))
+        shell("input", "text", query)
+        result = tv_wait_search_result(wanted, query, suffix)
+        assert search_result(result, wanted, query)
+        snap("extra-search-found" + suffix, observed=result)
+        # Real Back after the result, not before entering text. A second Back is
+        # allowed only while the same actual result remains on SearchScreen.
+        key(4)
+        for _ in range(5):
+            v = ui()
+            if matches(v, "@nexus-storage-search"):
+                return
+            if search_result(v, wanted, query) and not ctx["native_ime_state"]()["focused"]:
+                key(4)
+                wait("@nexus-storage-search", attempts=8)
+                return
+            time.sleep(.35)
+        raise AssertionError("TV Search Back did not return to home after verified result")
+
+    def extra_search():
         if tv:
-            focus_tv_exact("@nexus-storage-search")
-            snap("extra-tv-home-search-focused")
-            key(23)  # ordinary remote OK on the actual home search button
-            v, tagged = wait("@nexus-search-field", attempts=10)
-            assert matches(v, "Поиск") and matches(v, "Имя файла") and not matches(v, "@nexus-storage-search"), "TV Search must render its own field before IME"
-            field = ctx["target_for"](v, tagged)
-            assert field.get("focusable") == "true", "TV Search field is not focusable"
-            focused = ctx["remote"]("@nexus-search-field", target_box=ctx["bounds"](field))
-            assert ctx["bounds"](focused) == ctx["bounds"](field), "TV input did not get exact focus"
-            before = tv_search_editor_evidence()
-            assert not before["native"]["focused"], "TV Search opened a focused keyboard before the user's OK"
-            snap("extra-tv-search-before-edit")
-            key(23)  # activate the real editable field, not a second home action
-            tv_current_search_input(before)
-            shell("input", "text", prefix + "text")
-            result = tv_wait_search_result()
-            assert search_result(result)
-            snap("extra-search-found", observed=result)
-            # Real Back after the result, not before entering text. A second Back is
-            # allowed only while the same actual result remains on SearchScreen.
-            key(4)
-            for _ in range(5):
-                v = ui()
-                if matches(v, "@nexus-storage-search"):
-                    return
-                if search_result(v) and not ctx["native_ime_state"]()["focused"]:
-                    key(4)
-                    wait("@nexus-storage-search", attempts=8)
-                    return
-                time.sleep(.35)
-            raise AssertionError("TV Search Back did not return to home after verified result")
+            # The prior adb-created fixture physically exists but its old broadcast
+            # never proved it was indexed. Query first, then retry the documented
+            # scan at its real canonical file URI only if the row is absent.
+            name = files["text"]
+            path = remote_dir + "/" + name
+            payload = b"Nexus QA disposable text content.\nLine two.\n"
+            indexed = tv_search_index_evidence(name, path, payload, "adb-created-before-rescan", attempts=2)
+            if not indexed:
+                from shlex import quote
+                canonical = tv_primary_path(path)
+                assert canonical, "Exact primary-storage scan URI unavailable"
+                shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                      "-d", quote("file://" + canonical))
+                indexed = tv_search_index_evidence(name, path, payload, "adb-created-after-canonical-rescan", attempts=12)
+
+            # A real committed ordinary transfer is mandatory regardless of the
+            # adb-created fixture's scanner behavior. This uses the application's
+            # normal receiver-side MediaScannerConnection, not a harness insertion.
+            received, received_path, received_payload = tv_receive_search_fixture()
+            assert tv_search_index_evidence(received, received_path, received_payload, "normal-transfer-receipt"), (
+                "Native receiver saved the exact file but its actual MediaStore row/MIME was not registered")
+            if indexed:
+                tv_search_file(name, prefix + "text", "-adb")
+            else:
+                issues.append("ADB-created text file remains unindexed on API28; no positive search claim for that non-indexed fixture. Actual received indexed file tested.")
+            tv_search_file(received, prefix + "received-search")
         else:
+            launch()
+            nav("Хранилище")
             activate("Поиск локальных файлов")
             wait("Имя файла", attempts=8)
             activate("Имя файла")

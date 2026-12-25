@@ -219,12 +219,88 @@ def saved_record(suffix,url):
 def proof_same_card(v,n):
     f=focus(v);return f is not None and lib["within_card"](f,target_for(v,n))
 
+def dismiss_saved_search_keyboard(v,title):
+    # In r2 API28 focus on the saved-list search was real, but the
+    # native TV keyboard remained visibly open and consumed the D-pad.
+    # Treat Back only as a proven keyboard dismissal, not a way to jump
+    # arbitrarily around screens. The saved card must remain on this screen.
+    state=native_state()
+    if not state["imeVisible"]:
+        return v,False
+    def owned_search(st,tree):
+        f=focus(tree)
+        editor=st["editor"] or {}
+        return (st["imeVisible"] and (st["currentAppWindow"] or st["imeFocusedWindow"])
+                and editor.get("owner")==pkg and f is not None
+                and f.get("package")==pkg and f.get("class")=="android.widget.EditText"
+                and bool(matches(tree,"Поиск ссылок")) and bool(matches(tree,title)))
+    assert owned_search(state,v), "Refuse Back outside the actual saved-list native search keyboard"
+    capture("saved-list-search-native-keyboard-before-back")
+    state=native_state()
+    if not state["imeVisible"]:
+        current=ui()
+        assert matches(current,title),"Saved card lost while native keyboard closed"
+        return current,False
+    assert owned_search(state,ui()),"Saved-list native search focus changed before Back"
+    key(4)
+    for _ in range(10):
+        current=ui()
+        after=native_state()
+        assert matches(current,title) and matches(current,"Поиск ссылок"),"Native keyboard Back left the saved links screen"
+        if after["currentAppWindow"] and not after["imeVisible"]:
+            capture("saved-list-search-native-keyboard-closed")
+            return current,True
+        time.sleep(.25)
+    raise AssertionError("Native saved-list keyboard did not close after one confirmed Back")
+
 def open_existing(v,n):
-    card=target_for(v,n)
-    nested=[target_for(v,x) for x in card.iter() if "Действия" in x.get("content-desc","")]
-    if nested:
-        remote("Действия",target_box=bounds(nested[0]));key(23)
-    else:activate("Действия")
+    # The natural TV path focuses the saved card first, then its distinct
+    # overflow. Do not equate the card's focus with the nested action.
+    title=next((t for t in words(n) if t),None)
+    assert title
+    def card_for(tree):
+        nodes=matches(tree,title)
+        assert len(nodes)==1,"Exact saved-card title required"
+        card=target_for(tree,nodes[0])
+        assert bounds(card)!=bounds(nodes[0]) and card.get("focusable")=="true" and card.get("clickable")=="true", "Actual saved link title must belong to its own focusable card"
+        return card
+    v,back_sent=dismiss_saved_search_keyboard(v,title)
+    card_box=bounds(card_for(v))
+    try:
+        remote(title,target_box=card_box)
+    except AssertionError:
+        # A directional traversal can itself enter the text field on API28.
+        # Retry exactly once, only if a real native keyboard is now proved,
+        # and this invocation has not already dismissed one.
+        if back_sent:
+            raise
+        current=ui()
+        current,dismissed=dismiss_saved_search_keyboard(current,title)
+        if not dismissed:
+            raise
+        card_box=bounds(card_for(current))
+        remote(title,target_box=card_box)
+    v=ui()
+    matches_title=matches(v,title)
+    assert matches_title,"Saved card disappeared during navigation"
+    card=next((target_for(v,t) for t in matches_title if bounds(target_for(v,t))==card_box),None)
+    assert card is not None and focus(v) is not None and bounds(focus(v))==card_box,"D-pad did not focus the actual saved card"
+    capture("saved-card-focused-before-actions")
+    nested=[target_for(v,t) for t in card.iter("node") if "Действия" in t.get("content-desc","")]
+    assert len(nested)==1 and nested[0].get("focusable")=="true" and nested[0].get("clickable")=="true" and bounds(nested[0])!=card_box,"Saved card must retain separately focusable overflow"
+    action_box=bounds(nested[0])
+    try:
+        # Directional focus can be reached from inside the card without
+        # starting the global traversal on the distant top navigation bar.
+        remote("Действия",target_box=action_box)
+    except AssertionError:
+        capture("saved-card-actions-focus-unreachable")
+        raise
+    current=ui()
+    f=focus(current)
+    assert f is not None and bounds(f)==action_box and lib["independent"](f),"D-pad did not focus separate overflow action"
+    capture("saved-card-actions-actually-focused")
+    key(23)
     capture("link-menu-open")
     activate("Изменить")
     return form_tree("Изменить ссылку")

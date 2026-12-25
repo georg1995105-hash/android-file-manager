@@ -5,8 +5,17 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -20,6 +29,9 @@ import io.personal.filemanager.ui.LocalNavigator
 import io.personal.filemanager.ui.Routes
 import io.personal.filemanager.ui.appContainer
 import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.theme.AppColors
+import io.personal.filemanager.ui.theme.NexusLayer
+import io.personal.filemanager.ui.theme.nexusMaterial
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -28,7 +40,11 @@ import java.util.Date
 import kotlinx.coroutines.*
 
 @Composable
-internal fun TransferStoragePanel(history: TransferHistory) {
+internal fun TransferStoragePanel(
+    history: TransferHistory,
+    tileLayout: Boolean = false,
+    onCloud: (() -> Unit)? = null,
+) {
     val directory by history.directory.collectAsStateWithLifecycle()
     val entries by history.entries.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -64,15 +80,44 @@ internal fun TransferStoragePanel(history: TransferHistory) {
             runCatching { (if (directory.isDirectory) directory else directory.parentFile)?.usableSpace }.getOrNull()
         }
     }
-    val spaceLabel = space?.takeIf { it > 0 }?.let { " · свободно ${formatSize(it)}" }.orEmpty()
-    Text("Папка приёма · ${directory.path}$spaceLabel", style = MaterialTheme.typography.bodyLarge)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(onClick = { picking = true }, modifier = Modifier.weight(1f).heightIn(min = 52.dp).tvRemoteFocus()) {
-            Text("Сменить папку")
+    val freeLabel = space?.takeIf { it > 0 }?.let { "Свободно ${formatSize(it)}" }
+    val folderAction: @Composable (Modifier, Boolean) -> Unit = { modifier, vertical ->
+        TransferShortcut("Папка приёма", Icons.Outlined.Folder,
+            onClick = { picking = true }, modifier = modifier, vertical = vertical,
+            actionLabel = "Сменить папку", secondary = if (tileLayout) "Сменить папку" else listOfNotNull("Сменить папку", freeLabel).joinToString(" · "))
+    }
+    val historyAction: @Composable (Modifier, Boolean) -> Unit = { modifier, vertical ->
+        TransferShortcut("История (${entries.size})", Icons.Outlined.History,
+            onClick = { showing = true }, modifier = modifier, vertical = vertical)
+    }
+    val cloudAction: @Composable (Modifier, Boolean) -> Unit = { modifier, vertical ->
+        onCloud?.let { open ->
+            TransferShortcut("Google Диск", Icons.Outlined.Cloud, onClick = open,
+                modifier = modifier, vertical = vertical)
         }
-        OutlinedButton(onClick = { showing = true }, modifier = Modifier.weight(1f).heightIn(min = 52.dp).tvRemoteFocus()) {
-            Text("История (${entries.size})")
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val three = onCloud != null
+            val tiles = tileLayout && maxWidth >= (if (three) 288.dp else 200.dp)
+            if (tiles) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    folderAction(Modifier.weight(1f).fillMaxHeight(), true)
+                    historyAction(Modifier.weight(1f).fillMaxHeight(), true)
+                    if (three) cloudAction(Modifier.weight(1f).fillMaxHeight(), true)
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    folderAction(Modifier.fillMaxWidth(), false)
+                    historyAction(Modifier.fillMaxWidth(), false)
+                    if (three) cloudAction(Modifier.fillMaxWidth(), false)
+                }
+            }
         }
+        // Keep the actual receive destination visible without repeating an action label.
+        val folderMeta = if (tileLayout) listOfNotNull(directory.path, freeLabel).joinToString(" · ") else directory.path
+        Text(folderMeta, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
     }
     entries.firstOrNull()?.takeIf { it.installable }?.let { apk ->
         Text("Получено · ${apk.name} · ${formatSize(apk.size)}")
@@ -135,6 +180,53 @@ internal fun TransferStoragePanel(history: TransferHistory) {
         confirmButton = { TextButton(onClick = { history.clear(); clearing = false }, modifier = Modifier.tvRemoteFocus()) { Text("Очистить") } },
         dismissButton = { TextButton(onClick = { clearing = false }, modifier = Modifier.tvRemoteFocus()) { Text("Отмена") } },
     )
+}
+
+/** The same ordinary focusable Material action becomes a compact Bento tile or a wide row. */
+@Composable
+private fun TransferShortcut(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    vertical: Boolean,
+    secondary: String? = null,
+    actionLabel: String = title,
+) {
+    val shape = RoundedCornerShape(17.dp)
+    FilledTonalButton(
+        onClick = onClick,
+        shape = shape,
+        modifier = modifier.heightIn(min = if (vertical) 88.dp else 56.dp)
+            .tvRemoteFocus(shape).nexusMaterial(shape, NexusLayer.Tile)
+            .semantics { contentDescription = actionLabel },
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        contentPadding = PaddingValues(horizontal = if (vertical) 10.dp else 14.dp, vertical = 10.dp),
+    ) {
+        if (vertical) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = AppColors.Accent)
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+                if (secondary != null) Text(secondary, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(25.dp), tint = AppColors.Accent)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall)
+                    if (secondary != null) Text(secondary, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(Icons.Outlined.KeyboardArrowRight, contentDescription = null,
+                    modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
 }
 
 private fun actionSize() = Modifier.fillMaxWidth().heightIn(min = 52.dp).tvRemoteFocus()

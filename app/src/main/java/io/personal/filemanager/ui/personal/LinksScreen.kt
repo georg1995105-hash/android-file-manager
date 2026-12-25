@@ -115,6 +115,8 @@ import io.personal.filemanager.ui.appContainer
 import io.personal.filemanager.ui.components.EmptyState
 import io.personal.filemanager.ui.components.ScreenTopBar
 import io.personal.filemanager.ui.theme.AppColors
+import io.personal.filemanager.ui.theme.NexusLayer
+import io.personal.filemanager.ui.theme.nexusMaterial
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -248,8 +250,14 @@ fun LinksScreen(showBack: Boolean = true) {
                         if (query.isNotEmpty()) IconButton(modifier = Modifier.tvRemoteFocus(), onClick = { query = "" }) { Icon(Icons.Filled.Close, contentDescription = "Очистить") }
                     },
                     shape = RoundedCornerShape(18.dp),
-                    colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = AppColors.Card, unfocusedContainerColor = AppColors.Card),
-                    modifier = Modifier.weight(1f).tvRemoteFocus(RoundedCornerShape(18.dp)),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedBorderColor = AppColors.Accent,
+                        unfocusedBorderColor = Color.Transparent,
+                    ),
+                    modifier = Modifier.weight(1f).tvRemoteFocus(RoundedCornerShape(18.dp))
+                        .nexusMaterial(RoundedCornerShape(18.dp), NexusLayer.Recess),
                 )
                 Spacer(Modifier.width(8.dp))
                 LinksAddAction(
@@ -356,7 +364,7 @@ private fun LinksAddAction(withText: Boolean, modifier: Modifier = Modifier, onC
     Button(
         onClick = onClick,
         modifier = modifier.heightIn(min = 56.dp).widthIn(min = 56.dp)
-            .testTag("nexus_links_add").tvRemoteFocus(shape).background(AppColors.IceAction, shape),
+            .testTag("nexus_links_add").tvRemoteFocus(shape).nexusMaterial(shape, NexusLayer.Ice),
         shape = shape,
         contentPadding = PaddingValues(horizontal = if (withText) 14.dp else 12.dp, vertical = 10.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onPrimary),

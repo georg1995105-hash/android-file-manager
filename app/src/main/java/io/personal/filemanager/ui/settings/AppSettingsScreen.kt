@@ -1,7 +1,6 @@
 package io.personal.filemanager.ui.settings
 
 import androidx.compose.ui.platform.testTag
-import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,12 +21,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.text.font.FontWeight
+import io.personal.filemanager.ui.theme.AppColors
+import io.personal.filemanager.ui.theme.NexusLayer
+import io.personal.filemanager.ui.theme.nexusMaterial
 import io.personal.filemanager.BuildConfig
 import io.personal.filemanager.data.settings.UiConfig
 import io.personal.filemanager.ui.LocalNavigator
@@ -54,7 +56,7 @@ fun AppSettingsScreen(showBack: Boolean = true) {
     var categoryName by rememberSaveable { mutableStateOf(NexusSettingsCategory.APP.name) }
     val category = NexusSettingsCategory.valueOf(categoryName)
     val system = LocalConfiguration.current
-    val tv = (system.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+    val tv = io.personal.filemanager.ui.isTelevisionUi()
 
     Column(Modifier.fillMaxSize()) {
         ScreenTopBar(title = "Настройки", onBack = if (showBack) ({ navigator.back() }) else null)
@@ -110,29 +112,43 @@ internal fun NexusSettingsContent(
     categoryWidth: androidx.compose.ui.unit.Dp = 190.dp,
     parameters: @Composable ColumnScope.() -> Unit
 ) {
+    val group = RoundedCornerShape(20.dp)
     if (sideBySide) {
-        Row(modifier.padding(start = 14.dp, top = 6.dp, end = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column(Modifier.width(categoryWidth).verticalScroll(rememberScrollState()).selectableGroup()
-                .padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                NexusSettingsCategory.values().forEach { item ->
-                    SettingsCategoryButton(item, category == item, { select(item) }, Modifier.fillMaxWidth())
+        Box(modifier, contentAlignment = Alignment.TopCenter) {
+            Row(
+                Modifier.widthIn(max = 1060.dp).fillMaxWidth()
+                    .padding(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    Modifier.width(categoryWidth).verticalScroll(rememberScrollState()).selectableGroup()
+                        .nexusMaterial(group, NexusLayer.Recess).padding(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    NexusSettingsCategory.values().forEach { item ->
+                        SettingsCategoryButton(item, category == item, { select(item) }, Modifier.fillMaxWidth(), compactGrid = false)
+                    }
                 }
-            }
-            key(category) {
-                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-                    NexusSettingsPanel(parameters)
+                key(category) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
+                        NexusSettingsPanel(parameters)
+                    }
                 }
             }
         }
     } else {
-        Column(modifier.verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(
+            modifier.verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                Modifier.fillMaxWidth().selectableGroup().nexusMaterial(group, NexusLayer.Recess).padding(5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 NexusSettingsCategory.values().asList().chunked(2).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         pair.forEach { item ->
-                            SettingsCategoryButton(item, category == item, { select(item) }, Modifier.weight(1f))
+                            SettingsCategoryButton(item, category == item, { select(item) }, Modifier.weight(1f), compactGrid = true)
                         }
                     }
                 }
@@ -144,38 +160,57 @@ internal fun NexusSettingsContent(
 
 @Composable
 internal fun NexusSettingsPanel(content: @Composable ColumnScope.() -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(17.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(Brush.verticalGradient(listOf(colors.surfaceVariant, colors.surface)))
-        .border(1.dp, colors.outlineVariant.copy(alpha = .65f), shape).padding(3.dp), content = content)
+    Column(
+        Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(20.dp), NexusLayer.Tile).padding(5.dp),
+        content = content
+    )
 }
 
 @Composable
-private fun SettingsCategoryButton(item: NexusSettingsCategory, selected: Boolean, onSelect: () -> Unit, modifier: Modifier) {
+private fun SettingsCategoryButton(
+    item: NexusSettingsCategory, selected: Boolean, onSelect: () -> Unit,
+    modifier: Modifier, compactGrid: Boolean
+) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(14.dp)
-    val configuration = LocalConfiguration.current
-    val tv = (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
-    val categoryInteraction = remember { MutableInteractionSource() }
-    Row(modifier.clip(shape).background(if (selected) colors.secondaryContainer else colors.surfaceVariant)
-        .border(1.dp, if (selected) colors.primary.copy(alpha = .60f) else colors.outlineVariant.copy(alpha = .65f), shape)
-        .tvRemoteFocus(shape).testTag("nexus_settings_" + item.name.lowercase()).selectable(
-            selected = selected,
-            interactionSource = categoryInteraction,
+    val shape = RoundedCornerShape(15.dp)
+    val tv = io.personal.filemanager.ui.isTelevisionUi()
+    val interaction = remember { MutableInteractionSource() }
+    val fill = if (selected) Modifier.background(AppColors.AccentContainer, shape)
+        .border(1.dp, AppColors.Accent.copy(alpha = .43f), shape) else Modifier
+    val m = modifier.clip(shape).then(fill).tvRemoteFocus(shape)
+        .testTag("nexus_settings_" + item.name.lowercase()).selectable(
+            selected = selected, interactionSource = interaction,
             indication = if (tv) null else LocalIndication.current,
-            role = Role.Tab,
-            onClick = onSelect
+            role = Role.Tab, onClick = onSelect
         )
-        .heightIn(min = 50.dp).padding(horizontal = 10.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(item.icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = colors.primary)
-        Text(item.label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+    val label: @Composable () -> Unit = {
+        Text(item.label, style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) colors.onSurface else colors.onSurfaceVariant)
+    }
+    if (compactGrid) {
+        Column(
+            m.heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+        ) {
+            Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Accent)
+            label()
+        }
+    } else {
+        Row(
+            m.heightIn(min = if (tv) 57.dp else 50.dp).padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(item.icon, contentDescription = null, modifier = Modifier.size(if (tv) 24.dp else 21.dp), tint = AppColors.Accent)
+            label()
+        }
     }
 }
 
 @Composable
 private fun SettingsDivider() {
-    HorizontalDivider(Modifier.padding(horizontal = 11.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+    HorizontalDivider(Modifier.padding(start = 45.dp, end = 10.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .34f))
 }
 
 @Composable

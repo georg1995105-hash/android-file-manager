@@ -49,6 +49,7 @@ import io.personal.filemanager.ui.FileActions
 import io.personal.filemanager.ui.icons.IconCatalog
 import io.personal.filemanager.ui.theme.AccentColors
 import io.personal.filemanager.ui.theme.AppColors
+import io.personal.filemanager.ui.theme.nexusMaterial
 
 /** Верхняя строка экрана: «назад», заголовок, необязательные действия справа. */
 @Composable
@@ -125,9 +126,7 @@ fun Modifier.tvRemoteFocus(shape: androidx.compose.ui.graphics.Shape = RoundedCo
 }
 
 fun Modifier.card(shape: RoundedCornerShape = RoundedCornerShape(18.dp)): Modifier =
-    this
-        .background(AppColors.MatteCard, shape)
-        .border(1.dp, AppColors.Accent.copy(alpha = 0.19f), shape)
+    this.nexusMaterial(shape)
 
 @Composable
 fun EmptyState(

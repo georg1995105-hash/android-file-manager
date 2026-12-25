@@ -3,6 +3,10 @@ package io.personal.filemanager.ui.transfer
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -21,6 +25,8 @@ import io.personal.filemanager.data.transfer.TransferManager
 import io.personal.filemanager.data.transfer.TransferReceipt
 import io.personal.filemanager.data.transfer.TransferQueue
 import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.theme.NexusLayer
+import io.personal.filemanager.ui.theme.nexusMaterial
 import java.io.IOException
 import kotlinx.coroutines.*
 
@@ -155,17 +161,36 @@ fun TransferPeerPanel(manager: TransferManager) {
             cancel = { session.discardQueue(); message = "Очередь отменена" })
     }
     val canConnect = !busy && session.queueLoaded && pending == null
-    Text("Устройства рядом", style = MaterialTheme.typography.titleLarge)
+    Text("Устройства рядом", style = MaterialTheme.typography.titleMedium)
     if (visible.isEmpty()) {
-        Text("Поиск устройств в Wi-Fi…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Поиск устройств в Wi-Fi…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     visible.forEach { peer ->
         val name = peer.name.removePrefix("Мои файлы ").ifBlank { peer.name }
-        Button(enabled = canConnect, onClick = { runTransfer { connect(name, peer.address) } }, modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
+        FilledTonalButton(enabled = canConnect, onClick = { runTransfer { connect(name, peer.address) } }, modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
             Text(if (own.shared > 0) "Подготовить отправку на «$name»" else "Подключиться к «$name»")
         }
     }
-    TextButton(enabled = !busy, modifier = Modifier.tvRemoteFocus(), onClick = { manual = !manual }) { Text(if (manual) "Скрыть ввод адреса" else "Ввести адрес") }
+    val manualShape = RoundedCornerShape(13.dp)
+    FilledTonalButton(
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .tvRemoteFocus(manualShape).nexusMaterial(manualShape, NexusLayer.Recess),
+        shape = manualShape,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        onClick = { manual = !manual },
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (manual) "Скрыть ввод адреса" else "Ввести адрес", Modifier.weight(1f))
+            Icon(if (manual) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowRight,
+                contentDescription = null, modifier = Modifier.size(20.dp))
+        }
+    }
     if (manual) {
         OutlinedTextField(address, { address = it }, enabled = !busy, label = { Text("Адрес с экрана другого устройства") },
             placeholder = { Text("https://192.168.0.10:40000") }, singleLine = true, modifier = Modifier.fillMaxWidth().tvRemoteFocus())

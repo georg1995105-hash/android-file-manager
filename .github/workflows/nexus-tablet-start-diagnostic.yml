@@ -1,0 +1,70 @@
+name: Nexus tablet startup diagnostic (not a release gate)
+on:
+  push:
+    tags: ['nexus-diagnostic-tablet-6e80afa4-20261225']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Pin both previously signed APKs (no compilation)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = nexus-diagnostic-tablet-6e80afa4-20261225
+          test "$(git rev-parse HEAD^)" = 6e80afa4392260672f62c7fb58a49fe31c484142
+          changed=$(git diff --name-only HEAD^ HEAD)
+          test "$changed" = "$(printf '%s\n' '.github/workflows/nexus-tablet-start-diagnostic.yml' 'tools/nexus-qa/diagnose_tablet_launch.py')"
+          verify_existing() {
+            local label=$1 run_id=$2 artifact_id=$3 source=$4 digest=$5
+            gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-$label-run.json"
+            jq -e --arg sha "$source" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/android.yml" and .head_branch=="ui/nexus-fluid-20261225"' "$RUNNER_TEMP/nexus-$label-run.json" >/dev/null
+            gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/nexus-$label-artifact.json"
+            jq -e --argjson run "$run_id" --arg sha "$source" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .expired==false' "$RUNNER_TEMP/nexus-$label-artifact.json" >/dev/null
+            gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/nexus-$label.zip"
+            NEXUS_APK_SHA="$digest" python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-$label.zip" "$RUNNER_TEMP/nexus-$label.apk"
+          }
+          verify_existing old 51695473390 17813271290 ed5e7d25b1962a2eb74a81f9ea8a3ef7466d513a de08632450280e90eaf3a5d1bc9af4e24e9736153bc6418fbeda9872d1ae8d53
+          verify_existing new 51699939372 17813614619 6e80afa4392260672f62c7fb58a49fe31c484142 24483c0b1ba00eb49f0fb4ec7b74fa25a18c587fd54923162207639765c870ba
+          {
+            echo "NEXUS_DIAG_OLD_APK=$RUNNER_TEMP/nexus-old.apk"
+            echo "NEXUS_DIAG_NEW_APK=$RUNNER_TEMP/nexus-new.apk"
+            echo "NEXUS_DIAG_OLD_SHA=de08632450280e90eaf3a5d1bc9af4e24e9736153bc6418fbeda9872d1ae8d53"
+            echo "NEXUS_DIAG_NEW_SHA=24483c0b1ba00eb49f0fb4ec7b74fa25a18c587fd54923162207639765c870ba"
+            echo "NEXUS_DIAG_OLD_SOURCE=ed5e7d25b1962a2eb74a81f9ea8a3ef7466d513a"
+            echo "NEXUS_DIAG_NEW_SOURCE=6e80afa4392260672f62c7fb58a49fe31c484142"
+          } >> "$GITHUB_ENV"
+      - name: Enable KVM on disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-nexus-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_tablet
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          disable-animations: true
+          script: python3 tools/nexus-qa/diagnose_tablet_launch.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nexus-Tablet-Startup-Diagnostic-${{ github.sha }}
+          path: nexus-tablet-start-diagnostic/
+          if-no-files-found: warn
+          retention-days: 7

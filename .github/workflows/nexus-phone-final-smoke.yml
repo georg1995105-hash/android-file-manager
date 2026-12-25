@@ -1,0 +1,89 @@
+name: Nexus final three-button phone layout and image dismiss (NOT acceptance)
+on:
+  push:
+    tags: ['nexus-phone-final-smoke-*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: nexus-phone-final-smoke
+  cancel-in-progress: false
+jobs:
+  visual-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check standalone harness integration (no app source changes)
+        run: |
+          set -euo pipefail
+          test -s tools/nexus-phone-final/smoke.py
+          test -s tools/nexus-qa/visual.py
+          python3 -m py_compile tools/nexus-phone-final/smoke.py tools/nexus-qa/visual.py
+          bash -n tools/nexus-phone-final/device.sh
+
+      - name: Pin previous successful exact signed Android artifact (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_REF_NAME}" =~ ^nexus-phone-final-smoke-([a-f0-9]{40})-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})$ ]] || { echo 'Bad final phone smoke tag format'; exit 2; }
+          app_sha="${BASH_REMATCH[1]}"; run_id="${BASH_REMATCH[2]}"; artifact_id="${BASH_REMATCH[3]}"; apk_sha="${BASH_REMATCH[4]}"
+          repo_id=$(gh api "/repos/$GITHUB_REPOSITORY" --jq .id)
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-phone-final-smoke-new-run.json"
+          jq -e --arg sha "$app_sha" --argjson repo "$repo_id" '
+            .head_sha==$sha and .repository.id==$repo and .head_repository.id==$repo and
+            .status=="completed" and .conclusion=="success" and .event=="push" and
+            .path==".github/workflows/android.yml" and
+            (.head_branch=="ui/nexus-fluid-20261225" or .head_branch=="feature/compact-create-files-20261110")
+          ' "$RUNNER_TEMP/nexus-phone-final-smoke-new-run.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/nexus-phone-final-smoke-new-artifact.json"
+          jq -e --argjson artifact "$artifact_id" --argjson run "$run_id" --argjson repo "$repo_id" --arg sha "$app_sha" '
+            .id==$artifact and .expired==false and .workflow_run.id==$run and
+            .workflow_run.head_sha==$sha and .workflow_run.repository_id==$repo and
+            .workflow_run.head_repository_id==$repo and .size_in_bytes>0 and .size_in_bytes<200000000
+          ' "$RUNNER_TEMP/nexus-phone-final-smoke-new-artifact.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/nexus-candidate.zip"
+          artifact_digest=$(jq -er '.digest' "$RUNNER_TEMP/nexus-phone-final-smoke-new-artifact.json")
+          [[ "$artifact_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          zip_sha="${artifact_digest#sha256:}"
+          printf '%s  %s\n' "$zip_sha" "$RUNNER_TEMP/nexus-candidate.zip" | sha256sum -c -
+          export NEXUS_APK_SHA="$apk_sha"
+          # Reuse the unchanged existing signed verifier: vc68, package, pinned cert, exact bytes.
+          python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-candidate.zip" "$RUNNER_TEMP/nexus-signed.apk"
+          printf '%s  %s\n' "$apk_sha" "$RUNNER_TEMP/nexus-signed.apk" | sha256sum -c -
+          echo "NEXUS_APK_SHA=$apk_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_SOURCE_SHA=$app_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_BUILD_RUN=$run_id" >> "$GITHUB_ENV"
+          echo "NEXUS_ARTIFACT_ID=$artifact_id" >> "$GITHUB_ENV"
+          echo "NEXUS_DIAGNOSTIC_HARNESS_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+
+      - name: Enable KVM for the isolated AVD
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-nexus-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: One disposable Android API35 phone, three addressed changes only
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          script: bash tools/nexus-phone-final/device.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nexus-phone-final-smoke-${{ github.sha }}
+          path: nexus-phone-final-evidence/
+          if-no-files-found: warn
+          retention-days: 7

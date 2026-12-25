@@ -33,7 +33,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "${GITHUB_REF_NAME}" =~ ^nexus-phone-final-smoke-([a-f0-9]{40})-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})$ ]] || { echo 'Bad final phone smoke tag format'; exit 2; }
+          [[ "${GITHUB_REF_NAME}" =~ ^nexus-phone-final-smoke-([a-f0-9]{40})-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})-r2$ ]] || { echo 'Bad final phone smoke tag format'; exit 2; }
           app_sha="${BASH_REMATCH[1]}"; run_id="${BASH_REMATCH[2]}"; artifact_id="${BASH_REMATCH[3]}"; apk_sha="${BASH_REMATCH[4]}"
           repo_id=$(gh api "/repos/$GITHUB_REPOSITORY" --jq .id)
           gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-phone-final-smoke-new-run.json"

@@ -43,24 +43,47 @@ def exact_frame():
  dr=v.shell("wm","density");sr=v.shell("wm","size")
  assert effective(dr,"density",r"[0-9]+")==str(density) and effective(sr,"size",r"[0-9]+x[0-9]+")==f"{W}x{H}",(dr,sr)
 def tabs(root):return {k:v.matches(root,"@hub-tab-"+k) for k in ("STORAGE","TRANSFER","LINKS","SETTINGS")}
+def launcher_anr(root,focus_text):
+ exact_focus=any("mCurrentFocus" in line and "Application Not Responding: com.google.android.apps.nexuslauncher" in line for line in focus_text.splitlines())
+ exact_alert=any(n.get("package")=="android" and n.get("resource-id")=="android:id/alertTitle" and n.get("text")=="Pixel Launcher isn't responding" for n in root.iter("node"))
+ return exact_focus or exact_alert
+
 def wait_launch():
- # Exact foreground activity and actual live tab controls, not an old localized heading.
+ # Exact foreground activity and actual live tab controls, not localized headings.
  v.shell("am","start","-W","-n",v.pkg+"/.MainActivity")
- deadline=time.monotonic()+35;root=None;last=None
+ deadline=time.monotonic()+35;root=None;last=None;launcher_closed=False
  while time.monotonic()<deadline:
   try:
-   root=v.ui()
-   t=tabs(root)
+   root=v.ui();t=tabs(root)
    focus=v.shell("dumpsys","window","windows")
    resumed=v.shell("dumpsys","activity","activities")
-   fg=any(v.pkg in x for x in focus.splitlines() if "mCurrentFocus" in x)
+   foreground=focus+"\n"+resumed
+   fg=any(v.pkg in x for x in foreground.splitlines() if "mCurrentFocus" in x)
    active=any(v.pkg in x for x in resumed.splitlines() if "ResumedActivity" in x)
    if fg and active and all(len(x)==1 for x in t.values()):return root
+   if launcher_anr(root,foreground):
+    assert not launcher_closed, "Specific Pixel Launcher ANR returned after one bounded dismissal"
+    # This branch runs ONLY on the previously proven disposable API35 emulator.
+    # Do not suppress app ANRs or close any other app/dialog.
+    raw_snapshot("pixel-launcher-anr-before")
+    buttons=[n for n in root.iter("node") if n.get("package")=="android" and n.get("resource-id")=="android:id/aerr_close" and n.get("clickable")=="true" and v.visible(n)]
+    if len(buttons)==1:
+     v.shell("input","tap",*v.center(buttons[0]))
+    else:
+     # Only the exact foreign Launcher is allowed after the verified ANR.
+     v.shell("am","force-stop","com.google.android.apps.nexuslauncher")
+    launcher_closed=True
+    time.sleep(.5);raw_snapshot("pixel-launcher-anr-after")
+    v.shell("am","start","-W","-n",v.pkg+"/.MainActivity")
+    deadline=max(deadline,time.monotonic()+20)
+    continue
    # Only accept a known Android runtime permission prompt on this fresh emulator.
    if any("permissioncontroller" in n.get("package","").lower() for n in root.iter("node")):
     ns=[n for n in v.matches(root,("Разрешить","Allow","Во время использования приложения","While using the app")) if "permissioncontroller" in n.get("package","").lower()]
     if ns:v.shell("input","tap",*v.center(ns[0]))
-  except (AssertionError,sp.SubprocessError) as e:last=str(e)
+  except (AssertionError,sp.SubprocessError) as e:
+   last=str(e)
+   if launcher_closed and "Pixel Launcher ANR returned" in last:raise
   time.sleep(.5)
  raise AssertionError("MainActivity root tags not reached: "+str(last))
 def startup():
@@ -68,23 +91,38 @@ def startup():
  try:
   root=wait_launch();v.snap("startup-hub",observed=root)
  finally:raw_snapshot("startup-proof")
-def nav_insets():
- # Confirm actual three-button overlay/config and visible system navigation-bar frame.
- mode=v.shell("settings","get","secure","navigation_mode")
- overlay=v.shell("cmd","overlay","list","--user","0")
- ds=v.shell("dumpsys","window","displays")
- lines=[s.strip() for s in ds.splitlines() if re.search(r"navigationBars|NavigationBar|mInsetsState",s,re.I)]
- (out/"navigation-insets.json").write_text(json.dumps({"mode":mode,"overlay":[s for s in overlay.splitlines() if "navbar" in s],"frames":lines[:80]},indent=2))
- assert mode=="0" and any("[x]" in s and "navbar.threebutton" in s for s in overlay.splitlines()),"three-button navigation not active"
+def parse_visible_bottom_nav(lines):
  candidates=[]
  for s in lines:
-  if not re.search(r"navigationBars",s,re.I) or not re.search(r"(?:mVisible|visible)=true",s,re.I):continue
-  m=re.search(r"(?:mFrame|frame)=\[\s*(\d+)\s*,\s*(\d+)\s*\]\[\s*(\d+)\s*,\s*(\d+)\s*\]",s,re.I)
+  if not re.search(r"navigationBars",s,re.I) or not re.search(r"(?:mVisible|visible)\s*=\s*true",s,re.I):continue
+  m=re.search(r"(?:mFrame|frame)\s*=\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]",s,re.I)
   if m:
    l,t,r,b=map(int,m.groups())
    if l==0 and r==W and b==H and 48<=b-t<=250:candidates.append((l,t,r,b))
- assert candidates,"actual bottom navigation InsetsSource frame not proven"
- return min(candidates,key=lambda x:x[1])
+ return min(candidates,key=lambda x:x[1]) if candidates else None
+
+def nav_insets(label):
+ # Secure navigation_mode may lag the actual system overlay/InsetsState.
+ # Require enabled three-button overlay and real visible nav source geometry.
+ for _ in range(6):
+  mode=v.shell("settings","get","secure","navigation_mode")
+  overlay=v.shell("cmd","overlay","list","--user","0")
+  displays=v.shell("dumpsys","window","displays")
+  windows=v.shell("dumpsys","window","windows")
+  lines=[s.strip() for s in (displays+"\n"+windows).splitlines() if re.search(r"navigationBars|NavigationBar|mInsetsState",s,re.I)]
+  active=any("[x]" in s and "navbar.threebutton" in s for s in overlay.splitlines())
+  frame=parse_visible_bottom_nav(lines)
+  # If settings telemetry is stale, a real 36dp+ bottom bar with the active
+  # three-button overlay is required; retain the actual screenshot for visual
+  # verification of Back/Home/Recents, not a synthetic nav geometry assumption.
+  proven=active and frame is not None and (mode=="0" or frame[3]-frame[1]>=int(36*density/160+.5))
+  (out/("navigation-insets-"+label+".json")).write_text(json.dumps({"mode":mode,"overlay":[s for s in overlay.splitlines() if "navbar" in s],"frames":lines[:120],"actualBottomFrame":frame,"proven":proven},indent=2))
+  if proven:
+   raw_snapshot("real-three-button-"+label)
+   return frame
+  time.sleep(.5)
+ raw_snapshot("navigation-insets-unproven-"+label)
+ raise AssertionError("real three-button system navigation/inset not proven")
 def fixture():
  rng=random.Random(741);w,h=896,1024
  def chunk(n,d):return struct.pack(">I",len(d))+n+d+struct.pack(">I",zlib.crc32(n+d)&0xffffffff)
@@ -141,7 +179,7 @@ def analyzer():
  assert len(checks)==1,"actual analyzer file checkbox missing/ambiguous"
  v.shell("input","tap",*v.center(checks[0]));r,_=v.wait("1 выбрано")
  capture("analyzer-one-selected-threebutton",r)
- nb=nav_insets()
+ nb=nav_insets("analyzer")
  boxes={}
  for label in ("Снять","Удалить"):
   control=one(r,label,True);bb=v.bounds(control);boxes[label]=bb
@@ -175,7 +213,7 @@ def media():
  capture("image-drag-returned-to-analyzer",r);verify_fixture()
 def main():
  try:
-  fixture();startup();nav_insets()
+  fixture();startup();nav_insets("startup")
  except Exception as e:
   raw_snapshot("precondition-failure");(out/"setup-failure.json").write_text(json.dumps({"error":str(e)}))
   return 1

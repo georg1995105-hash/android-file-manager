@@ -38,12 +38,12 @@ internal class TransferAccess(private val context: Context) {
         devices.value = sessions.values.filter { it.identity != null }
             .map { Device(it.id, it.name + " · " + it.code, it.remote?.root?.absolutePath) }
     }
-    @Synchronized fun begin(value: JSONObject, tls: Boolean, ask: (String, String) -> Unit): String {
+    @Synchronized fun begin(value: JSONObject, tls: Boolean, trustedOnly: Boolean = false, ask: (String, String) -> Unit): String {
         require(pairs.size < 64 && sessions.size < 64)
         val secret = value.optString("deviceKey")
         val identity = if (tls && secret.matches(Regex("[a-f0-9]{64}"))) secret.transferHash() else null
         val trusted = identity != null && known.contains(identity)
-        check(trusted || !value.optBoolean("automatic")) { "Подключите устройство заново" }
+        check(trusted || (!trustedOnly && !value.optBoolean("automatic"))) { "Подключите устройство заново" }
         val name = (if (trusted) known.getString(identity, null) else null)
             ?: value.optString("name").filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
                 .take(50).ifBlank { "Устройство" }
@@ -112,7 +112,7 @@ internal class TransferAccess(private val context: Context) {
         pairs.clear()
         if (forget) {
             known.edit().clear().apply()
-            listOf("transfer-outbound", "transfer-trusted-certificates").forEach {
+            listOf("transfer-outbound", "transfer-trusted-certificates", "transfer-peer-endpoints").forEach {
                 context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().apply()
             }
         }

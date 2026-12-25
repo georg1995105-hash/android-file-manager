@@ -142,7 +142,9 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
     // Active foreground receiver/transfer still owns its discovery lifecycle.
     LifecycleStartEffect(container.transfer) {
         container.transfer.discovery.discover()
+        container.transfer.foregroundOpened()
         onStopOrDispose {
+            container.transfer.foregroundClosed()
             if (!container.transfer.state.value.running) container.transfer.discovery.stopDiscovery()
         }
     }

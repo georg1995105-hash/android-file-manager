@@ -1,5 +1,9 @@
 package io.personal.filemanager.ui.transfer
 
+import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.ui.semantics.Role
+import io.personal.filemanager.data.StorageRepository
+import io.personal.filemanager.data.transfer.TransferPickerPolicy
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -209,11 +213,29 @@ internal fun AccessFolderDialog(onPick: (File) -> Unit, onDismiss: () -> Unit) {
     FolderDialog(appContainer().transfer.history, onPick, onDismiss)
 }
 
-private data class TransferPathChoice(val file: File, val label: String, val regularFile: Boolean = false)
+private data class TransferPathChoice(
+    val file: File, val label: String, val regularFile: Boolean = false, val bytes: Long? = null,
+)
+
+/** Sending needs read access, not a writable destination. Use the same
+ * mounted storage inventory as the local file browser, including read-only SD. */
+private fun transferSendRoots(storage: StorageRepository): List<TransferPathChoice> {
+    if (!storage.hasAllFilesAccess()) return emptyList()
+    val roots = listOf(File(storage.rootPath) to "Встроенная память") +
+        storage.removableVolumes().map { volume ->
+            File(volume.path) to ("USB / SD · " + volume.title + if (volume.readOnly) " · Только чтение" else "")
+        }
+    return roots.mapNotNull { (file, label) ->
+        TransferPickerPolicy.root(file)?.let { TransferPathChoice(it, label) }
+    }.distinctBy { it.file.path }
+}
 
 @Composable
-internal fun TransferFilesDialog(history: TransferHistory, choose: (List<File>) -> Unit, close: () -> Unit) {
-    TransferPathDialog(history, null, choose, close)
+internal fun TransferFilesDialog(
+    history: TransferHistory, choose: (List<File>) -> Unit, close: () -> Unit,
+    openProvider: (() -> Unit)? = null,
+) {
+    TransferPathDialog(history, null, choose, close, openProvider)
 }
 
 @Composable
@@ -224,12 +246,16 @@ private fun FolderDialog(history: TransferHistory, onPick: ((File) -> Unit)? = n
 @Composable
 private fun TransferPathDialog(
     history: TransferHistory, onPick: ((File) -> Unit)?, onFiles: ((List<File>) -> Unit)?, close: () -> Unit,
+    openProvider: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val storage = appContainer().storage
+    val isTv = io.personal.filemanager.ui.isTelevisionUi()
     var access by remember { mutableStateOf(storage.hasAllFilesAccess()) }
+    var storageRevision by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(storage) {
         access = storage.hasAllFilesAccess()
+        if (onFiles != null) storageRevision++
         onPauseOrDispose { }
     }
     var root by remember { mutableStateOf<File?>(null) }
@@ -246,14 +272,13 @@ private fun TransferPathDialog(
         checking = true
         scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    val roots = history.roots().map { it.first.canonicalFile.toPath() }
-                    check(files.size in 1..100 && files.all { file ->
-                        file.canonicalFile == file && roots.any { file.toPath().startsWith(it) } &&
-                            Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) && file.canRead()
-                    }) { "Один из выбранных файлов больше недоступен" }
+                val confirmed = withContext(Dispatchers.IO) {
+                    // Re-read mounted roots/permission after the user confirmed.
+                    // Direct original paths are handed to the existing share
+                    // manager; no fake URI or cache copy is created.
+                    TransferPickerPolicy.confirm(files, transferSendRoots(storage).map { it.file })
                 }
-                submit(files)
+                submit(confirmed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -264,6 +289,7 @@ private fun TransferPathDialog(
         }
     }
     fun up() {
+        if (onFiles != null && checking) return
         error = ""
         folder = if (current == root) null else current?.parentFile
     }
@@ -289,25 +315,38 @@ private fun TransferPathDialog(
         }
     }
     Dialog(onDismissRequest = close) {
-        BackHandler(enabled = current != null) { up() }
+        BackHandler(enabled = current != null) {
+            if (onFiles != null && checking) close() else up()
+        }
         Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.9f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val compactSend = onFiles != null && !isTv
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.9f)
+                .then(if (onFiles != null) Modifier.testTag("transfer-local-picker") else Modifier)
+                .padding(if (compactSend) 12.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactSend) 6.dp else 8.dp)) {
                 Text(if (onFiles != null) "Файлы для отправки" else if (onPick == null) "Папка приёма" else "Доступ с телефона", style = MaterialTheme.typography.titleLarge)
                 if (current != null) Text(current.path, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                val choices by produceState<List<TransferPathChoice>?>(null, current, access, onFiles != null) {
+                val choices by produceState<List<TransferPathChoice>?>(null, current, access, onFiles != null, storageRevision) {
                     value = null
                     value = withContext(Dispatchers.IO) {
                         runCatching {
-                            if (current == null) history.roots().map { TransferPathChoice(it.first, it.second) }
-                            else {
-                                check(current.canonicalFile == current)
+                            val sendRoots = if (onFiles != null) transferSendRoots(storage) else emptyList()
+                            val roots = sendRoots.map { it.file }
+                            if (current == null) {
+                                if (onFiles != null) sendRoots
+                                else history.roots().map { TransferPathChoice(it.first, it.second) }
+                            } else {
+                                if (onFiles != null) check(TransferPickerPolicy.readableDirectory(current, roots))
+                                else check(current.canonicalFile == current)
                                 checkNotNull(current.listFiles()).mapNotNull { item ->
                                     when {
                                         item.name.startsWith('.') -> null
-                                        Files.isDirectory(item.toPath(), LinkOption.NOFOLLOW_LINKS) -> TransferPathChoice(item, item.name)
+                                        onFiles != null && !TransferPickerPolicy.allowed(item, roots) -> null
+                                        Files.isDirectory(item.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                                            (onFiles == null || item.canRead()) -> TransferPathChoice(item, item.name)
                                         onFiles != null && Files.isRegularFile(item.toPath(), LinkOption.NOFOLLOW_LINKS) &&
-                                            item.canRead() -> TransferPathChoice(item, item.name, regularFile = true)
+                                            item.canRead() -> TransferPathChoice(item, item.name, regularFile = true, bytes = item.length())
                                         else -> null
                                     }
                                 }.sortedWith(compareBy<TransferPathChoice> { it.regularFile }.thenBy { it.label.lowercase() })
@@ -320,7 +359,7 @@ private fun TransferPathDialog(
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (current == null) {
                             if (onFiles != null) {
-                                item { Text("Выберите накопитель, затем один или несколько файлов.") }
+                                // The actual mounted volume rows are self-explanatory.
                             } else if (onPick == null) {
                                 item { Button(onClick = { select(null) }, modifier = actionSize()) { Text("По умолчанию") } }
                             } else {
@@ -331,33 +370,79 @@ private fun TransferPathDialog(
                                     Text("Разрешить доступ к памяти")
                                 }
                             }
-                            item { Text("Доступные для записи накопители USB и SD появятся здесь после подключения.") }
+                            if (onFiles == null) item { Text("Доступные для записи накопители USB и SD появятся здесь после подключения.") }
                         } else item {
-                            OutlinedButton(onClick = { up() }, modifier = actionSize()) { Text("На уровень выше") }
+                            OutlinedButton(onClick = { up() }, enabled = onFiles == null || !checking,
+                                modifier = actionSize()) { Text("На уровень выше") }
+                        }
+                        if (onFiles != null && choices == null && error.isBlank()) item {
+                            Box(Modifier.fillMaxWidth().padding(4.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            }
                         }
                         if (onFiles != null && current != null && choices?.isEmpty() == true) {
                             item { Text("Здесь нет доступных файлов или папок.") }
                         }
-                        items(choices.orEmpty(), key = { it.file.absolutePath }) { (file, label, regularFile) ->
-                            OutlinedButton(onClick = {
-                                error = ""
-                                if (!regularFile) {
-                                    if (current == null) root = file
-                                    folder = file
-                                } else if (file in selected) {
-                                    selected.remove(file)
-                                } else if (selected.size < 100) {
-                                    selected.add(file)
-                                } else {
-                                    error = "За один раз можно выбрать до 100 файлов"
+                        items(choices.orEmpty(), key = { it.file.absolutePath }) { (file, label, regularFile, bytes) ->
+                            val picked = regularFile && file in selected
+                            val rowLabel = when {
+                                onFiles == null || current == null -> label
+                                !regularFile -> "Папка · $label"
+                                picked -> "✓ $label"
+                                else -> label
+                            }
+                            val chooseRow = {
+                                if (!checking) {
+                                    error = ""
+                                    if (!regularFile) {
+                                        if (current == null) root = file
+                                        folder = file
+                                    } else if (picked) {
+                                        selected.remove(file)
+                                    } else if (selected.size < TransferPickerPolicy.MAX_FILES) {
+                                        selected.add(file)
+                                    } else {
+                                        error = "За один раз можно выбрать до 100 файлов"
+                                    }
                                 }
-                            }, modifier = actionSize()) {
-                                Text(when {
-                                    onFiles == null || current == null -> label
-                                    !regularFile -> "Папка · $label"
-                                    file in selected -> "✓ $label"
-                                    else -> label
-                                })
+                                Unit
+                            }
+                            if (onFiles == null || isTv) {
+                                // Keep the already proven TV remote button/focus labels
+                                // and existing receive/access folder dialogs.
+                                OutlinedButton(onClick = chooseRow, enabled = onFiles == null || !checking,
+                                    modifier = actionSize()) { Text(rowLabel) }
+                            } else {
+                                val shape = RoundedCornerShape(13.dp)
+                                Row(
+                                    Modifier.fillMaxWidth().clip(shape)
+                                        .nexusMaterial(shape, if (picked) NexusLayer.Instrument else NexusLayer.Recess)
+                                        .clickable(enabled = !checking, role = Role.Button, onClick = chooseRow)
+                                        .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(if (regularFile) Icons.Outlined.InsertDriveFile else Icons.Outlined.Folder,
+                                        contentDescription = null, modifier = Modifier.size(22.dp), tint = AppColors.Accent)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(rowLabel, style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        bytes?.let {
+                                            Text(formatSize(it), style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    if (!regularFile) Icon(Icons.Outlined.KeyboardArrowRight,
+                                        contentDescription = null, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                        if (onFiles != null && current == null && openProvider != null) item {
+                            // Advanced escape hatch for cloud/provider-only documents;
+                            // no SAF/system activity during an ordinary local send.
+                            TextButton(onClick = openProvider, enabled = !checking,
+                                modifier = actionSize().testTag("transfer-picker-external")) {
+                                Text("Другие источники")
                             }
                         }
                     }
@@ -366,7 +451,7 @@ private fun TransferPathDialog(
                     TextButton(onClick = close, modifier = Modifier.weight(1f).tvRemoteFocus()) { Text("Отмена") }
                     if (onFiles != null) Button(
                         onClick = ::confirmFiles, enabled = selected.isNotEmpty() && !checking,
-                        modifier = Modifier.weight(1f).tvRemoteFocus(),
+                        modifier = Modifier.weight(1f).tvRemoteFocus().testTag("transfer-picker-confirm"),
                     ) { Text("Выбрать (${selected.size})") }
                     else if (current != null) Button(onClick = { select(current) }, enabled = choices != null,
                         modifier = Modifier.weight(1f).tvRemoteFocus()) {

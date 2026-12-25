@@ -1,5 +1,6 @@
 package io.personal.filemanager.data.transfer
 
+import kotlinx.coroutines.flow.collect
 import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,39 +81,110 @@ class TransferManager(private val context: Context) {
         if (notice != null) scope.launch { delay(3000); acknowledgeReceiveNotice(notice.id) }
     }
     fun rescan(path: String) = android.media.MediaScannerConnection.scanFile(context, arrayOf(path), null, null)
-    fun start() {
-        val requestedGeneration = synchronized(lock) { generation }
+    // The automatic listener is local, foreground-only and accepts existing
+    // trusted inbound identities. It neither enables a browser nor accepts
+    // a new pairing. An explicit Receive/Send keeps the existing service mode.
+    @Volatile private var automaticReceiver = false
+    private var foregroundRequested = false
+    private var explicitRequested = false
+
+    init {
+        scope.launch {
+            discovery.epoch.collect {
+                synchronized(lock) {
+                    if (server != null || browserServer != null) {
+                        val hosts = localHosts()
+                        mutable.value = mutable.value.copy(
+                            addresses = server?.let { s -> hosts.map { "https://$it:${s.port()}" } }.orEmpty(),
+                            browserAddresses = browserServer?.let { b -> hosts.map { "http://$it:${b.port()}" } }.orEmpty(),
+                        )
+                    }
+                }
+            }
+        }
+        scope.launch {
+            state.collect { current ->
+                if (current.receiving.isEmpty()) {
+                    delay(1200) // Allow the terminal receipt to leave the socket.
+                    synchronized(lock) { closeIdleAutomaticReceiver() }
+                }
+            }
+        }
+    }
+
+    private fun localHosts() = runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
+        .sortedBy { if (it.name.startsWith("eth") || it.name.startsWith("wlan")) 0 else 1 }
+        .flatMap { it.inetAddresses.toList() }.filter { it is java.net.Inet4Address && it.isSiteLocalAddress }
+        .mapNotNull { it.hostAddress }.distinct() }.getOrDefault(emptyList())
+
+    fun hasExplicitReceiver() = synchronized(lock) { browserServer != null }
+    fun foregroundOpened() {
+        synchronized(lock) { foregroundRequested = true }
+        start(automatic = true)
+    }
+    fun foregroundClosed() {
+        synchronized(lock) { foregroundRequested = false }
+        scope.launch {
+            delay(1200)
+            synchronized(lock) { closeIdleAutomaticReceiver() }
+        }
+    }
+    private fun closeIdleAutomaticReceiver() {
+        if (!automaticReceiver || foregroundRequested || explicitRequested || mutable.value.receiving.isNotEmpty()) return
+        automaticReceiver = false
+        server?.close(); server = null
+        discovery.stop()
+        access.clear(); tickets.clear(); batches.clear()
+        val abandoned = uploads.values.toList(); uploads.clear()
+        scope.launch { abandoned.forEach { runCatching { it.release() } } }
+        // Do not cancel outgoing selection or reset the trusted profiles.
+        mutable.value = mutable.value.copy(running = false, addresses = emptyList(),
+            browserAddresses = emptyList(), code = "", fingerprint = "", approvals = emptyList())
+    }
+
+    fun start(automatic: Boolean = false) {
+        val requestedGeneration = synchronized(lock) {
+            if (!automatic) explicitRequested = true
+            generation
+        }
         scope.launch {
             runCatching {
                 synchronized(lock) {
-                    if (requestedGeneration != generation || browserServer != null) return@launch
-                    File(context.filesDir, "transfer-staging").deleteRecursively()
-                    val browser = LocalHttpsServer(javax.net.ServerSocketFactory.getDefault()) { request, out -> handle(request, out, false) }
-                    browserServer = browser
-                    // QR/browser reception must work even on TVs with a broken vendor AndroidKeyStore.
-                    val tlsResult = runCatching {
+                    if (requestedGeneration != generation) return@launch
+                    if (automatic && (!foregroundRequested || explicitRequested || !access.hasKnown() || server != null || browserServer != null))
+                        return@launch
+                    if (!automatic && browserServer != null) return@launch
+                    val existing = server
+                    if (!automatic && existing == null) File(context.filesDir, "transfer-staging").deleteRecursively()
+                    val tlsResult = if (existing == null) runCatching {
                         val (tls, fingerprint) = TransferTls.context()
                         LocalHttpsServer(tls.serverSocketFactory) { request, out -> handle(request, out, true) } to fingerprint
-                    }
+                    } else Result.success(existing to mutable.value.fingerprint)
                     val listener = tlsResult.getOrNull()?.first
                     val fingerprint = tlsResult.getOrNull()?.second.orEmpty()
+                    if (automatic && listener == null) return@launch
+                    // Publish/serve native TLS only on automatic foreground start.
+                    // Explicit service start upgrades it without revoking pinned sessions.
                     server = listener
-                    listener?.let { discovery.advertise(it.port()) }
+                    val browser = if (automatic) null else LocalHttpsServer(javax.net.ServerSocketFactory.getDefault()) { request, out -> handle(request, out, false) }
+                    browserServer = browser
+                    automaticReceiver = automatic
+                    if (existing == null) listener?.let { discovery.advertise(it.port()) }
                     codeExpires = now() + 120_000
-                    val hosts = NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
-                        .sortedBy { if (it.name.startsWith("eth") || it.name.startsWith("wlan")) 0 else 1 }
-                        .flatMap { it.inetAddresses.toList() }.filter { it is java.net.Inet4Address && it.isSiteLocalAddress }
-                        .mapNotNull { it.hostAddress }.distinct()
-                    mutable.value = mutable.value.copy(running = true, addresses = listener?.let { s -> hosts.map { "https://$it:${s.port()}" } }.orEmpty(),
-                        browserAddresses = hosts.map { "http://$it:${browser.port()}" },
+                    val hosts = localHosts()
+                    mutable.value = mutable.value.copy(running = true,
+                        addresses = listener?.let { s -> hosts.map { "https://$it:${s.port()}" } }.orEmpty(),
+                        browserAddresses = browser?.let { b -> hosts.map { "http://$it:${b.port()}" } }.orEmpty(),
                         code = "%08d".format(random.nextInt(100_000_000)), fingerprint = fingerprint,
                         message = if (listener == null) "Передача по QR доступна. Поиск устройств недоступен." else "")
-                    listener?.let { scope.launch { it.run() } }
-                    scope.launch { browser.run() }
+                    if (existing == null) listener?.let { scope.launch { it.run() } }
+                    browser?.let { scope.launch { it.run() } }
                 }
             }.onFailure { error ->
                 synchronized(lock) {
                     if (requestedGeneration == generation) {
+                        automaticReceiver = false
+                        explicitRequested = false
                         server?.close(); server = null
                         browserServer?.close(); browserServer = null
                         discovery.stop()
@@ -131,6 +203,8 @@ class TransferManager(private val context: Context) {
         peerSession.cancel()
         synchronized(lock) {
             generation++
+            automaticReceiver = false
+            explicitRequested = false
             shareGeneration++
             shareJob?.cancel()
             server?.close(); server = null
@@ -416,7 +490,7 @@ class TransferManager(private val context: Context) {
                     if (now() - window > 60_000) { window = now(); attempts = 0 }
                     pruneSessions()
                     require(++attempts <= 12) { "Лимит попыток. Подождите минуту" }
-                    val key = access.begin(value, tls) { id, description ->
+                    val key = access.begin(value, tls, trustedOnly = automaticReceiver) { id, description ->
                         update { it.copy(approvals = it.approvals + Approval(id, description)) }
                         scope.launch { delay(121_000); synchronized(lock) { pruneSessions() } }
                     }

@@ -36,4 +36,29 @@ class TransferQrContractTest {
         assertNull(verifiedKnownFingerprint(differentPin, listOf(pin)))
         assertNull(verifiedKnownFingerprint(null, listOf(pin)))
     }
+
+    @Test fun cameraQrPixelsDecodeTheExactTrustedLinkAndLegacyBrowserLink() {
+        val native = transferQrPayload(browser, listOf(app), pin, "DBY-W09")!!
+        val cases = listOf(
+            native to TransferQrTarget.Native(browser, app, pin, "DBY-W09"),
+            browser to TransferQrTarget.Browser(browser),
+            (browser + "#unknown=1") to null,
+        )
+        for ((payload, expected) in cases) {
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+                payload, com.google.zxing.BarcodeFormat.QR_CODE, 320, 320,
+            )
+            val pixels = IntArray(matrix.width * matrix.height) { i ->
+                if (matrix[i % matrix.width, i / matrix.width]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+            }
+            val source = com.google.zxing.RGBLuminanceSource(matrix.width, matrix.height, pixels)
+            val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+            val result = com.google.zxing.MultiFormatReader().decode(bitmap,
+                mapOf(com.google.zxing.DecodeHintType.POSSIBLE_FORMATS to listOf(com.google.zxing.BarcodeFormat.QR_CODE)))
+            assertEquals(com.google.zxing.BarcodeFormat.QR_CODE, result.barcodeFormat)
+            assertEquals(payload, result.text)
+            assertEquals(expected, parseTransferQr(result.text))
+        }
+    }
+
 }

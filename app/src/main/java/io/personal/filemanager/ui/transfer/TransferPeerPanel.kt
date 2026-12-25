@@ -1,4 +1,6 @@
 package io.personal.filemanager.ui.transfer
+import io.personal.filemanager.data.transfer.probeTrustedEndpoints
+import io.personal.filemanager.data.transfer.PeerProbeTarget
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -45,8 +47,8 @@ import java.io.IOException
 import kotlinx.coroutines.*
 
 /** Only an explicit picker result can arm a send to a pinned recipient. */
-// Only current discovery snapshots are inspected; no periodic probing.
-private val identityProbeDispatcher = Dispatchers.IO.limitedParallelism(3)
+// A small bounded foreground-only identity probe pool.
+private val identityProbeDispatcher = Dispatchers.IO.limitedParallelism(4)
 
 @Composable
 internal fun TransferPeerPanel(
@@ -63,7 +65,9 @@ internal fun TransferPeerPanel(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("transfer-trusted-certificates", Context.MODE_PRIVATE) }
+    val endpointPrefs = remember { context.getSharedPreferences("transfer-peer-endpoints", Context.MODE_PRIVATE) }
     val peers by manager.discovery.peers.collectAsStateWithLifecycle()
+    val networkEpoch by manager.discovery.epoch.collectAsStateWithLifecycle()
     val own by manager.state.collectAsStateWithLifecycle()
     val session = manager.peerSession
     val scope = session.scope
@@ -77,6 +81,9 @@ internal fun TransferPeerPanel(
     var knownPins by remember { mutableStateOf(readKnownPins()) }
     var verifiedNearby by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var resumeRevision by remember { mutableIntStateOf(0) }
+    var foreground by remember { mutableStateOf(false) }
+    var proofEpoch by remember { mutableLongStateOf(-1L) }
+    var proofResume by remember { mutableIntStateOf(-1) }
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> knownPins = readKnownPins() }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -84,7 +91,8 @@ internal fun TransferPeerPanel(
     }
     LifecycleResumeEffect(Unit) {
         resumeRevision++
-        onPauseOrDispose { }
+        foreground = true
+        onPauseOrDispose { foreground = false }
     }
 
     var client by session::client
@@ -131,14 +139,14 @@ internal fun TransferPeerPanel(
         val probe = TransferClient(rawAddress)
         session.connectingClient = probe
         try {
-            val fingerprint = probe.inspect()
+            val fingerprint = probe.inspect(timeoutMillis = if (expectedPin != null) 2500 else 10_000)
             currentCoroutineContext().ensureActive()
             if (expectedPin != null) check(matchesTransferPin(expectedPin, fingerprint)) {
                 "Сертификат не соответствует QR или знакомому устройству"
             }
             val known = prefs.getString(name, null)
             if (automatic && known == null) error("Подключите устройство заново")
-            if ((known != null && known != fingerprint) || (previous != null && previous.pin != fingerprint)) {
+            if ((known != null && !matchesTransferPin(known, fingerprint)) || (previous != null && !matchesTransferPin(previous.pin, fingerprint))) {
                 error("Сертификат «$name» изменился. Проверьте устройство перед новым подключением.")
             }
             val peer = TransferClient(probe.base, fingerprint)
@@ -148,7 +156,10 @@ internal fun TransferPeerPanel(
             }
             currentCoroutineContext().ensureActive()
             check(peer.token.isNotEmpty()) { "Подключение не подтверждено" }
-            if (peer.trusted) prefs.edit().putString(name, fingerprint).apply()
+            if (peer.trusted) {
+                prefs.edit().putString(name, fingerprint).apply()
+                endpointPrefs.edit().putString(fingerprint, peer.base).apply()
+            }
             // Never replace an authorized session with an unapproved or failed attempt.
             if (client?.pin != peer.pin) receipts = emptyList()
             client = peer; connectedName = name; files = emptyList()
@@ -168,9 +179,7 @@ internal fun TransferPeerPanel(
             val discovered = manager.discovery.peers.value
             val pendingPin = normalizeTransferPin(pending.pin)
             val verified = verifiedNearby
-            val target = discovered.firstOrNull {
-                pendingPin != null && verified[it.address] == pendingPin
-            }?.address ?: discovered.firstOrNull {
+            val target = verified.entries.firstOrNull { pendingPin != null && it.value == pendingPin }?.key ?: discovered.firstOrNull {
                 it.name.removePrefix("Мои файлы ") == pending.device
             }?.address ?: pending.address
             val peer = if (!pending.reconnect && current != null && current.pin == pending.pin && current.token.isNotEmpty())
@@ -208,27 +217,46 @@ internal fun TransferPeerPanel(
     LaunchedEffect(own.running, resumeRevision) {
         manager.discovery.discover()
     }
-    LaunchedEffect(visible.map { it.name to it.address }.sortedBy { it.second }, knownPins, resumeRevision) {
+    // Saved endpoints are hints only; verify their pinned cert anew even if
+    // mDNS has not finished resolving. Never keep an address marked online
+    // across a changed network/foreground epoch.
+    val cachedTargets = knownPins.values.distinct().mapNotNull { pin ->
+        endpointPrefs.getString(pin, null)?.let { PeerProbeTarget(it, pin) }
+    }
+    val observed = (visible.map { it.address } + cachedTargets.map { it.address }).filterNot { it in own.addresses }.toSet()
+    LaunchedEffect(visible.map { it.name to it.address }.sortedBy { it.second }, knownPins,
+        cachedTargets, own.addresses, resumeRevision, networkEpoch, foreground) {
         val pins = knownPins.values.toSet()
-        val observed = visible.mapTo(mutableSetOf()) { it.address }
-        // Keep verified rows stable during a refresh, but never retain a vanished endpoint.
+        if (!foreground || proofEpoch != networkEpoch || proofResume != resumeRevision) {
+            verifiedNearby = emptyMap()
+            proofEpoch = networkEpoch
+            proofResume = resumeRevision
+        }
         verifiedNearby = verifiedNearby.filter { (address, pin) -> address in observed && pin in pins }
-        if (pins.isEmpty()) return@LaunchedEffect
-        val ranked = visible.distinctBy { it.address }.sortedByDescending {
+        if (pins.isEmpty() || !foreground) return@LaunchedEffect
+        val advertised = visible.distinctBy { it.address }.sortedByDescending {
             it.name.removePrefix("Мои файлы ") in knownPins
+        }.map { PeerProbeTarget(it.address, knownPins[it.name.removePrefix("Мои файлы ")]) }
+        val targets = (advertised.filter { it.expectedPin != null } + cachedTargets + advertised).filterNot { it.address in own.addresses }.distinctBy { it.address }
+        if (targets.isEmpty()) return@LaunchedEffect
+        while (isActive) {
+            probeTrustedEndpoints<String>(
+                targets = targets, trustedPins = pins, parallelism = 4,
+                inspect = { address -> withContext(identityProbeDispatcher) {
+                    TransferClient(address).inspect(timeoutMillis = 1500)
+                } },
+                // Presence means a fresh authenticated TLS identity, not a
+                // bearer session. Pairing every probe would revoke the peer's
+                // current transfer/session. Only the recipient tap pairs.
+                authenticate = { _, pin -> pin },
+                onResult = { result ->
+                    if (result.authenticated != null && result.pin != null)
+                        verifiedNearby = verifiedNearby + (result.target.address to result.pin)
+                    else verifiedNearby = verifiedNearby - result.target.address
+                },
+            )
+            delay(6000)
         }
-        val checked = mutableMapOf<String, String>()
-        for (batch in ranked.chunked(3)) {
-            val hits = coroutineScope { batch.map { candidate ->
-                async(identityProbeDispatcher) {
-                    val actual = runCatching { TransferClient(candidate.address).inspect() }.getOrNull()
-                    verifiedKnownFingerprint(actual, pins.toList())?.let { candidate.address to it }
-                }
-            }.awaitAll().filterNotNull() }
-            currentCoroutineContext().ensureActive()
-            checked.putAll(hits)
-        }
-        verifiedNearby = checked
     }
 
     fun sameEndpoint(left: String, right: String) = left.trimEnd('/') == right.trimEnd('/')
@@ -236,7 +264,7 @@ internal fun TransferPeerPanel(
     // peer with no discovery advertisement is not assumed to be disconnected.
     fun verifiedReplacement(peer: TransferClient): String? {
         val pin = peer.pin ?: return null
-        val live = peers.filterNot { it.address in own.addresses }.mapTo(mutableSetOf()) { it.address }
+        val live = observed
         val candidates = verifiedNearby.filter { (address, fingerprint) ->
             address in live && matchesTransferPin(pin, fingerprint)
         }.keys
@@ -262,11 +290,11 @@ internal fun TransferPeerPanel(
             message = "У получателя недостаточно места"
         } else resume(prepared, false)
     }
-    fun selectPeer(name: String, endpoint: String, expectedPin: String? = null) {
+    fun selectPeer(name: String, endpoint: String, expectedPin: String? = null, automaticKnown: Boolean = false) {
         if (busy || session.preparingSelection || !session.queueLoaded || queue != null) return
         val intended = manager.selectedFiles().takeIf { it.isNotEmpty() && session.hasSendConsent(it) }
         runTransfer {
-            val peer = connect(name, endpoint, expectedPin = expectedPin)
+            val peer = connect(name, endpoint, expectedPin = expectedPin, automatic = automaticKnown)
             sendConsented(peer, name, intended, explicitTarget = true)
         }
     }
@@ -294,12 +322,16 @@ internal fun TransferPeerPanel(
                 val peer = session.client
                 if (pickedFor != null && peer != null && peer.token.isNotEmpty() &&
                     matchesTransferPin(pickedFor, peer.pin.orEmpty()) && !busy && queue == null) {
-                    if (verifiedReplacement(peer) != null) {
-                        message = reconnectNotice
-                    } else {
-                        session.preparingSelection = false
-                        message = "Подготовка отправки…"
-                        runTransfer { sendConsented(peer, pickedForName, items) }
+                    val replacement = verifiedReplacement(peer)
+                    session.preparingSelection = false
+                    message = "Подготовка отправки…"
+                    runTransfer {
+                        // A fresh endpoint for the exact consent-bound pin is
+                        // safe to reconnect; never switch to a different identity.
+                        val active = if (replacement != null && peer.trusted)
+                            connect(pickedForName, replacement, expectedPin = pickedFor, automatic = true)
+                        else peer
+                        sendConsented(active, pickedForName, items, explicitTarget = active !== peer)
                     }
                 }
             } catch (e: CancellationException) {
@@ -356,7 +388,7 @@ internal fun TransferPeerPanel(
     var addOpen by rememberSaveable { mutableStateOf(false) }
     var dismissPending by remember { mutableStateOf<TransferQueue?>(null) }
     val selectedPin = if (connected) normalizeTransferPin(currentPeer?.pin) else null
-    val rows = transferDeviceRows(knownPins, verifiedNearby, visible.map { it.address }, selectedPin, connectedName)
+    val rows = transferDeviceRows(knownPins, verifiedNearby, observed, selectedPin, connectedName)
     val unknownNearby = visible.filterNot { it.address in verifiedNearby ||
         (selectedPin != null && it.address == currentPeer?.base) }.distinctBy { it.address }
     val devices: @Composable () -> Unit = {
@@ -375,11 +407,11 @@ internal fun TransferPeerPanel(
                         key(pin) {
                             val reconnect = selected && endpoint != null && currentPeer != null &&
                                 !sameEndpoint(endpoint, currentPeer.base)
-                            val mayClick = canConnect && endpoint != null && (!selected || reconnect)
+                            val mayClick = canConnect && endpoint != null
                             Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
                                 .semantics { this.selected = selected }
                                 .clickable(enabled = mayClick, role = Role.Button) {
-                                    if (endpoint != null) selectPeer(name, endpoint, pin)
+                                    if (endpoint != null) selectPeer(name, endpoint, pin, automaticKnown = true)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,

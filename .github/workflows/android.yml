@@ -78,7 +78,7 @@ jobs:
         run: |
           set -o pipefail
           tasks=(testDebugUnitTest assembleDebug)
-          if [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -qx 'val appVersionCode = 70' app/build.gradle.kts; then
+          if [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; then
             tasks+=(assembleDebugAndroidTest)
           fi
           ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee build.log
@@ -137,10 +137,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Verify focused v70 instrumentation identity
-        if: github.ref == 'refs/heads/ui/nexus-fluid-20261225' && steps.apk.outputs.version_code == '70'
+        if: github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')
         run: bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/ui/nexus-fluid-20261225' && steps.apk.outputs.version_code == '70'
+        if: github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')
         with:
           name: transfer-batch-tests-${{ github.sha }}
           path: |

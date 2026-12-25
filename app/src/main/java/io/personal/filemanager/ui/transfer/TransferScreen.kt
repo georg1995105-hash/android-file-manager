@@ -1,6 +1,4 @@
 package io.personal.filemanager.ui.transfer
-import com.journeyapps.barcodescanner.ScanOptions
-import com.journeyapps.barcodescanner.ScanContract
 import android.os.Build
 
 import io.personal.filemanager.ui.components.tvRemoteFocus
@@ -61,6 +59,7 @@ fun TransferScreen(
     var localPicker by rememberSaveable { mutableStateOf(false) }
     var additional by rememberSaveable { mutableStateOf(false) }
     var qrOpen by rememberSaveable { mutableStateOf(false) }
+    var scannerOpen by rememberSaveable { mutableStateOf(false) }
     var receiveRequested by rememberSaveable { mutableStateOf(false) }
     var entryHandled by rememberSaveable(entryMode?.name) { mutableStateOf(false) }
     var nativeQr by remember { mutableStateOf<TransferQrTarget.Native?>(null) }
@@ -73,7 +72,7 @@ fun TransferScreen(
         qrOpen = true
         val starting = receiveRequested && !manager.state.value.running
         receiveRequested = true
-        if (manager.state.value.running || starting) return
+        if (manager.hasExplicitReceiver() || starting) return
         runCatching { app.startForegroundService(Intent(app, TransferService::class.java)) }.onFailure {
             receiveRequested = false
             qrOpen = false
@@ -112,23 +111,27 @@ fun TransferScreen(
         }
     }
     val hasCamera = !isTv && context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
-        val raw = scan.contents
-        if (raw != null) when (val target = parseTransferQr(raw)) {
-            is TransferQrTarget.Native -> nativeQr = target
-            is TransferQrTarget.Browser -> runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target.address)))
-            }.onFailure { FileActions.toast(context, "Не удалось открыть страницу получателя") }
-            null -> FileActions.toast(context, "QR передачи не распознан")
-        }
-    }
     fun scanRecipient() {
         if (!hasCamera) return
         additional = false
-        runCatching { scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            .setPrompt("QR получателя").setBeepEnabled(false).setOrientationLocked(false)) }
-            .onFailure { FileActions.toast(context, "Камера недоступна") }
+        scannerOpen = true
     }
+    if (hasCamera && scannerOpen) TransferQrScannerDialog(
+        onDecoded = { raw ->
+            // Ignore a late camera result after an explicit Back/Close.
+            if (scannerOpen) {
+                scannerOpen = false
+                when (val target = parseTransferQr(raw)) {
+                    is TransferQrTarget.Native -> nativeQr = target
+                    is TransferQrTarget.Browser -> runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target.address)))
+                    }.onFailure { FileActions.toast(context, "Не удалось открыть страницу получателя") }
+                    null -> FileActions.toast(context, "QR передачи не распознан")
+                }
+            }
+        },
+        onDismiss = { scannerOpen = false },
+    )
     val compact = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
     val receiveStatus: @Composable () -> Unit = {
         val receiving = state.receiving
@@ -181,19 +184,79 @@ fun TransferScreen(
                 onNativeQrConsumed = { nativeQr = null }, scan = if (hasCamera) ::scanRecipient else null,
                 actions = { canChoose, submit ->
                     val capture: (List<Uri>, Boolean) -> Unit = { uris, fromPicker ->
-                        if (uris.isNotEmpty()) submit { LocalShareFiles.stage(app, uris.take(100), fromPicker) }
+                        if (uris.size > 100) FileActions.toast(context, "Выберите до 100 файлов")
+                        else if (uris.isNotEmpty()) submit { LocalShareFiles.stage(app, uris, fromPicker) }
+                    }
+                    var sourceOpen by rememberSaveable { mutableStateOf(false) }
+                    var resultArmed by rememberSaveable { mutableStateOf(false) }
+                    var resultPin by rememberSaveable { mutableStateOf<String?>(null) }
+                    fun currentPin() = manager.peerSession.client?.takeIf { it.token.isNotEmpty() }?.pin
+                    fun arm() {
+                        resultPin = currentPin()
+                        resultArmed = true
+                    }
+                    fun captured(uris: List<Uri>, fromPicker: Boolean) {
+                        val sameReceiver = resultArmed && resultPin == currentPin()
+                        resultArmed = false
+                        resultPin = null
+                        if (!sameReceiver || !canChoose) {
+                            if (uris.isNotEmpty()) FileActions.toast(context, "Получатель изменился. Выберите файлы заново.")
+                            return
+                        }
+                        if (uris.isNotEmpty()) capture(uris, fromPicker)
                     }
                     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
-                        capture(it, true)
+                        captured(it, true)
+                    }
+                    val provider = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                        if (result.resultCode == android.app.Activity.RESULT_OK) {
+                            runCatching { selectedTransferUris(result.data) }
+                                .onSuccess { captured(it, false) }
+                                .onFailure {
+                                    resultArmed = false; resultPin = null
+                                    FileActions.toast(context, "Выберите до 100 доступных файлов")
+                                }
+                        } else { resultArmed = false; resultPin = null }
                     }
                     fun chooseFiles() {
                         if (!canChoose) return
-                        if (isTv) localPicker = true else try { picker.launch(arrayOf("*/*")) }
-                        catch (_: android.content.ActivityNotFoundException) { localPicker = true }
+                        if (isTv) localPicker = true else sourceOpen = true
                     }
+                    fun chooseProvider(source: TransferSource?) {
+                        if (!canChoose) return
+                        arm()
+                        try {
+                            if (source == null) picker.launch(arrayOf("*/*"))
+                            else provider.launch(Intent.createChooser(transferSourceIntent(source),
+                                if (source == TransferSource.GALLERY) "Галерея" else "Выберите файловый менеджер"))
+                            localPicker = false
+                            sourceOpen = false
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            resultArmed = false; resultPin = null
+                            FileActions.toast(context, "Источник недоступен. Выберите другой.")
+                        } catch (_: SecurityException) {
+                            resultArmed = false; resultPin = null
+                            FileActions.toast(context, "Не удалось открыть источник файлов")
+                        }
+                    }
+                    if (sourceOpen) AlertDialog(
+                        onDismissRequest = { sourceOpen = false },
+                        title = { Text("Отправить из") },
+                        text = {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(onClick = { chooseProvider(TransferSource.GALLERY) },
+                                    modifier = Modifier.fillMaxWidth().testTag("transfer-source-gallery")) { Text("Галерея") }
+                                FilledTonalButton(onClick = { chooseProvider(TransferSource.FILES) },
+                                    modifier = Modifier.fillMaxWidth().testTag("transfer-source-files")) { Text("Файловый менеджер") }
+                                TextButton(onClick = { sourceOpen = false; localPicker = true },
+                                    modifier = Modifier.fillMaxWidth().testTag("transfer-source-local")) { Text("Мои файлы") }
+                            }
+                        },
+                        confirmButton = { TextButton(onClick = { sourceOpen = false }) { Text("Отмена") } },
+                    )
                     if (localPicker) TransferFilesDialog(history = manager.history,
-                        choose = { files -> localPicker = false; if (files.isNotEmpty()) submit { files } },
-                        close = { localPicker = false })
+                        choose = { files -> localPicker = false; if (files.isNotEmpty() && canChoose) submit { files } },
+                        close = { localPicker = false }, openProvider = { chooseProvider(null) })
                     LaunchedEffect(entryMode, canChoose) {
                         if (!entryHandled && entryMode != null) {
                             if (entryMode == TransferEntryMode.RECEIVE) {

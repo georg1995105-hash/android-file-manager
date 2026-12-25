@@ -52,10 +52,11 @@ class TransferClient(address: String, internal val pin: String? = null) {
     }
     // Один SSLContext на клиента: TLS-сессия переиспользуется, и каждый блок не делает полное рукопожатие заново.
     private val pinnedFactory by lazy { ssl().socketFactory }
-    fun inspect(): String {
+    fun inspect(timeoutMillis: Int = 10_000): String {
+        require(timeoutMillis in 250..10_000)
         var actual = ""
         val socket = ssl { actual = it }.socketFactory.createSocket() as SSLSocket
-        socket.use { it.soTimeout = 10_000; it.connect(InetSocketAddress(host, port), 10_000); it.startHandshake() }
+        socket.use { it.soTimeout = timeoutMillis; it.connect(InetSocketAddress(host, port), timeoutMillis); it.startHandshake() }
         return actual
     }
     fun cancel() { active?.disconnect() }

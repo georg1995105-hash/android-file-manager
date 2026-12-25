@@ -24,6 +24,8 @@ adb shell wm density 420
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 0
 sleep 1
+# Persist actual setup even if a fixture or later precondition fails.
+{ adb shell wm density; adb shell wm size; adb shell settings get system user_rotation; adb shell getprop ro.build.version.sdk; } > "$out/initial-avd-geometry.txt"
 first_install() {
   adb shell dumpsys package "$pkg" | tr -d '\r' | awk '/firstInstallTime=/ && !seen { sub(/^[ ]*/,""); print; seen=1 }'
 }

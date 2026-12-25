@@ -16,11 +16,26 @@ names={"doc":prefix+"Report-long-name.txt","apk":prefix+"Original-signed.apk","p
 order=("doc","apk","photo","video")
 seedfile=out.parent/"fixture-proof.json"
 def sha(b):return hashlib.sha256(b).hexdigest()
+def effective_setting(raw, stem, pattern):
+ # wm omits "Override" when requested density/size equals the physical panel.
+ values = re.findall(r"(?m)^(Physical|Override) "+stem+r":\s*("+pattern+r")\s*$", raw)
+ return dict(values).get("Override", dict(values).get("Physical"))
+
 def guard():
  assert v.cmd(["adb","get-serialno"]).decode().strip().startswith("emulator-")
  assert v.shell("getprop","ro.build.version.sdk")=="35"
  assert "1" in (v.shell("getprop","ro.kernel.qemu"),v.shell("getprop","ro.boot.qemu"))
- assert "Override density: 420" in v.shell("wm","density")
+ # Permit Android's equivalent exact effective geometry, not only one spelling.
+ state={}
+ for _ in range(10):
+  dr=v.shell("wm","density");sr=v.shell("wm","size")
+  state={"phase":phase,"densityRaw":dr,"sizeRaw":sr,
+         "effectiveDensity":effective_setting(dr,"density",r"[0-9]+"),
+         "effectiveSize":effective_setting(sr,"size",r"[0-9]+x[0-9]+")}
+  (out/"device-geometry.json").write_text(json.dumps(state,indent=2))
+  if state["effectiveDensity"]==str(density) and state["effectiveSize"]==f"{W}x{H}":break
+  time.sleep(.25)
+ assert state["effectiveDensity"]==str(density) and state["effectiveSize"]==f"{W}x{H}", ("actual device geometry differs",state)
 guard()
 def fresh_ui():
  last=None

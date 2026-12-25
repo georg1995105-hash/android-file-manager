@@ -1,0 +1,109 @@
+name: Nexus exact signed phone/tablet video diagnostic (NOT acceptance)
+on:
+  push:
+    tags: ['nexus-video-diagnostic-9a881460-20261225-a']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    name: video (${{ matrix.role }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {role: phone, level: '37.0', target: google_apis, profile: pixel_6, arch: x86_64}
+          - {role: tablet, level: 35, target: google_apis, profile: pixel_tablet, arch: x86_64}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Pin previously verified exact signed candidate (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          app_sha=9a8814607d1747288e4dfc0a796c8280b702d2fd
+          run_id=51709850009
+          artifact_id=17818553131
+          apk_sha=744374caded82e317ad9a2a651b89cf3c4795f17062c7c4679fe31ee2e32d73f
+          repo_id=$(gh api "/repos/$GITHUB_REPOSITORY" --jq .id)
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-video-run.json"
+          jq -e --arg sha "$app_sha" --argjson repo "$repo_id" '
+            .head_sha==$sha and .repository.id==$repo and .head_repository.id==$repo and
+            .status=="completed" and .conclusion=="success" and .event=="push" and
+            .path==".github/workflows/android.yml" and .head_branch=="ui/nexus-fluid-20261225"
+          ' "$RUNNER_TEMP/nexus-video-run.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/nexus-video-artifact.json"
+          jq -e --argjson artifact "$artifact_id" --argjson run "$run_id" --argjson repo "$repo_id" --arg sha "$app_sha" '
+            .id==$artifact and .expired==false and .workflow_run.id==$run and
+            .workflow_run.head_sha==$sha and .workflow_run.repository_id==$repo and
+            .workflow_run.head_repository_id==$repo and
+            .digest=="sha256:387f745808a614e31e398a2bb5b6eff04c38f8938218381136bdc5149c5f87f6" and
+            .size_in_bytes>0 and .size_in_bytes<200000000
+          ' "$RUNNER_TEMP/nexus-video-artifact.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/nexus-candidate.zip"
+          printf '%s  %s\n' '387f745808a614e31e398a2bb5b6eff04c38f8938218381136bdc5149c5f87f6' "$RUNNER_TEMP/nexus-candidate.zip" | sha256sum -c -
+          export NEXUS_APK_SHA="$apk_sha"
+          python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-candidate.zip" "$RUNNER_TEMP/nexus-signed.apk"
+          printf '%s  %s\n' "$apk_sha" "$RUNNER_TEMP/nexus-signed.apk" | sha256sum -c -
+          echo "NEXUS_APK_SHA=$apk_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_SOURCE_SHA=$app_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_DIAGNOSTIC_HARNESS_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "NEXUS_BUILD_RUN=$run_id" >> "$GITHUB_ENV"
+          echo "NEXUS_ARTIFACT_ID=$artifact_id" >> "$GITHUB_ENV"
+      - name: Enable KVM for the isolated AVD
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-nexus-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Prepare same Android17 command-line tools
+        if: matrix.role == 'phone'
+        run: |
+          set -euo pipefail
+          tool_root="$ANDROID_HOME/cmdline-tools"
+          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
+          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
+            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-diagnostic"
+            ln -s 22.0 "$tool_root/latest"
+          fi
+          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
+      - name: Android17 phone (one exact video route)
+        if: matrix.role == 'phone'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: '37.0'
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/nexus-video-diag/device.sh phone
+      - name: API35 tablet (landscape and portrait; one exact video route each)
+        if: matrix.role == 'tablet'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          profile: pixel_tablet
+          arch: x86_64
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          script: bash tools/nexus-video-diag/device.sh tablet
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nexus-Video-Diagnostic-${{ matrix.role }}-${{ github.sha }}
+          path: nexus-video-diag-evidence/
+          if-no-files-found: warn
+          retention-days: 7

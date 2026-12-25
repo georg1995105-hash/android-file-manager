@@ -503,9 +503,10 @@ private fun TvLinkEditor(
 
     // Native Back hides the system IME first; Back from the field editor
     // retains the entered draft and returns focus to that exact row.
-    BackHandler {
+    val navigateBack: () -> Unit = {
         if (active == null) onDismiss() else leaveField(accept = true)
     }
+    BackHandler(onBack = navigateBack)
     LaunchedEffect(active, returnField) {
         withFrameNanos { }
         if (active == null) {
@@ -518,7 +519,7 @@ private fun TvLinkEditor(
     }
 
     Column(Modifier.fillMaxSize().imePadding().testTag("nexus_tv_link_editor")) {
-        ScreenTopBar(title = if (initial.id == 0L) "Новая ссылка" else "Изменить ссылку")
+        ScreenTopBar(title = if (initial.id == 0L) "Новая ссылка" else "Изменить ссылку", onBack = navigateBack)
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 10.dp),

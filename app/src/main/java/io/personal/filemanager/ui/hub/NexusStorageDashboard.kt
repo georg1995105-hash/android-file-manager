@@ -50,6 +50,7 @@ internal fun StorageDashboard(
     receivedLabel: String,
     onFiles: () -> Unit,
     onSend: () -> Unit,
+    onStartReceive: () -> Unit,
     onReceive: () -> Unit,
     onCloud: () -> Unit,
     onSearch: () -> Unit,
@@ -91,7 +92,10 @@ internal fun StorageDashboard(
             if (wide) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     MemoryPanel(storage, onFiles, Modifier.weight(1.63f).fillMaxHeight(), true, television, hero, dense = compactBento)
-                    SendPanel(onSend, Modifier.weight(1f).fillMaxHeight(), true, hero)
+                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                        TransferActionPanel(onStartReceive, receiving = true, Modifier.weight(1f).fillMaxWidth(), 56.dp)
+                        TransferActionPanel(onSend, receiving = false, Modifier.weight(1f).fillMaxWidth(), 56.dp)
+                    }
                 }
                 // A long recent filename must not stretch two unrelated shortcuts.
                 // Portrait tablets place the feed below, so filenames retain their measure.
@@ -128,7 +132,15 @@ internal fun StorageDashboard(
                 }
             } else {
                 MemoryPanel(storage, onFiles, Modifier.fillMaxWidth(), false, television, hero)
-                SendPanel(onSend, Modifier.fillMaxWidth(), false, 58.dp)
+                if (paired) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        TransferActionPanel(onStartReceive, receiving = true, Modifier.weight(1f).fillMaxHeight(), 56.dp)
+                        TransferActionPanel(onSend, receiving = false, Modifier.weight(1f).fillMaxHeight(), 56.dp)
+                    }
+                } else {
+                    TransferActionPanel(onStartReceive, receiving = true, Modifier.fillMaxWidth(), 56.dp)
+                    TransferActionPanel(onSend, receiving = false, Modifier.fillMaxWidth(), 56.dp)
+                }
                 if (paired) {
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
@@ -223,33 +235,33 @@ private fun Meter(value: Float, diameter: Dp, wide: Boolean) {
 }
 
 @Composable
-private fun SendArrow(modifier: Modifier) {
+private fun TransferArrow(receiving: Boolean, modifier: Modifier) {
     Canvas(modifier) {
-        val w = size.width; val h = size.height
+        val w = size.width
+        val h = size.height
         val ink = AppColors.BackgroundTop
-        val start = Offset(w*.17f,h*.83f); val end = Offset(w*.81f,h*.19f)
+        val start = if (receiving) Offset(w*.83f,h*.17f) else Offset(w*.17f,h*.83f)
+        val end = if (receiving) Offset(w*.19f,h*.81f) else Offset(w*.81f,h*.19f)
         val s = (w*.075f).coerceAtLeast(1f)
         drawLine(ink,start,end,s,cap=StrokeCap.Round)
-        drawLine(ink,Offset(w*.35f,end.y),end,s,cap=StrokeCap.Round)
-        drawLine(ink,end,Offset(end.x,h*.65f),s,cap=StrokeCap.Round)
+        drawLine(ink,Offset(w*(if (receiving) .65f else .35f),end.y),end,s,cap=StrokeCap.Round)
+        drawLine(ink,end,Offset(end.x,h*(if (receiving) .35f else .65f)),s,cap=StrokeCap.Round)
     }
 }
 
+/** Equal accent actions; labels wrap naturally rather than clipping on a narrow phone. */
 @Composable
-private fun SendPanel(send: () -> Unit, modifier: Modifier, wide: Boolean, minHeight: Dp) {
-    val surface = modifier.testTag("nexus-storage-send").homeAction(NexusLayer.Ice, send).heightIn(min = minHeight)
-    if (wide) {
-        Column(surface.padding(horizontal = 19.dp, vertical = 13.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            SendArrow(Modifier.size(42.dp).align(Alignment.End))
-            Text("Отправить файлы", style = MaterialTheme.typography.headlineSmall.copy(
-                fontWeight = FontWeight.Bold, letterSpacing = (-.5).sp), color=AppColors.Background,
-                modifier = Modifier.widthIn(max = 190.dp))
-        }
-    } else Row(surface.padding(horizontal = 17.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Отправить файлы", color=AppColors.Background,
-            style=MaterialTheme.typography.titleMedium, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
-        SendArrow(Modifier.size(28.dp))
+private fun TransferActionPanel(
+    action: () -> Unit, receiving: Boolean, modifier: Modifier, minHeight: Dp,
+) {
+    val label = if (receiving) "Принять файлы" else "Отправить файлы"
+    val tag = if (receiving) "nexus-storage-receive" else "nexus-storage-send"
+    val surface = modifier.testTag(tag).homeAction(NexusLayer.Ice, action).heightIn(min = minHeight)
+    Row(surface.padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(label, color=AppColors.Background, style=MaterialTheme.typography.titleMedium,
+            fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
+        TransferArrow(receiving, Modifier.size(24.dp))
     }
 }
 

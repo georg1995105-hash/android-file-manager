@@ -14,7 +14,7 @@ if(typeof module!=='undefined')module.exports={Sha256};
 if(typeof document!=='undefined'){
  const $=id=>document.getElementById(id);let token='',busy=false,abort=null,cancelled=false,current=null;
  history.replaceState(null,'',location.pathname);
- const status=t=>$('status').textContent=t;
+ const status=t=>{if($('status').textContent!==t)$('status').textContent=t;};
  const size=b=>b<1024?b+' Б':b<1048576?Math.round(b/1024)+' КБ':b<1073741824?(b/1048576).toFixed(1)+' МБ':(b/1073741824).toFixed(2)+' ГБ';
  const time=s=>s>=60?Math.floor(s/60)+' мин '+Math.round(s%60)+' с':Math.max(1,Math.round(s))+' с';
  async function api(path,method='GET',body=null,headers={}){const response=await fetch(path,{method,body,headers:{...headers,...(token?{Authorization:'Bearer '+token}:{})},signal:abort?.signal,cache:'no-store'});const value=await response.json();if(!response.ok)throw Error(value.error||'Ошибка');return value;}
@@ -33,8 +33,10 @@ if(typeof document!=='undefined'){
   }catch(e){status((e.message||'Нет связи')+'. Для повторного запроса обновите страницу.');}
  }
  const chosen=()=>[...$('pick').files,...$('folder').files];
- function showChosen(){const f=chosen();$('chosen').textContent=f.length?'Выбрано: '+f.length+' · '+size(f.reduce((a,x)=>a+x.size,0)):'Ничего не выбрано';$('send').disabled=busy||!f.length;}
- $('pick').onchange=showChosen;$('folder').onchange=showChosen;
+ function showChosen(){const f=chosen();$('chosen').textContent=f.length?'Выбрано: '+f.length+' · '+size(f.reduce((a,x)=>a+x.size,0)):'Ничего не выбрано';$('send').disabled=busy||!f.length;
+  for(const input of [$('pick'),$('folder')]){input.disabled=busy;input.parentElement.classList.toggle('is-disabled',busy);}}
+ function selectionChanged(){if(!busy)$('job').hidden=true;showChosen();}
+ $('pick').onchange=selectionChanged;$('folder').onchange=selectionChanged;
  async function list(){const data=await api('/files');$('files').replaceChildren();if(!data.files.length){const p=document.createElement('p');p.textContent='На устройстве ничего не выбрано для отправки.';$('files').append(p);}for(const f of data.files){const button=document.createElement('button');button.textContent='Скачать '+f.name+' · '+size(f.size);button.onclick=async()=>{try{const ticket=await api('/ticket/'+f.id,'POST');const a=document.createElement('a');a.href=ticket.url;a.download=f.name.replaceAll('/','_');document.body.append(a);a.click();a.remove();status('Скачивание: '+f.name);}catch(e){status(e.message);}};$('files').append(button);}}
  $('refresh').onclick=()=>list().catch(e=>status(e.message));
  // Блоки по 4 МиБ прямо из файла, без пересчёта сумм в JS (это и тормозило); после обрыва отправка сама продолжается.
@@ -48,16 +50,17 @@ if(typeof document!=='undefined'){
    try{await api('/upload/'+c.id,'POST');return;}
    catch(e){if(cancelled||attempt>=4)throw e;try{if((await api('/upload/'+c.id)).done)return;}catch(_){}await pause(1000);}
   }}
- $('send').onclick=async()=>{const files=chosen();if(busy||!files.length)return;busy=true;cancelled=false;abort=new AbortController();showChosen();$('job').hidden=false;$('cancel').hidden=false;$('progress').value=0;
+ $('send').onclick=async()=>{const files=chosen();if(busy||!files.length)return;busy=true;cancelled=false;abort=new AbortController();showChosen();$('job').hidden=false;$('job').dataset.state='active';$('cancel').hidden=false;$('progress').value=0;$('jobname').textContent='Подготовка отправки…';$('jobinfo').textContent='';status('Подготовка отправки…');
   const total=files.reduce((a,f)=>a+f.size,0);let before=0;const started=Date.now();
+  function showProgress(all){const sec=Math.max((Date.now()-started)/1000,0.5),speed=all/sec;$('progress').value=all/Math.max(total,1);
+   $('jobinfo').textContent=Math.floor(all*100/Math.max(total,1))+'% · '+size(all)+' из '+size(total)+(all<total?' · '+size(speed)+'/с · осталось '+time((total-all)/Math.max(speed,1)):' · Завершение…');}
   try{const batch=(await api('/batch','POST')).id;
    for(let i=0;i<files.length;i++){const file=files[i],name=file.webkitRelativePath||file.name,label=(files.length>1?'Файл '+(i+1)+' из '+files.length+': ':'')+name;
     const offer=await api('/offer','POST',JSON.stringify({name,size:file.size,sha256:'',batch}));current={id:offer.id};$('jobname').textContent=label;status('Отправка…');
-    await upload({id:offer.id,file},sent=>{const all=before+sent,sec=Math.max((Date.now()-started)/1000,0.5),speed=all/sec;$('progress').value=all/Math.max(total,1);
-     $('jobinfo').textContent=Math.floor(all*100/Math.max(total,1))+'% · '+size(all)+' из '+size(total)+' · '+size(speed)+'/с · осталось '+time((total-all)/Math.max(speed,1));});
-    before+=file.size;current=null;}
-   $('progress').value=1;$('jobname').textContent='Готово';$('jobinfo').textContent='Отправлено: '+files.length+' · '+size(total);status('Готово. Файлы — в «Загрузки/Передача» на устройстве.');$('pick').value='';$('folder').value='';}
-  catch(e){const c=current;if(c){try{await fetch('/upload/'+c.id,{method:'DELETE',headers:{Authorization:'Bearer '+token}});}catch(_){}}status(cancelled?'Отправка отменена':e.message);$('jobname').textContent=cancelled?'Отменено':'Ошибка';}
+    await upload({id:offer.id,file},sent=>{status('Отправка…');showProgress(before+sent);});
+    before+=file.size;showProgress(before);current=null;}
+   $('progress').value=1;$('job').dataset.state='done';$('jobname').textContent='Готово';$('jobinfo').textContent='Отправлено: '+files.length+' · '+size(total);status('Устройство подтвердило получение файлов.');$('pick').value='';$('folder').value='';}
+  catch(e){const c=current;if(c){try{await fetch('/upload/'+c.id,{method:'DELETE',headers:{Authorization:'Bearer '+token}});}catch(_){}}status(cancelled?'Отправка отменена':e.message);$('job').dataset.state=cancelled?'cancelled':'error';$('jobname').textContent=cancelled?'Отменено':'Ошибка';$('jobinfo').textContent=cancelled?'':e.message;}
   finally{busy=false;abort=null;current=null;$('cancel').hidden=true;showChosen();}};
  $('cancel').onclick=async()=>{cancelled=true;abort?.abort();const c=current;current=null;if(c){try{await fetch('/upload/'+c.id,{method:'DELETE',headers:{Authorization:'Bearer '+token}});}catch(_){}}};
  showChosen();connect();

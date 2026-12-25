@@ -391,7 +391,9 @@ def probe():
     url="https://example.invalid/nexus-tv-"+suffix.lower()
     note="NexusNote"+uuid.uuid4().hex[:8]
     edit_suffix="Updated"+uuid.uuid4().hex[:4]
-    launch();nav("Ссылки")
+    lib["tv_set_links_visibility"](True, "tv-links-enable")
+    lib["tv_verify_links_visibility_restart"](True, "tv-links-enabled-restart")
+    nav("Ссылки")
     capture("links-before-add")
     root_window=native_state()["windowToken"]
     v=ui();activate("@nexus_links_add" if matches(v,"@nexus_links_add") else "Добавить ссылку")
@@ -444,6 +446,26 @@ def probe():
     else:
         if re.search(r"ResolverActivity|ChooserActivity",resumed):key(4);saved_record(suffix+edit_suffix,url)
         lib["issues"].append("External browser round-trip unverified on this TV image; no replacement handler installed")
+    # The optional nav preference must never delete or reset a saved record.
+    # Prove both persisted visibility states and re-open the exact edited record
+    # (generated title/URL/note, not data inferred from the last screenshot).
+    lib["tv_set_links_visibility"](False, "tv-links-disable")
+    lib["tv_verify_links_visibility_restart"](False, "tv-links-disabled-restart")
+    lib["tv_set_links_visibility"](True, "tv-links-reenable")
+    lib["tv_verify_links_visibility_restart"](True, "tv-links-reenabled-restart")
+    nav("Ссылки")
+    root_window=native_state()["windowToken"]
+    v,n,again=saved_record(suffix+edit_suffix,url)
+    assert again==wanted_title, "Edited link changed or disappeared while its TV tab was hidden"
+    v=open_existing(v,n)
+    for role,expected in (("address",url),("title",wanted_title),("note",note)):assert_field_row(v,role,expected)
+    capture("edited-persisted-fields-after-tab-hide")
+    key(4)
+    v,n,again=saved_record(suffix+edit_suffix,url)
+    assert again==wanted_title and proof_same_card(v,n),"Back after visibility round-trip lost exact saved link/focus"
+    lib["snap"]("tv-link-retained-after-visibility-roundtrip")
+    lib["tv_set_links_visibility"](False, "tv-links-final-hide")
+    lib["tv_verify_links_visibility_restart"](False, "tv-links-final-hidden-restart")
 
 def run_tv_links(ctx):
     """Common full-gate and standalone diagnostic path; raises on real failure."""

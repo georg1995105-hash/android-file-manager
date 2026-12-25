@@ -1,1 +1,68 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Передача файлов</title><link rel="stylesheet" href="/style"><main><h1>Передача файлов</h1><p id="status" role="status">Подключение…</p><section id="session" hidden><h2>Отправить на устройство</h2><div class="row"><label class="pick">Выбрать файлы<input id="pick" type="file" multiple></label><label class="pick">Выбрать папку<input id="folder" type="file" webkitdirectory multiple></label></div><p id="chosen"></p><button id="send" class="main">Отправить</button><div id="job" hidden><p id="jobname"></p><progress id="progress" value="0" max="1"></progress><p id="jobinfo"></p><button id="cancel" hidden>Отменить</button></div><h2>Скачать с устройства</h2><div id="files"></div><button id="refresh">Обновить список</button></section></main><script src="/appjs"></script></html>
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Передача · Отправить файлы</title>
+  <link rel="stylesheet" href="/style">
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <span class="app-name">Передача</span>
+      <h1>Отправить файлы</h1>
+      <p>На принимающее устройство по локальной сети.</p>
+    </header>
+
+    <p id="status" class="connection" role="status" aria-live="polite">Подключение…</p>
+    <noscript><p class="connection">Включите JavaScript в браузере для передачи файлов.</p></noscript>
+
+    <section id="session" hidden aria-label="Передача файлов">
+      <section class="panel send-panel" aria-label="Отправка">
+        <div class="picker-grid">
+          <label class="pick pick-files">
+            <span class="picker-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/></svg>
+            </span>
+            <span class="picker-copy">
+              <strong>Выбрать файлы</strong>
+              <small>Фото, видео, документы</small>
+            </span>
+            <span class="picker-chevron" aria-hidden="true">›</span>
+            <input id="pick" type="file" multiple aria-label="Выбрать файлы">
+          </label>
+          <label class="pick pick-folder">
+            <span class="picker-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19V5h7l2 3h9v11z"/></svg>
+            </span>
+            <span class="picker-copy"><strong>Выбрать папку</strong></span>
+            <span class="picker-chevron" aria-hidden="true">›</span>
+            <input id="folder" type="file" webkitdirectory multiple aria-label="Выбрать папку">
+          </label>
+        </div>
+
+        <p id="chosen" class="selection" aria-live="polite">Ничего не выбрано</p>
+        <button id="send" class="main" type="button" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-8-8 18-2-8zm8 2 10-10"/></svg>
+          Отправить файлы
+        </button>
+
+        <div id="job" class="job" hidden>
+          <p id="jobname" class="job-title"></p>
+          <progress id="progress" value="0" max="1" aria-label="Ход отправки"></progress>
+          <p id="jobinfo"></p>
+          <button id="cancel" class="cancel" type="button" hidden>Отменить</button>
+        </div>
+      </section>
+
+      <section class="panel download-panel" aria-labelledby="download-title">
+        <h2 id="download-title">Скачать с устройства</h2>
+        <div id="files" class="files"></div>
+        <button id="refresh" class="secondary" type="button">Обновить список</button>
+      </section>
+    </section>
+  </main>
+  <script src="/appjs"></script>
+</body>
+</html>

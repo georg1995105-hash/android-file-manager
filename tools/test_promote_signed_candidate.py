@@ -3,8 +3,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import os
+import importlib.util
 import zipfile
 
+from nexus_release_version import PROTECTED_RELEASES, protected_identity, universal_apk_name
 from promote_signed_candidate import (
     APK, CANDIDATE_BRANCH, CODE, VERSION, check_artifact, marker_for_head,
     successful_run, validate_archive, verify_qa,
@@ -112,6 +116,68 @@ class PromotionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_archive(archive, invalid, digest, cert, lambda _: identity)
             self.assertFalse(invalid.exists())
+
+
+    def test_both_protected_release_versions_never_fall_through(self):
+        import promote_signed_candidate as p
+        for code,name in PROTECTED_RELEASES.items():
+            source=f'val appVersionCode = {code}\nval appVersionName = "{name}"\n'
+            self.assertEqual(protected_identity(source),(code,name))
+            with self.assertRaises(ValueError):
+                protected_identity(source.replace(name,"0.0.0"))
+            with self.assertRaises(ValueError):
+                protected_identity(source+source)
+            env={"GITHUB_REF":p.PRODUCTION,"GITHUB_EVENT_NAME":"push","HAS_RELEASE_KEY":"true","GITHUB_SHA":self.head}
+            # Runtime dispatch must reach the exact tag gate for BOTH identities,
+            # and missing tag must fail instead of allowing an ordinary rebuild.
+            with patch.object(p.Path,"read_text",return_value=source), patch.dict(os.environ,env,clear=False), patch.object(p,"command",side_effect=[self.head.encode()+b"\n",b""]):
+                with self.assertRaisesRegex(ValueError,"exactly one QA pin"):
+                    p.main()
+        self.assertIsNone(protected_identity('val appVersionCode = 67\nval appVersionName = "0.13.19"\n'))
+
+    def test_archive_strict_for_historical_and_new_protected_identity(self):
+        payload=b"synthetic release identity unit fixture"
+        digest=hashlib.sha256(payload).hexdigest();cert="3"*64
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for code,name in PROTECTED_RELEASES.items():
+                other=69 if code==68 else 68
+                apk=universal_apk_name(code,name)
+                identity=dict(package="io.personal.filemanager",version_code=code,version_name=name,certificate_sha256=cert,sha256=digest,signature_verified=True,debuggable=False,zipalign_16k=True)
+                archive=root/f"{code}.zip"
+                with zipfile.ZipFile(archive,"w") as z:
+                    z.writestr("RELEASE_IDENTITY.json",json.dumps([dict(identity,file=apk,abi="universal")]))
+                    z.writestr("SHA256SUMS.txt",f"{digest}  {apk}\n")
+                    z.writestr(apk,payload)
+                target=root/f"ok-{code}"
+                validate_archive(archive,target,digest,cert,lambda _:identity,version_code=code,version_name=name)
+                self.assertEqual((target/apk).read_bytes(),payload)
+                with self.assertRaises(ValueError):
+                    validate_archive(archive,root/f"wrong-{code}",digest,cert,lambda _:identity,version_code=other,version_name=PROTECTED_RELEASES[other])
+                self.assertFalse((root/f"wrong-{code}").exists())
+
+    def test_candidate_archive_version_is_pinned_to_checkout_not_manifest(self):
+        file=Path(__file__).resolve().parent/"nexus-qa"/"candidate.py"
+        spec=importlib.util.spec_from_file_location("nexus_candidate_unit",file)
+        probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
+        payload=b"synthetic opaque APK candidate test"
+        digest=hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for code,name in PROTECTED_RELEASES.items():
+                apk=universal_apk_name(code,name);other=69 if code==68 else 68
+                row=dict(abi="universal",package="io.personal.filemanager",version_code=code,version_name=name,certificate_sha256=probe.EXPECTED_CERT,sha256=digest,signature_verified=True,debuggable=False,zipalign_16k=True,file=apk)
+                src=root/f"qa-{code}.zip"
+                with zipfile.ZipFile(src,"w") as z:
+                    z.writestr("RELEASE_IDENTITY.json",json.dumps([row]));z.writestr(apk,payload)
+                with patch.object(probe,"checkout_identity",return_value=(code,name)), patch.object(probe,"inspect_apk") as inspect:
+                    dst=root/f"good-{code}.apk";probe.extract_candidate(src,dst,digest)
+                    inspect.assert_called_once_with(dst,code,name,digest)
+                with patch.object(probe,"checkout_identity",return_value=(other,PROTECTED_RELEASES[other])), patch.object(probe,"inspect_apk") as inspect:
+                    with self.assertRaises(AssertionError):
+                        probe.extract_candidate(src,root/f"bad-{code}.apk",digest)
+                    inspect.assert_not_called()
+        self.assertEqual(probe.checkout_identity(),(69,"0.13.21"))
 
 
 if __name__ == "__main__":

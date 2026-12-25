@@ -61,4 +61,13 @@ for orientation in $(case "$role" in tablet) echo 'landscape portrait';; *) echo
   fi
   python3 tools/nexus-qa/visual.py "$layout" "nexus-evidence/$layout" || failed=1
 done
+# Preserve ALL original published-stable direct acceptance above. On the exact
+# vc69 release only, add a small phone check of the actual owner-installed vc68
+# using the same disposable emulator after the original proof was recorded.
+if [[ "$role" == phone && "${failed:-0}" == 0 ]]; then
+  protected_code=$(PYTHONPATH=tools python3 -c 'from nexus_release_version import protected_identity; from pathlib import Path; print(protected_identity(Path("app/build.gradle.kts").read_text())[0])')
+  if [[ "$protected_code" == 69 ]]; then
+    bash tools/nexus-qa/manual_vc68_upgrade.sh || failed=1
+  fi
+fi
 exit "${failed:-0}"

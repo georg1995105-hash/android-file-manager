@@ -234,7 +234,8 @@ internal fun HubHome() {
     StorageDashboard(
         television = television, storage = storageStats, receivedLabel = receivedLabel,
         onFiles = { nav.open(Routes.LOCAL_FILES) },
-        onSend = { nav.openSection(SectionId.TRANSFER) },
+        onSend = { nav.open(Routes.transfer(receive = false)) },
+        onStartReceive = { nav.open(Routes.transfer(receive = true)) },
         onReceive = openReceived,
         onCloud = { nav.open(Routes.CLOUD) },
         onSearch = { nav.openSearch() },

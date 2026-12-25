@@ -11,14 +11,15 @@ import tempfile
 import zipfile
 
 from release_signing import build_tools, inspect, pinned_certificate
+from nexus_release_version import CURRENT_CODE, CURRENT_VERSION, protected_identity, universal_apk_name
 
 PRODUCTION = "refs/heads/feature/compact-create-files-20261110"
 CANDIDATE_BRANCH = "ui/nexus-fluid-20261225"
-VERSION = "0.13.20"
-CODE = 68
+VERSION = CURRENT_VERSION
+CODE = CURRENT_CODE
 MARKER = re.compile(r"nexus-qa-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})")
 CERTIFICATE_FILE = Path("tools/release-signing.sha256")
-APK = f"personal-file-manager-{VERSION}-release-vc{CODE}-universal.apk"
+APK = universal_apk_name(CODE, VERSION)
 MAX_ARCHIVE = 200 * 1024 * 1024
 
 
@@ -39,7 +40,7 @@ def marker_for_head(head, refs):
         sha, tag = line.split("\t")
         if sha == head and tag.startswith("refs/tags/nexus-qa-"):
             names.append(tag.removeprefix("refs/tags/"))
-    require(len(names) == 1, "vc68 requires exactly one QA pin on the exact source SHA")
+    require(len(names) == 1, "Protected Nexus release requires exactly one QA pin on the exact source SHA")
     match = MARKER.fullmatch(names[0])
     require(match is not None, "Invalid QA pin format")
     return names[0], int(match[1]), int(match[2]), match[3]
@@ -115,27 +116,28 @@ def read_member(z, name, maximum):
     return z.read(members[0])
 
 
-def validate_archive(archive, target, digest, certificate, inspector):
+def validate_archive(archive, target, digest, certificate, inspector, *, version_code=CODE, version_name=VERSION):
     """Trust only verified APK bytes, not self-declared archive metadata."""
+    apk_name = universal_apk_name(version_code, version_name)
     require(not target.exists(), "A pre-existing dist cannot be silently replaced")
     with zipfile.ZipFile(archive) as z, tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         tmp = Path(tmp)
         identity = read_member(z, "RELEASE_IDENTITY.json", 32 * 1024)
         checksums = read_member(z, "SHA256SUMS.txt", 32 * 1024)
-        require(re.fullmatch(digest + r" [ *]" + re.escape(APK) + r"\n?", checksums.decode()),
+        require(re.fullmatch(digest + r" [ *]" + re.escape(apk_name) + r"\n?", checksums.decode()),
                 "Unexpected candidate checksum manifest")
         records = json.loads(identity)
         require(isinstance(records, list) and len(records) == 1 and isinstance(records[0], dict),
                 "Expected one universal signed APK identity")
         r = records[0]
-        expected = {"package": "io.personal.filemanager", "version_code": CODE,
-                    "version_name": VERSION, "certificate_sha256": certificate,
+        expected = {"package": "io.personal.filemanager", "version_code": version_code,
+                    "version_name": version_name, "certificate_sha256": certificate,
                     "sha256": digest, "signature_verified": True,
                     "debuggable": False, "zipalign_16k": True}
-        require(all(r.get(k) == v for k, v in expected.items()) and r.get("file") == APK
+        require(all(r.get(k) == v for k, v in expected.items()) and r.get("file") == apk_name
                 and r.get("abi") == "universal", "Signed identity does not match the release pin")
-        apk = tmp / APK
-        apk.write_bytes(read_member(z, APK, MAX_ARCHIVE))
+        apk = tmp / apk_name
+        apk.write_bytes(read_member(z, apk_name, MAX_ARCHIVE))
         require(hashlib.sha256(apk.read_bytes()).hexdigest() == digest, "APK SHA-256 mismatch")
         checked = inspector(apk)
         require(all(checked.get(k) == v for k, v in expected.items()),
@@ -143,19 +145,17 @@ def validate_archive(archive, target, digest, certificate, inspector):
         (tmp / "RELEASE_IDENTITY.json").write_bytes(identity)
         (tmp / "SHA256SUMS.txt").write_bytes(checksums)
         target.mkdir()
-        for filename in (APK, "RELEASE_IDENTITY.json", "SHA256SUMS.txt"):
+        for filename in (apk_name, "RELEASE_IDENTITY.json", "SHA256SUMS.txt"):
             shutil.move(str(tmp / filename), target / filename)
 
 
 def main():
-    # Normal releases retain the original builder. Only vc68 uses this QA-gated resume path.
-    source = Path("app/build.gradle.kts").read_text()
-    version = re.search(r'(?m)^val appVersionCode\s*=\s*(\d+)\s*$', source)
-    require(version is not None, "Cannot identify the app's versionCode")
-    if int(version[1]) != CODE:
+    # vc68 and vc69 both retain the same strict exact-signed Nexus promotion gate.
+    # No protected version may fall through to the ordinary builder.
+    release = protected_identity(Path("app/build.gradle.kts").read_text())
+    if release is None:
         return
-    version_name = re.search(r'(?m)^val appVersionName\s*=\s*"([^"]+)"\s*$', source)
-    require(version_name and version_name[1] == VERSION, "Unexpected vc68 versionName")
+    version_code, version_name = release
     require(os.environ.get("GITHUB_REF") == PRODUCTION and os.environ.get("GITHUB_EVENT_NAME") == "push",
             "Promotion is restricted to the established production source push")
     require(os.environ.get("HAS_RELEASE_KEY") == "true", "Release key configuration missing; refusing to skip old gates")
@@ -192,8 +192,8 @@ def main():
         certificate = pinned_certificate(CERTIFICATE_FILE)
         tools = build_tools()
         validate_archive(archive, Path("dist"), digest, certificate,
-                         lambda p: inspect(p, certificate, tools))
-    print(f"Accepted exact signed vc{CODE} SHA256={digest} from run {run_id}, "
+                         lambda p: inspect(p, certificate, tools), version_code=version_code, version_name=version_name)
+    print(f"Accepted exact signed vc{version_code} SHA256={digest} from run {run_id}, "
           f"artifact {artifact_id}, QA {qa_run}, source {sha}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         out.write("reuse=true\n")

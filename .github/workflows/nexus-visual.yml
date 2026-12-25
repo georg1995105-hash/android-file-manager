@@ -43,6 +43,54 @@ jobs:
           python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-candidate.zip" "$RUNNER_TEMP/nexus-signed.apk"
           echo "NEXUS_APK_SHA=$apk_sha" >> "$GITHUB_ENV"
           echo "NEXUS_SOURCE_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+      - name: Pin additive owner-installed vc68 upgrade baseline (phone vc69 only)
+        if: matrix.role == 'phone'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          protected_code=$(PYTHONPATH=tools python3 -c 'from nexus_release_version import protected_identity; from pathlib import Path; print(protected_identity(Path("app/build.gradle.kts").read_text())[0])')
+          if [[ "$protected_code" != 69 ]]; then exit 0; fi
+          old_source="24d42e76adfb30c13ce3aa2ddb2327a385fcf322"
+          old_run=51778330692
+          old_artifact=17845907226
+          old_sha="1b6b35afdd8a929716294eb87072ded96ec40c05553d63ceb6f6d85424b999ba"
+          repo_id=$(gh api "/repos/$GITHUB_REPOSITORY" --jq .id)
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$old_run" > "$RUNNER_TEMP/nexus-owner-vc68-run.json"
+          jq -e --arg sha "$old_source" --argjson repo "$repo_id" '
+            .head_sha==$sha and .repository.id==$repo and .head_repository.id==$repo and
+            .status=="completed" and .conclusion=="success" and .event=="push" and
+            .path==".github/workflows/android.yml" and .head_branch=="ui/nexus-fluid-20261225"
+          ' "$RUNNER_TEMP/nexus-owner-vc68-run.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$old_artifact" > "$RUNNER_TEMP/nexus-owner-vc68-artifact.json"
+          jq -e --argjson ar "$old_artifact" --argjson run "$old_run" --argjson repo "$repo_id" --arg sha "$old_source" '
+            .id==$ar and .expired==false and .workflow_run.id==$run and
+            .workflow_run.head_sha==$sha and .workflow_run.repository_id==$repo and
+            .workflow_run.head_repository_id==$repo and .size_in_bytes>0 and .size_in_bytes<200000000
+          ' "$RUNNER_TEMP/nexus-owner-vc68-artifact.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$old_artifact/zip" > "$RUNNER_TEMP/nexus-owner-vc68.zip"
+          d=$(jq -er '.digest' "$RUNNER_TEMP/nexus-owner-vc68-artifact.json")
+          [[ "$d" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "${d#sha256:}" "$RUNNER_TEMP/nexus-owner-vc68.zip" | sha256sum -c -
+          python3 - "$RUNNER_TEMP/nexus-owner-vc68.zip" "$RUNNER_TEMP/nexus-owner-vc68.apk" "$old_sha" <<'PY'
+          import hashlib, json, sys, zipfile
+          from pathlib import Path
+          archive,out,sha=sys.argv[1:]
+          n="personal-file-manager-0.13.20-release-vc68-universal.apk"
+          with zipfile.ZipFile(archive) as z:
+              assert sorted(z.namelist())==sorted(["RELEASE_IDENTITY.json","SHA256SUMS.txt",n])
+              r=json.loads(z.read("RELEASE_IDENTITY.json"))
+              assert len(r)==1 and r[0]["file"]==n and r[0]["abi"]=="universal"
+              assert r[0]["package"]=="io.personal.filemanager" and r[0]["version_code"]==68 and r[0]["version_name"]=="0.13.20"
+              assert r[0]["certificate_sha256"]=="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7"
+              assert r[0]["sha256"]==sha and r[0]["signature_verified"] is True and r[0]["debuggable"] is False
+              assert z.getinfo(n).file_size<25_000_000
+              b=z.read(n);assert hashlib.sha256(b).hexdigest()==sha
+              Path(out).write_bytes(b)
+          PY
+          python3 tools/nexus-qa/candidate.py --apk "$RUNNER_TEMP/nexus-owner-vc68.apk" 68 0.13.20 "$old_sha"
+          echo "NEXUS_MANUAL_VC68_SHA=$old_sha" >> "$GITHUB_ENV"
+
       - name: Prepare the same QR library already declared by the application
         run: |
           set -euo pipefail

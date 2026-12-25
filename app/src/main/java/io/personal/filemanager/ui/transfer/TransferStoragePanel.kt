@@ -8,7 +8,6 @@ import androidx.compose.material3.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.runtime.*
@@ -45,27 +44,54 @@ internal fun TransferStoragePanel(
     tileLayout: Boolean = false,
     onCloud: (() -> Unit)? = null,
 ) {
-    val directory by history.directory.collectAsStateWithLifecycle()
-    val entries by history.entries.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val nav = LocalNavigator.current
-    val scope = rememberCoroutineScope()
     var picking by remember { mutableStateOf(false) }
-    var showing by remember { mutableStateOf(false) }
-    var clearing by remember { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
     LifecycleResumeEffect(history) {
         history.refreshDefault()
         onPauseOrDispose { }
     }
+    val shapeAction: @Composable (Modifier, Boolean) -> Unit = { modifier, vertical ->
+        TransferShortcut("Папка приёма", Icons.Outlined.Folder,
+            onClick = { picking = true }, modifier = modifier, vertical = vertical)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val vertical = tileLayout && maxWidth < 390.dp
+        if (onCloud != null && maxWidth >= 240.dp) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                shapeAction(Modifier.weight(1f).fillMaxHeight(), vertical)
+                TransferShortcut("Google Диск", Icons.Outlined.Cloud, onClick = onCloud,
+                    modifier = Modifier.weight(1f).fillMaxHeight(), vertical = vertical)
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                shapeAction(Modifier.fillMaxWidth(), false)
+                if (onCloud != null) TransferShortcut("Google Диск", Icons.Outlined.Cloud, onClick = onCloud,
+                    modifier = Modifier.fillMaxWidth(), vertical = false)
+            }
+        }
+    }
+    // The full destination path remains inside its actual picker only.
+    if (picking) FolderDialog(history) { picking = false }
+}
 
+@Composable
+fun TransferHistoryScreen() {
+    val history = appContainer().transfer.history
+    val entries by history.entries.collectAsStateWithLifecycle()
+    val nav = LocalNavigator.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(history) {
+        history.refreshDefault()
+        onPauseOrDispose { }
+    }
     fun inspect(entry: TransferHistory.Entry) {
         if (checking) return
         checking = true
         scope.launch {
             try {
                 val copy = withContext(Dispatchers.IO) { history.prepareApk(entry) }
-                showing = false
                 nav.open(Routes.apk(copy.path))
             } catch (e: CancellationException) {
                 throw e
@@ -75,102 +101,49 @@ internal fun TransferStoragePanel(
         }
     }
 
-    val space by produceState<Long?>(null, directory, entries.firstOrNull()) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { (if (directory.isDirectory) directory else directory.parentFile)?.usableSpace }.getOrNull()
-        }
-    }
-    val freeLabel = space?.takeIf { it > 0 }?.let { "Свободно ${formatSize(it)}" }
-    val folderAction: @Composable (Modifier, Boolean) -> Unit = { modifier, vertical ->
-        TransferShortcut("Папка приёма", Icons.Outlined.Folder,
-            onClick = { picking = true }, modifier = modifier, vertical = vertical,
-            actionLabel = "Сменить папку", secondary = if (tileLayout) "Сменить папку" else listOfNotNull("Сменить папку", freeLabel).joinToString(" · "))
-    }
-    val historyAction: @Composable (Modifier, Boolean) -> Unit = { modifier, vertical ->
-        TransferShortcut("История (${entries.size})", Icons.Outlined.History,
-            onClick = { showing = true }, modifier = modifier, vertical = vertical)
-    }
-    val cloudAction: @Composable (Modifier, Boolean) -> Unit = { modifier, vertical ->
-        onCloud?.let { open ->
-            TransferShortcut("Google Диск", Icons.Outlined.Cloud, onClick = open,
-                modifier = modifier, vertical = vertical)
-        }
-    }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val three = onCloud != null
-            val tiles = tileLayout && maxWidth >= (if (three) 288.dp else 200.dp)
-            if (tiles) {
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    folderAction(Modifier.weight(1f).fillMaxHeight(), true)
-                    historyAction(Modifier.weight(1f).fillMaxHeight(), true)
-                    if (three) cloudAction(Modifier.weight(1f).fillMaxHeight(), true)
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    folderAction(Modifier.fillMaxWidth(), false)
-                    historyAction(Modifier.fillMaxWidth(), false)
-                    if (three) cloudAction(Modifier.fillMaxWidth(), false)
-                }
-            }
-        }
-        // Keep the actual receive destination visible without repeating an action label.
-        val folderMeta = if (tileLayout) listOfNotNull(directory.path, freeLabel).joinToString(" · ") else directory.path
-        Text(folderMeta, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
-    }
-    entries.firstOrNull()?.takeIf { it.installable }?.let { apk ->
-        Text("Получено · ${apk.name} · ${formatSize(apk.size)}")
-        Button(onClick = { inspect(apk) }, enabled = !checking, modifier = actionSize()) {
-            Text(if (checking) "Проверяем APK…" else "Проверить и установить APK")
-        }
-    }
-
-    if (picking) FolderDialog(history) { picking = false }
-    if (showing) Dialog(onDismissRequest = { showing = false }) {
-        Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.88f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("История передачи", style = MaterialTheme.typography.titleLarge)
-                val dates = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
-                if (entries.isEmpty()) Text("Здесь появятся последние 50 переданных файлов.")
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(entries) { entry ->
-                        val direction = if (entry.received) "Получено" else "Отправлено"
-                        val peer = if (entry.peer.isBlank()) "" else " · ${entry.peer}"
-                        val hash = if (entry.verified) " · SHA-256 подтверждён" else ""
-                        OutlinedButton(onClick = {
-                            if (entry.received) {
-                                scope.launch {
-                                    val parent = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            File(entry.path).parentFile?.takeIf { it.isDirectory && it.canonicalFile == it }
-                                        }.getOrNull()
-                                    }
-                                    if (parent != null) {
-                                        showing = false
-                                        nav.open(Routes.browser(parent.path))
-                                    } else FileActions.toast(context, "Папка недоступна")
-                                }
-                            } else FileActions.toast(context, entry.path)
-                        }, modifier = actionSize(), shape = MaterialTheme.shapes.medium) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text("$direction$peer · ${dates.format(Date(entry.time))}")
-                                Text(entry.path, style = MaterialTheme.typography.bodyLarge)
-                                Text(formatSize(entry.size) + hash)
-                                if (entry.received) Text("Открыть папку")
+    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+        io.personal.filemanager.ui.components.ScreenTopBar(
+            title = "История передач",
+            subtitle = "Записей: " + entries.size,
+            onBack = { nav.back() },
+        )
+        Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val dates = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+        if (entries.isEmpty()) Text("Здесь появятся последние 50 переданных файлов.")
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(entries) { entry ->
+                val direction = if (entry.received) "Получено" else "Отправлено"
+                val peer = if (entry.peer.isBlank()) "" else " · ${entry.peer}"
+                val hash = if (entry.verified) " · SHA-256 подтверждён" else ""
+                OutlinedButton(onClick = {
+                    if (entry.received) {
+                        scope.launch {
+                            val parent = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    File(entry.path).parentFile?.takeIf { it.isDirectory && it.canonicalFile == it }
+                                }.getOrNull()
                             }
+                            if (parent != null) {
+                                nav.open(Routes.browser(parent.path))
+                            } else FileActions.toast(context, "Папка недоступна")
                         }
-                        if (entry.installable) Button(onClick = { inspect(entry) }, enabled = !checking, modifier = actionSize()) {
-                            Text(if (checking) "Проверяем APK…" else "Проверить и установить APK")
-                        }
+                    } else FileActions.toast(context, entry.path)
+                }, modifier = actionSize(), shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text("$direction$peer · ${dates.format(Date(entry.time))}")
+                        Text(entry.path, style = MaterialTheme.typography.bodyLarge)
+                        Text(formatSize(entry.size) + hash)
+                        if (entry.received) Text("Открыть папку")
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { clearing = true }, enabled = entries.isNotEmpty() && !checking,
-                        modifier = Modifier.weight(1f).tvRemoteFocus()) { Text("Очистить историю") }
-                    Button(onClick = { showing = false }, modifier = Modifier.weight(1f).tvRemoteFocus()) { Text("Закрыть") }
+                if (entry.installable) Button(onClick = { inspect(entry) }, enabled = !checking, modifier = actionSize()) {
+                    Text(if (checking) "Проверяем APK…" else "Проверить и установить APK")
                 }
             }
+        }
+            TextButton(onClick = { clearing = true }, enabled = entries.isNotEmpty() && !checking,
+                modifier = Modifier.fillMaxWidth().tvRemoteFocus()) { Text("Очистить историю") }
         }
     }
     if (clearing) AlertDialog(

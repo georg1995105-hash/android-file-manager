@@ -55,11 +55,11 @@ internal fun RemoteFilesPanel(
 
     Text("Управление файлами на «$device»", style = MaterialTheme.typography.titleMedium)
     if (page == null) {
-        Text("На телевизоре откройте «Доступ с телефона», выберите устройство с кодом ${peer.sessionCode} и разрешите управление папкой.",
+        Text("На другом устройстве откройте «Дополнительно» → «Доступ с телефона», выберите код ${peer.sessionCode} и разрешите доступ к папке.",
             style = MaterialTheme.typography.bodySmall)
         OutlinedButton(enabled = !busy, onClick = {
             launch { load(""); session.message = "" }
-        }) { Text("Открыть папку на ТВ") }
+        }) { Text("Открыть папку") }
         return
     }
 
@@ -99,7 +99,7 @@ internal fun RemoteFilesPanel(
                         }) { Text("Скачать") }
                         TextButton(enabled = !busy, onClick = {
                             launch { pending = prepare(row) }
-                        }) { Text("Удалить на ТВ", color = MaterialTheme.colorScheme.error) }
+                        }) { Text("Удалить на устройстве", color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }
@@ -120,7 +120,7 @@ internal fun RemoteFilesPanel(
         title = { Text("Удалить файл на «$device»?") },
         text = {
             Text("$label/${file.getString("name")}\n${formatSize(file.getLong("size"))}\n\n" +
-                "Файл будет удалён с телевизора без возможности восстановления.",
+                "Файл будет удалён с другого устройства без возможности восстановления.",
                 Modifier.verticalScroll(rememberScrollState()))
         },
         dismissButton = { TextButton(onClick = { pending = null }) { Text("Отмена") } },
@@ -135,7 +135,7 @@ internal fun RemoteFilesPanel(
                     try {
                         check(peer.api("/remote/delete", "POST", request).getBoolean("deleted"))
                     } catch (_: java.io.IOException) {
-                        session.message = "Ответ не получен. Проверьте, остался ли файл на телевизоре."
+                        session.message = "Ответ не получен. Проверьте, остался ли файл на другом устройстве."
                         return@launch
                     }
                     session.message = "На «$device» удалён файл «${file.getString("name")}»"

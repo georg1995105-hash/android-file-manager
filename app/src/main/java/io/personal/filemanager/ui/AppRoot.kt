@@ -2,6 +2,8 @@
 
 package io.personal.filemanager.ui
 
+import androidx.lifecycle.compose.LifecycleStartEffect
+
 import io.personal.filemanager.ui.components.tvFocusOutline
 
 import androidx.compose.animation.EnterTransition
@@ -135,6 +137,15 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
     val context = LocalContext.current
     val tvUi = isTelevisionUi()
     val container = appContainer()
+    // Discover local receivers while the app is in the foreground. This NSD
+    // operation does not create/register an HTTP(S) listener or grant access.
+    // Active foreground receiver/transfer still owns its discovery lifecycle.
+    LifecycleStartEffect(container.transfer) {
+        container.transfer.discovery.discover()
+        onStopOrDispose {
+            if (!container.transfer.state.value.running) container.transfer.discovery.stopDiscovery()
+        }
+    }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     val currentTab = when {
@@ -338,10 +349,24 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                     composable(Routes.HUB_SETTINGS) { HubSettings() }
                     composable(
                         Routes.SECTION,
-                        arguments = listOf(navArgument("id") { type = NavType.StringType }),
+                        arguments = listOf(
+                            navArgument("id") { type = NavType.StringType },
+                            navArgument("transferMode") {
+                                type = NavType.StringType
+                                nullable = true
+                                defaultValue = null
+                            },
+                        ),
                     ) { entry ->
                         val id = entry.arguments?.getString("id")?.let(SectionId::fromKey) ?: SectionId.FILES
-                        if (id == SectionId.TRANSFER) io.personal.filemanager.ui.transfer.TransferScreen(incomingShared, onSharedConsumed)
+                        if (id == SectionId.TRANSFER) {
+                            val mode = when (entry.arguments?.getString("transferMode")) {
+                                "receive" -> io.personal.filemanager.ui.transfer.TransferEntryMode.RECEIVE
+                                "send" -> io.personal.filemanager.ui.transfer.TransferEntryMode.SEND
+                                else -> null
+                            }
+                            io.personal.filemanager.ui.transfer.TransferScreen(incomingShared, onSharedConsumed, mode)
+                        }
                         else SectionScreen(id, showBack = id != SectionId.LINKS || nav.previousBackStackEntry?.destination?.route != Routes.HOME)
                     }
                     composable(Routes.SEARCH) { SearchScreen() }
@@ -386,7 +411,14 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                         BrowserScreen(title = if (File(path).absoluteFile == container.transfer.receivedDirectory.absoluteFile) "Полученные файлы" else File(path).name.ifEmpty { path }, rootPath = path)
                     }
                     composable(Routes.BACKUP) { BackupScreen() }
+                    composable(Routes.TRANSFER_HISTORY) { io.personal.filemanager.ui.transfer.TransferHistoryScreen() }
                     composable(Routes.ANALYZER) { AnalyzerScreen() }
+                    composable(
+                        Routes.ANALYZER_FOCUSED,
+                        arguments = listOf(navArgument("focus") { type = NavType.StringType }),
+                    ) { entry ->
+                        AnalyzerScreen(initialFocus = entry.arguments?.getString("focus"))
+                    }
                     composable(Routes.VAULT) { VaultScreen() }
                     composable(
                         Routes.PDF,

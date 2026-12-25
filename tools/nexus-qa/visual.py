@@ -226,18 +226,118 @@ def check(fn):
         events.append({"check":fn.__name__,"status":"fail","error":str(exc)[:280]})
         try:snap("failure-"+fn.__name__)
         except Exception:pass
+def fresh_launch_ui():
+    # r2 proved that stock CLI reuse can return the previous active window.
+    # Only startup needs this independent non-TV observation; existing TV9
+    # interactive-window driver remains untouched.
+    if tv:return ui()
+    last=None
+    for _ in range(2):
+        path="/data/local/tmp/nexus-launch-"+uuid.uuid4().hex+".xml"
+        try:
+            status=shell("uiautomator","dump",path)
+            if "error:" in status.lower():raise ValueError(status[-150:])
+            root=ET.fromstring(cmd(["adb","exec-out","cat",path],limit=15))
+            if root.tag!="hierarchy" or root.find(".//node") is None:raise ValueError("empty hierarchy")
+            return root
+        except (OSError,ValueError,ET.ParseError,sp.SubprocessError) as e:last=e
+        finally:cmd(["adb","shell","rm","-f",path],check=False)
+    raise AssertionError("fresh startup XML unavailable: "+str(last))
+
+def pixel_launcher_anr(root,focus_text):
+    # Both independent conditions must be true. Never dismiss the app's own ANR
+    # or an unrelated Android alert, even if it has an identical button.
+    exact_window=any("mCurrentFocus" in line and
+        re.search(r"Application Not Responding: com[.]google[.]android[.]apps[.]nexuslauncher(?:[}]|[ ]|$)",line)
+        for line in focus_text.splitlines())
+    exact_title=any(n.get("package")=="android" and
+        n.get("resource-id")=="android:id/alertTitle" and
+        n.get("text")=="Pixel Launcher isn't responding" and visible(n)
+        for n in root.iter("node"))
+    return exact_window and exact_title
+
+def launcher_recovery_evidence(label,root,focus_text,resumed_text):
+    # These are genuine disposable-emulator captures, not candidate screenshot passes.
+    (out/(label+".png")).write_bytes(capture_png())
+    ET.ElementTree(root).write(out/(label+".xml"),encoding="utf-8",xml_declaration=True)
+    (out/(label+"-window.txt")).write_text("\n".join(
+        line for line in focus_text.splitlines() if "mCurrentFocus" in line or "mFocusedApp" in line))
+    (out/(label+"-activity.txt")).write_text("\n".join(
+        line for line in resumed_text.splitlines() if "ResumedActivity" in line))
+
+_launcher_recovered=False
 def launch():
-    shell("am","force-stop",pkg);shell("am","start","-W","-n",pkg+"/.MainActivity")
-    for i in range(6):
-        v=ui()
-        ns=matches(v,("Разрешить","Продолжить","Во время использования приложения"))
-        if ns and not any(n.get("package")==pkg for n in ns):
+    global _launcher_recovered
+    if tv:
+        # Keep the existing API28 interactive-window driver and ordinary remote
+        # permission interaction; never apply the Pixel Launcher workaround here.
+        shell("am","force-stop",pkg);shell("am","start","-W","-n",pkg+"/.MainActivity")
+        for _ in range(6):
+            v=ui()
+            ns=[n for n in matches(v,("Разрешить","Allow","Продолжить","Continue","Во время использования приложения","While using the app"))
+                if any(x in n.get("package","").lower() for x in ("permissioncontroller","packageinstaller"))]
+            if ns:key(23);continue
+            if any(n.get("package")==pkg for n in v.iter("node")) and all(
+                len(matches(v,"@hub-tab-"+tag))==1 for tag in ("STORAGE","TRANSFER","SETTINGS")):return
+            time.sleep(.5)
+        raise AssertionError("Cannot reach real TV hub")
+    shell("am","force-stop",pkg)
+    last=None
+    try:shell("am","start","-W","-n",pkg+"/.MainActivity")
+    except sp.SubprocessError as e:last=e
+    deadline=time.monotonic()+35
+    recovery_in_launch=False
+    expected=("STORAGE","TRANSFER","SETTINGS") if tv else ("STORAGE","TRANSFER","LINKS","SETTINGS")
+    while time.monotonic()<deadline:
+        try:
+            v=fresh_launch_ui()
+            focus_text=shell("dumpsys","window","windows")
+            resumed_text=shell("dumpsys","activity","activities")
+        except (AssertionError,OSError,ET.ParseError,sp.SubprocessError) as e:
+            last=e;time.sleep(.35);continue
+        if not tv and pixel_launcher_anr(v,focus_text):
+            assert not _launcher_recovered,"Specific Pixel Launcher ANR returned after one bounded dismissal"
+            launcher_recovery_evidence("pixel-launcher-anr-before",v,focus_text,resumed_text)
+            # Re-observe the exact focused dialog before touching it.
+            current=fresh_launch_ui()
+            current_focus=shell("dumpsys","window","windows")
+            if not pixel_launcher_anr(current,current_focus):continue
+            buttons=[n for n in current.iter("node") if n.get("package")=="android" and
+                n.get("resource-id")=="android:id/aerr_close" and n.get("clickable")=="true" and visible(n)]
+            assert len(buttons)<=1,"Ambiguous exact Launcher ANR close button"
+            if buttons:
+                shell("input","tap",*center(buttons[0]));method="exact close button"
+            else:
+                # r2's fallback is limited to this verified foreign launcher.
+                shell("am","force-stop","com.google.android.apps.nexuslauncher");method="exact launcher force-stop"
+            _launcher_recovered=True;recovery_in_launch=True
+            issues.append("Disposable Pixel Launcher ANR recovered once via "+method+"; actual app startup proof separately required")
+            time.sleep(.5)
+            shell("am","start","-W","-n",pkg+"/.MainActivity")
+            deadline=max(deadline,time.monotonic()+20)
+            continue
+        # Only known system runtime-permission controls; no arbitrary dialog closes.
+        ns=[n for n in matches(v,("Разрешить","Allow","Продолжить","Continue",
+            "Во время использования приложения","While using the app"))
+            if any(x in n.get("package","").lower() for x in ("permissioncontroller","packageinstaller"))]
+        if ns:
             if tv:key(23)
             else:shell("input","tap",*center(ns[0]))
             continue
-        if matches(v,("Память","Хранилище","Настройки")):return
+        app_foreground=any("mCurrentFocus" in line and pkg+"/" in line and
+            "Application Not Responding" not in line for line in focus_text.splitlines())
+        app_resumed=any("ResumedActivity" in line and pkg+"/" in line for line in resumed_text.splitlines())
+        app_root=any(n.get("package")==pkg for n in v.iter("node"))
+        if a.seed_vc67:
+            root_controls=bool(matches(v,("Память","Хранилище","Настройки")))
+        else:
+            root_controls=all(len(matches(v,"@hub-tab-"+tag))==1 for tag in expected)
+        if app_root and root_controls and app_foreground and app_resumed:
+            if recovery_in_launch:
+                launcher_recovery_evidence("pixel-launcher-anr-after",v,focus_text,resumed_text)
+            return
         time.sleep(.5)
-    raise AssertionError("Cannot reach real hub")
+    raise AssertionError("Cannot reach real focused/resumed hub: "+str(last))
 def nav(name):
     tags={"Настройки":"SETTINGS","Передача":"TRANSFER","Ссылки":"LINKS","Хранилище":"STORAGE"}
     tag="@hub-tab-"+tags[name];v=ui()
@@ -246,22 +346,44 @@ def nav(name):
     # Legacy phone (vc67) has an untagged touch bar; pick the clickable label at the bottom, not a homonymous heading.
     nodes=matches(v,name);assert nodes
     n=max(nodes,key=lambda n:center(n)[1]);shell("input","tap",*center(n));time.sleep(.4)
+def exact_home_action(v,tag,label):
+    nodes=matches(v,"@"+tag);labels=matches(v,label)
+    assert len(nodes)==1 and len(labels)==1,("missing or duplicate Home action",tag,label)
+    target=target_for(v,nodes[0])
+    assert target.get("clickable")=="true" and visible(target),("inert/clipped Home action",tag)
+    assert bounds(target_for(v,labels[0]))==bounds(target),("Home label not on actual control",tag)
+    return bounds(target)
+
+def screen_density():
+    raw=shell("wm","density")
+    density=dict(re.findall(r"(Physical|Override) density:\s*(\d+)",raw))
+    return int(density.get("Override",density.get("Physical")))
+
 def home_view():
     launch();v=snap("01-storage")
-    assert matches(v,("Отправить файлы","Отправка файлов")), "No primary send action on home"
-    assert matches(v,"Полученные файлы"),"No entry to real received files"
-    assert matches(v,"Личное облако"),"Missing personal cloud entry"
+    home_actions={tag:exact_home_action(v,tag,label) for tag,label in (
+        ("nexus-storage-memory","Внутренняя память"),
+        ("nexus-storage-receive","Принять файлы"),
+        ("nexus-storage-send","Отправить файлы"),
+        ("nexus-storage-received","Полученные файлы"),
+        ("nexus-storage-cloud","Личное облако"))}
+    assert not any("nexus-browser-volume" in n.get("resource-id","") or
+        "nexus-browser-mounted-volume" in n.get("resource-id","") for n in v.iter("node")), "Mounted storage selector leaked into Home"
     counts=lambda t:len(matches(v,t))
-    assert all(counts(t)>0 for t in ["Передача","Ссылки","Настройки"]), "Incomplete root navigation"
+    labels = ["Передача","Настройки"] if tv else ["Передача","Ссылки","Настройки"]
+    assert all(counts(t)>0 for t in labels), "Incomplete root navigation"
+    expected_tabs = ("STORAGE","TRANSFER","SETTINGS") if tv else ("STORAGE","TRANSFER","LINKS","SETTINGS")
+    if tv:
+        tv_visibility_controls(v, False, selected="STORAGE")
     # Verifies macro orientation/dimensions; independently review genuine raster captures.
     frame=images[-1];w,h=frame["width"],frame["height"]
     assert (w>h)==(a.role in ("tablet-landscape","tv")), (a.role,w,h)
 
-    # Actual four touch/focus targets, not a decoratively positioned title.
+    # Actual default root touch/focus targets (three TV, four touch devices).
     # This gate measures the owner's current geometry on the known emulator
     # profiles, independent of whether the section names have translations.
     controls = []
-    for tag in ("STORAGE", "TRANSFER", "LINKS", "SETTINGS"):
+    for tag in expected_tabs:
         nodes = matches(v, "@hub-tab-" + tag)
         assert len(nodes) == 1, (a.role, "missing or duplicated root tab", tag)
         n = target_for(v, nodes[0])
@@ -278,14 +400,72 @@ def home_view():
         assert max(b for l,t,r,b in controls) <= h*.30,(a.role,"top navigation missing",controls)
         nav_edge = "top"
     (out/"root-nav-geometry.json").write_text(json.dumps({"role":a.role,"edge":nav_edge,"image":frame["file"],
-        "width":w,"height":h,"tabs":dict(zip(("STORAGE","TRANSFER","LINKS","SETTINGS"),controls))},indent=2))
+        "width":w,"height":h,"tabs":dict(zip(expected_tabs,controls))},indent=2))
 
     if a.role in ("tablet-landscape","tv"):
         want=1.6 if a.role=="tablet-landscape" else 16/9
         assert abs(w/h-want)<.03, (w,h,want)
+
+    for rect in home_actions.values():
+        l,t,r,b=rect
+        assert 0<=l<r<=w and 0<=t<b<=h,("Home hitbox clipped",rect)
+        if a.role=="phone":assert b<=min(c[1] for c in controls),("Home action under bottom navigation",rect)
+        else:assert t>=max(c[3] for c in controls),("Home action under top navigation",rect)
+    def disjoint(one,two):
+        return one[2]<=two[0]+1 or two[2]<=one[0]+1 or one[3]<=two[1]+1 or two[3]<=one[1]+1
+    boxes=list(home_actions.values())
+    assert all(disjoint(one,two) for i,one in enumerate(boxes) for two in boxes[i+1:]),"Home actions overlap"
+    mem=home_actions["nexus-storage-memory"]
+    receive=home_actions["nexus-storage-receive"];send=home_actions["nexus-storage-send"]
+    density=screen_density()
+    raw_scale=shell("settings","get","system","font_scale")
+    scale=float(raw_scale) if raw_scale and raw_scale!="null" else 1.0
+    width_dp=w*160/density
+    # Width comes from the actual laid-out constraints, not just device role.
+    # At the 640dp boundary (portrait/safe insets), either source branch may
+    # be selected, but the observed geometry must fully satisfy that branch.
+    right_lane=mem[2]<=min(receive[0],send[0])+2
+    normal=scale<1.4
+    if normal and width_dp>=648:assert right_lane,("wide Home must use right hero lane",width_dp,home_actions)
+    if not normal or width_dp<632:assert not right_lane,("narrow/large text must not use wide lane",width_dp,scale)
+    if right_lane:
+        assert abs(receive[0]-send[0])<=2 and abs(receive[2]-send[2])<=2 and receive[3]<=send[1]+1
+        assert abs(mem[1]-receive[1])<=2 and abs(mem[3]-send[3])<=2,("pair lane not aligned to memory hero",home_actions)
+        assert abs((receive[3]-receive[1])-(send[3]-send[1]))<=2,("right-lane actions unequal",home_actions)
+        pair_layout="right-lane"
+    else:
+        assert mem[3]<=min(receive[1],send[1])+1,("pair not below memory",home_actions)
+        horizontal=receive[2]<=send[0]+1 and abs(receive[1]-send[1])<=2
+        if normal and width_dp>=343:assert horizontal,("normal phone pair must share one row",home_actions)
+        if not normal or width_dp<327:assert not horizontal,("narrow/large text pair must stack",home_actions)
+        if horizontal:
+            assert abs(receive[3]-send[3])<=2 and abs((receive[2]-receive[0])-(send[2]-send[0]))<=2,("phone pair unequal",home_actions)
+        else:assert receive[3]<=send[1]+1,("stacked pair order",home_actions)
+        pair_layout="row" if horizontal else "stack"
+    (out/"home-pair-geometry.json").write_text(json.dumps({"layout":pair_layout,"image":frame["file"],
+        "widthDp":width_dp,"fontScale":scale,"actions":home_actions},indent=2))
+
+def wait_destination(anchors,attempts=12,root_settings=False):
+    for _ in range(attempts):
+        v=ui()
+        root_visible=any(matches(v,"@hub-tab-"+tag) for tag in ("STORAGE","TRANSFER","LINKS","SETTINGS"))
+        correct_root=bool(matches(v,"@hub-tab-SETTINGS")) if root_settings else not root_visible
+        if correct_root and all(matches(v,anchor) for anchor in anchors):return v
+        time.sleep(.35)
+    raise AssertionError("Actual destination not observed: "+repr(anchors))
+
 def nested_storage():
-    for label,marker in (("Внутренняя память","local-files"),("Личное облако","personal-cloud"),("Все недавние файлы","recent-files")):
-        launch();activate(label);snap("storage-"+marker);key(4)
+    # Root memory opens LOCAL_FILES (Мои файлы), not the nested BrowserScreen.
+    # Do not mistake yesterday's Home tile label or a recent-indexed date for
+    # successful navigation. Never mount or synthesize a removable device here.
+    destinations=(
+        ("@nexus-storage-memory","local-files",("@home-content-list","Мои файлы","Внутренняя память")),
+        ("@nexus-storage-cloud","personal-cloud",("Личное облако","Google Диск")),
+        ("Все недавние файлы","recent-files",("Недавние файлы","~14 дней •")),
+    )
+    for label,marker,anchors in destinations:
+        launch();activate(label);v=wait_destination(anchors)
+        snap("storage-"+marker,observed=v);key(4)
 def trash_switch():
     v=ui()
     for _ in range(8):
@@ -331,7 +511,11 @@ def category_control(root,label):
         if p.get("clickable")=="true" or p.get("focusable")=="true":candidates.append(p)
     unique={bounds(n):n for n in candidates}
     assert len(unique)==1, f"Expected one category control: {label}: {list(unique)}"
-    return next(iter(unique.values()))
+    control=next(iter(unique.values()))
+    tag={"Приложение":"app","Хранилище":"storage","Безопасность":"security","Внешний вид":"appearance"}[label]
+    tagged=matches(root,"@nexus_settings_"+tag)
+    assert len(tagged)==1 and bounds(target_for(root,tagged[0]))==bounds(control),("Category label not bound to unique actual control",label)
+    return control
 def select_category(label):
     v=ui();n=category_control(v,label)
     if tv:
@@ -344,28 +528,62 @@ def settings_view():
     launch();nav("Настройки")
     cats=("Приложение","Хранилище","Безопасность","Внешний вид")
     anchors=("Версия и обновления","Анализ памяти","Личный сейф","Главная и размер плиток")
-    v,_=wait(anchors[0]);points=[]
+    v=wait_destination((anchors[0],),root_settings=True);points=[]
+    category_boxes=[]
     for label in cats:
-        points.append(center(category_control(v,label)))
-    w=int.from_bytes(capture_png()[16:20],"big")
+        control=category_control(v,label)
+        points.append(center(control));category_boxes.append(bounds(control))
+    frame=capture_png();w=int.from_bytes(frame[16:20],"big");h=int.from_bytes(frame[20:24],"big")
     x=[t[0] for t in points];y=[t[1] for t in points]
     if a.role=="phone":
         assert x[1]>x[0] and x[3]>x[2] and max(abs(y[1]-y[0]),abs(y[3]-y[2]))<35 and y[2]>y[0],("phone 2x2",points)
+        nav_nodes=matches(v,"@hub-tab-SETTINGS");assert len(nav_nodes)==1
+        nav_box=bounds(target_for(v,nav_nodes[0]))
+        detail=matches(v,anchors[0]);backup=matches(v,"Резервные копии")
+        assert len(detail)==len(backup)==1
+        detail_box=bounds(target_for(v,detail[0]));backup_box=bounds(target_for(v,backup[0]))
+        cat_top=min(box[1] for box in category_boxes);cat_bottom=max(box[3] for box in category_boxes)
+        density=screen_density()
+        assert 0<=detail_box[1]<detail_box[3]<=backup_box[1]<backup_box[3]<=cat_top<=cat_bottom<=nav_box[1]<=h,("phone settings controls are not above bottom grid/nav",detail_box,backup_box,category_boxes,nav_box)
+        assert (cat_top-backup_box[3])*160/density<=36,("short settings panel is not anchored to category grid",backup_box,cat_top)
+        assert (nav_box[1]-cat_bottom)*160/density<=44,("category grid not anchored near bottom navigation",category_boxes,nav_box)
+        # The selected root tab is the only Settings header on phones.
+        assert all(bounds(target_for(v,n))==nav_box for n in matches(v,"Настройки")), "Duplicate phone Settings title"
+        cards=matches(v,"@settings_storage_cleanup")
+        assert len(cards)<=1,"Duplicate contextual cleanup card"
+        cleanup=None
+        if cards:
+            cleanup=bounds(target_for(v,cards[0]))
+            assert 0<=cleanup[1]<cleanup[3]<=detail_box[1],("Cleanup card overlaps/pushes parameter panel",cleanup,detail_box)
+        (out/"settings-phone-geometry.json").write_text(json.dumps({"width":w,"height":h,"density":density,
+            "categories":dict(zip(cats,category_boxes)),"detail":detail_box,"backup":backup_box,
+            "nav":nav_box,"cleanup":cleanup},indent=2))
     if a.role in ("tablet-landscape","tablet-portrait","tv"):
         detail=matches(v,anchors[0])[0]
         assert max(x)-min(x)<w*.1 and center(detail)[0]>max(x) and all(y[i]<y[i+1] for i in range(3)),("left rail/detail",points)
     for i,cat in enumerate(cats):
         if i:select_category(cat)
-        v,_=wait(anchors[i])
+        v=wait_destination((anchors[i],),root_settings=True)
         assert all(not matches(v,other) for j,other in enumerate(anchors) if j!=i),"Another category's controls leaked"
-        snap("settings-"+str(i+1))
+        if a.role=="phone":
+            selected_anchor=matches(v,anchors[i]);assert len(selected_anchor)==1
+            current_categories=[bounds(category_control(v,label)) for label in cats]
+            detail_now=bounds(target_for(v,selected_anchor[0]))
+            assert detail_now[3]<=min(box[1] for box in current_categories),("category details overlap bottom grid",cats[i])
+        snap("settings-"+str(i+1),observed=v)
         if i==0:
-            activate("Резервные копии");snap("settings-backup");key(4);wait(anchors[i])
+            activate("Резервные копии")
+            screen=wait_destination(("Резервные копии",))
+            snap("settings-backup",observed=screen);key(4)
+            wait_destination((anchors[i],),root_settings=True)
         if i==1:
-            for label,id in [("Анализ памяти","analysis"),("Корзина","trash")]:
-                activate(label);snap("storage-"+id);key(4);wait(anchors[i])
+            for label,id,destination in [("Анализ памяти","analysis",("Анализ памяти",("Память телефона","Память устройства"),"Обновить")),
+                 ("Корзина","trash",("Корзина",))]:
+                activate(label);screen=wait_destination(destination)
+                snap("storage-"+id,observed=screen);key(4)
+                wait_destination((anchors[i],),root_settings=True)
         if i==2:
-            activate(anchors[i]);secure_vault_entry();key(4);wait(anchors[i])
+            activate(anchors[i]);secure_vault_entry();key(4);wait_destination((anchors[i],),root_settings=True)
             issues.append("Vault locked entry and Back verified by UI; screenshot intentionally unavailable under app FLAG_SECURE, no device PIN entered")
             events.append({"check":"vault-secure-locked-entry","status":"pass","evidence":"vault-locked-entry.xml","visualProof":"FLAG_SECURE; no PNG"})
 def back_to_links():
@@ -468,6 +686,133 @@ def create_link(url,title):
     activate("@nexus_link_save" if matches(v,"@nexus_link_save") else "Сохранить")
     v,link=wait(title);snap("links-saved-"+title)
 
+def tv_visibility_controls(v, enabled, selected=None):
+    """Actual root dock, not labels elsewhere on Home or in Settings."""
+    assert tv, "TV visibility is not a phone/tablet preference"
+    all_tags = ("STORAGE", "TRANSFER", "LINKS", "SETTINGS")
+    expected = all_tags if enabled else ("STORAGE", "TRANSFER", "SETTINGS")
+    controls = {}
+    selected_tags = []
+    for tag in all_tags:
+        raw = [n for n in v.iter("node") if n.get("resource-id", "").split("/")[-1] == "hub-tab-" + tag]
+        if tag not in expected:
+            assert not raw, ("hidden TV Links still exists in the actual dock", tag)
+            continue
+        nodes = matches(v, "@hub-tab-" + tag)
+        assert len(raw) == len(nodes) == 1, ("missing, hidden or duplicate TV dock target", tag)
+        n = target_for(v, nodes[0])
+        assert n.get("focusable") == "true" and n.get("clickable") == "true", (tag, "inert TV dock target")
+        controls[tag] = bounds(n)
+        if nodes[0].get("selected") == "true" or n.get("selected") == "true":
+            selected_tags.append(tag)
+    assert len(selected_tags) == 1, ("TV dock must have exactly one selected tab", selected_tags)
+    if selected is not None:
+        assert selected_tags == [selected], ("unexpected selected TV tab", selected_tags, selected)
+    ordered = list(controls.values())
+    assert all(one[2] <= two[0]+2 for one, two in zip(ordered, ordered[1:])), ("TV dock visual order/overlap", controls)
+    assert max(t for l,t,r,b in ordered) < min(b for l,t,r,b in ordered), ("TV dock must form one row", controls)
+    return controls, selected_tags[0]
+
+def tv_visibility_row(v):
+    nodes = matches(v, "@tv_links_visibility")
+    assert len(nodes) == 1, "Unique visible TV-only Appearance toggle required"
+    n = target_for(v, nodes[0])
+    assert n.get("focusable") == "true" and n.get("clickable") == "true", "TV toggle is not remote-actionable"
+    state = next((e for e in (nodes[0], n) if e.get("checkable") == "true" and e.get("checked") in ("true", "false")), None)
+    assert state is not None, "Actual tagged TV toggle must expose its checked state"
+    return n, state.get("checked") == "true"
+
+def wait_tv_visibility(enabled, appearance=False, selected=None):
+    # Read independent fresh hierarchies twice; DataStore and dock recomposition
+    # are asynchronous and an immediately restored activity is not a proof.
+    last = None
+    consecutive = 0
+    for _ in range(12):
+        v = ui()
+        try:
+            controls, active = tv_visibility_controls(v, enabled, selected)
+            if appearance:
+                _, checked = tv_visibility_row(v)
+                assert checked == enabled, ("unexpected actual TV toggle state", checked, enabled)
+            consecutive += 1
+            if consecutive >= 2:
+                return v
+        except AssertionError as exc:
+            last = exc
+            consecutive = 0
+        time.sleep(.30)
+    raise AssertionError("TV Links visibility/dock did not converge: " + repr(last))
+
+def tv_visibility_evidence(name, v, enabled, selected=None, appearance=False):
+    controls, active = tv_visibility_controls(v, enabled, selected)
+    result = {"phase": name, "tabs": controls, "selected": active, "expectedLinksVisible": enabled}
+    if appearance:
+        node, checked = tv_visibility_row(v)
+        assert checked == enabled
+        result["toggle"] = {"checked": checked, "bounds": bounds(node)}
+    snap(name, observed=v)
+    frame = images[-1]
+    w,h = frame["width"],frame["height"]
+    assert all(0 <= l < r <= w and 0 <= t < b <= h for l,t,r,b in controls.values())
+    assert max(b for l,t,r,b in controls.values()) <= h*.30, "TV dock not at the top"
+    result["screenshot"] = frame["file"]
+    result["screenshotSHA256"] = frame["sha256"]
+    path = out/"tv-links-visibility.json"
+    previous = json.loads(path.read_text()) if path.exists() else []
+    path.write_text(json.dumps(previous + [result], ensure_ascii=False, indent=2), encoding="utf-8")
+
+def tv_open_links_visibility_appearance():
+    launch()
+    nav("Настройки")
+    wait("Внешний вид", attempts=10)
+    select_category("Внешний вид")
+    # If view restoration scrolls the details, reveal the row using normal
+    # directional keys only, never activate a hidden/mismatched control.
+    for direction in (20, 19):
+        for _ in range(6):
+            v = ui()
+            if matches(v, "@tv_links_visibility"):
+                return
+            key(direction)
+    raise AssertionError("TV-only Appearance toggle is not reachable")
+
+def tv_set_links_visibility(enabled, phase):
+    assert tv
+    tv_open_links_visibility_appearance()
+    v = wait_tv_visibility(not enabled, appearance=True, selected="SETTINGS")
+    control, checked = tv_visibility_row(v)
+    assert checked != enabled
+    remote("@tv_links_visibility", target_box=bounds(control))
+    v = ui()
+    target, actual = tv_visibility_row(v)
+    assert actual == checked and focus(v) is not None and bounds(focus(v)) == bounds(target), (
+        "D-pad did not focus the exact TV-only toggle before OK")
+    tv_visibility_evidence(phase+"-before", v, not enabled, selected="SETTINGS", appearance=True)
+    key(23)  # exactly one ordinary remote OK on the actual tagged toggle
+    v = wait_tv_visibility(enabled, appearance=True, selected="SETTINGS")
+    tv_visibility_evidence(phase+"-after", v, enabled, selected="SETTINGS", appearance=True)
+
+def tv_verify_links_visibility_restart(enabled, phase):
+    assert tv
+    # Normal force-stop/relaunch preserves all app data. Verify root membership
+    # before any changes, then checked value on the real Appearance control.
+    launch()
+    wait_tv_visibility(enabled)
+    nav("Хранилище")
+    v = wait_tv_visibility(enabled, selected="STORAGE")
+    tv_visibility_evidence(phase+"-dock", v, enabled, selected="STORAGE")
+    nav("Настройки")
+    wait("Внешний вид", attempts=10)
+    select_category("Внешний вид")
+    for direction in (20, 19):
+        for _ in range(6):
+            v=ui()
+            if matches(v,"@tv_links_visibility"):break
+            key(direction)
+        if matches(v,"@tv_links_visibility"):break
+    v = wait_tv_visibility(enabled, appearance=True, selected="SETTINGS")
+    tv_visibility_evidence(phase+"-checked", v, enabled, selected="SETTINGS", appearance=True)
+
 def links_view():
     if tv:
         from tv_links_probe import run_tv_links
@@ -514,6 +859,9 @@ def check_adb_binary_transport(payload):
                 "execOutSha256":hashlib.sha256(legacy).hexdigest()})
         finally:shell("rm","-f",device_path)
 def transfer_view():
+    if not a.seed_vc67:
+        from transfer_probe import verify_transfer
+        return verify_transfer(globals())
     launch();nav("Передача");v,_=wait(("Включить передачу","Остановить передачу") if a.seed_vc67 else "Приём файлов")
     snap("transfer-initial")
     if matches(v,"Включить передачу"):activate("Включить передачу")

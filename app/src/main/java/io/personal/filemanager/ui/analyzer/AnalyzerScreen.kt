@@ -62,6 +62,9 @@ import io.personal.filemanager.core.FileKind
 import io.personal.filemanager.core.formatSize
 import io.personal.filemanager.data.FileEntry
 import io.personal.filemanager.data.analyzer.AnalysisResult
+import io.personal.filemanager.data.analyzer.CachedStorageAnalysis
+import io.personal.filemanager.data.analyzer.CleanupInsightPolicy
+import io.personal.filemanager.data.analyzer.CleanupTarget
 import io.personal.filemanager.data.analyzer.AnalyzedFile
 import io.personal.filemanager.data.analyzer.StorageAnalyzer
 import io.personal.filemanager.ui.isTelevisionUi
@@ -97,9 +100,12 @@ data class AnalyzerState(
  */
 class AnalyzerViewModel(private val container: AppContainer) : ViewModel() {
     companion object {
-        @Volatile private var cachedResult: AnalysisResult? = null
+        private val cachedResult = MutableStateFlow<CachedStorageAnalysis?>(null)
+        internal val latestAnalysis = cachedResult.asStateFlow()
     }
-    private val _state = MutableStateFlow(AnalyzerState(result = cachedResult))
+    private val _state = MutableStateFlow(AnalyzerState(
+        result = cachedResult.value?.takeIf { it.rootPath == container.storage.rootPath }?.result,
+    ))
     val state = _state.asStateFlow()
     private var job: Job? = null
 
@@ -110,16 +116,18 @@ class AnalyzerViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         _state.value = _state.value.copy(scanning = true, progress = 0, error = null)
+        val scanRoot = container.storage.rootPath
+        val startedAtMillis = System.currentTimeMillis()
         job = viewModelScope.launch {
             try {
                 val scan = withContext(Dispatchers.IO) {
                     StorageAnalyzer().scan(
-                        root = File(container.storage.rootPath),
+                        root = File(scanRoot),
                         onProgress = { n -> _state.value = _state.value.copy(progress = n) },
                         cancelled = { !isActive },
                     )
                 }
-                cachedResult = scan
+                cachedResult.value = CachedStorageAnalysis(scan, scanRoot, startedAtMillis)
                 _state.value = AnalyzerState(result = scan, progress = scan.scannedFiles)
             } catch (_: CancellationException) {
                 _state.value = _state.value.copy(scanning = false, error = if (_state.value.result == null) "Анализ остановлен" else null)
@@ -132,10 +140,9 @@ class AnalyzerViewModel(private val container: AppContainer) : ViewModel() {
     fun cancel() { job?.cancel() }
 }
 
-private const val DUPLICATE_MIN_SIZE = 64 * 1024L
-
 @Composable
-fun AnalyzerScreen() {
+fun AnalyzerScreen(initialFocus: String? = null) {
+    val focus = CleanupTarget.entries.firstOrNull { it.routeKey == initialFocus }
     val vm = appViewModel { AnalyzerViewModel(it) }
     val state by vm.state.collectAsStateWithLifecycle()
     LaunchedEffect(vm) { if (vm.state.value.result == null) vm.start() }
@@ -147,14 +154,14 @@ fun AnalyzerScreen() {
         (info.usedBytes.toDouble() / info.totalBytes).toFloat().coerceIn(0f, 1f)
     } else 0f
 
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    var openedCategory by remember { mutableStateOf<String?>(null) }
+    var tab by rememberSaveable { mutableIntStateOf(focus?.tab ?: 0) }
+    var openedCategory by remember { mutableStateOf<String?>(if (focus == CleanupTarget.OLD_APK) "APK" else null) }
     var openedDuplicate by remember { mutableStateOf<String?>(null) }
     var includeSmall by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     val result = state.result
     val visibleDuplicates = remember(result, includeSmall) {
-        result?.duplicates?.filter { includeSmall || it.bytesPerFile >= DUPLICATE_MIN_SIZE }.orEmpty()
+        result?.duplicates?.filter { includeSmall || it.bytesPerFile >= CleanupInsightPolicy.DUPLICATE_MIN_SIZE }.orEmpty()
     }
 
     fun toggle(path: String) {

@@ -19,9 +19,6 @@ internal fun TrustedDevicesPanel(manager: TransferManager) {
     var picking by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<File?>(null) }
     var forget by remember { mutableStateOf(false) }
-    if (state.addresses.isNotEmpty()) {
-        Text("Адрес для приложения\n" + state.addresses.joinToString("\n"))
-    }
     if (connected.isNotEmpty()) {
         Text("Доступ с телефона", style = MaterialTheme.typography.titleLarge)
         for (device in connected) {

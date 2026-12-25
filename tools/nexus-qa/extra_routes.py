@@ -805,72 +805,23 @@ def run_extra_routes(ctx, diagnostic_tv=False):
             proof_file.write_text(json.dumps(previous + [proof], ensure_ascii=False, indent=2), encoding="utf-8")
 
     def tv_receive_search_fixture():
-        # Use the normal browser receiver protocol already exercised in transfer_view.
-        # All data, endpoint, user approval, and resulting bytes are from this disposable
-        # TV emulator; nothing is injected into the app's index or private storage.
-        from urllib.parse import urlparse
-        import urllib.request
+        # Current real signed UI and same QR/browser protocol as transfer_view;
+        # use its real receiver file for the existing indexed-search assertion.
+        from transfer_probe import receiver_ready, capture_receiver, browser_receive
         filename = prefix + "received-search.txt"
         payload = b"Nexus QA real browser transfer for indexed filename search.\n"
-        launch()
-        nav("Передача")
-        v, _ = wait("Приём файлов", attempts=10)
-        started = bool(matches(v, "Включить передачу"))
-        if started:
-            activate("Включить передачу")
+        started, v = receiver_ready(ctx)
         try:
-            v, _ = wait("QR подключения", attempts=12)
-            assert matches(v, "Приём включён"), "Real receiver did not start"
-            urls = [u for n in v.iter("node") for l in ctx["words"](n)
-                    for u in re.findall(r"https?://[^\s;,]+", l)]
-            candidates = [urlparse(u) for u in urls]
-            p = next((u for u in candidates if u.scheme == "http" and u.hostname and u.port), None)
-            assert p is not None, "Current receiver has no visible normal HTTP browser URL"
-            fwd = ctx["shell_forward"](p.port)
-            try:
-                base = "http://127.0.0.1:" + fwd
-                credential = None
-                with urllib.request.urlopen(urllib.request.Request(base + "/", headers={"Host": p.netloc}), timeout=8) as response:
-                    assert response.status == 200 and "Выбрать файлы".encode() in response.read(32768)
-                def request(method, route, data=None, headers=None):
-                    hs = {"Host": p.netloc}
-                    if isinstance(data, dict):
-                        data = json.dumps(data).encode()
-                        hs["Content-Type"] = "application/json"
-                    if credential:
-                        hs["Authorization"] = "Bearer " + credential
-                    hs.update(headers or {})
-                    req = urllib.request.Request(base + route, data=data, headers=hs, method=method)
-                    with urllib.request.urlopen(req, timeout=12) as res:
-                        return json.loads(res.read(80000))
-                pair = request("POST", "/pair", {"name": "Nexus QA disposable search browser"})["id"]
-                assert request("GET", "/pair/" + pair).get("token") is None
-                wait("Разрешить", attempts=8)
-                activate("Разрешить")  # real visible receiver approval by D-pad
-                credential = request("GET", "/pair/" + pair)["token"]
-                assert credential, "Receiver did not authorize the actual pairing"
-                batch = request("POST", "/batch")["id"]
-                fid = request("POST", "/offer", {"name": filename, "size": len(payload), "batch": batch})["id"]
-                assert request("PUT", "/upload/" + fid, payload, {"X-Offset": "0"})["offset"] == len(payload)
-                request("POST", "/upload/" + fid)
-                status = request("GET", "/upload/" + fid)
-                assert status["done"], "Native receiver did not commit actual search fixture"
-                hits = cmd(["adb", "shell", "find", "/sdcard/", "-type", "f", "-name", filename], check=False).decode().splitlines()
-                hits = [h.strip() for h in hits if h.strip().startswith("/sdcard/") and h.strip().endswith("/" + filename)]
-                assert len(hits) == 1, "Exactly one real received test file required"
-                received_path = hits[0]
-                assert ctx["read_device_binary"](received_path, payload) == payload
-                (ctx["out"] / "extra-tv-received-search-proof.json").write_text(json.dumps({
-                    "file": filename, "path": received_path, "bytes": len(payload),
-                    "sha256": hashlib.sha256(payload).hexdigest(), "receiverCommitted": True,
-                    "realUiPairing": True}, ensure_ascii=False, indent=2), encoding="utf-8")
-            finally:
-                cmd(["adb", "forward", "--remove", "tcp:" + fwd])
+            browser, _, _, _ = capture_receiver(ctx, "extra-tv-search-receiver", v)
+            proof = browser_receive(ctx, browser, filename, payload,
+                                    "Nexus QA disposable search browser")
+            (ctx["out"] / "extra-tv-received-search-proof.json").write_text(
+                json.dumps(proof, ensure_ascii=False, indent=2), encoding="utf-8")
         finally:
             if started:
                 activate("Остановить передачу")
                 wait("Приём выключен", attempts=10)
-        return filename, received_path, payload
+        return filename, proof["path"], payload
 
     def search_result(v, wanted, query):
         count = any(re.search(r"^Найдено: [1-9]\d* файл", w)

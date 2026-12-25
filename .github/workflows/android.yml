@@ -141,7 +141,7 @@ jobs:
           PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
         run: python3 tools/verify_drive_oauth.py
 
-      # The ordinary release publisher below is unchanged. For vc68 only, an exact
+      # The ordinary release publisher below is unchanged. For protected vc68/vc69, an exact
       # accepted candidate is required when the production source advances.
       - name: Resolve exact signed Nexus candidate
         id: promotion

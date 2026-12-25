@@ -9,6 +9,8 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nexus_release_version import protected_identity, universal_apk_name
 
 EXPECTED_CERT = "d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7"
 
@@ -52,16 +54,30 @@ def inspect_apk(apk,version_code,version_name,sha):
     subprocess.run([str(sdk/"zipalign"),"-c","-P","16","4",str(apk)],check=True)
     print("Actual APK identity verified by apksigner, aapt2 and zipalign -P 16.")
 
+def checkout_identity():
+    source=(Path(__file__).resolve().parents[2]/"app"/"build.gradle.kts").read_text()
+    release=protected_identity(source)
+    if release is None:
+        raise ValueError("Candidate QA requires an explicitly protected Nexus checkout")
+    return release
+
+
 def extract_candidate(src,dst,want):
+    # Version comes from this exact QA tag checkout, not from its downloaded manifest.
+    version_code,version_name=checkout_identity()
+    apk_name=universal_apk_name(version_code,version_name)
     assert re.fullmatch(r"[a-f0-9]{64}",want)
     with zipfile.ZipFile(src) as z:
         names=[i for i in z.infolist() if i.filename.rsplit("/",1)[-1]=="RELEASE_IDENTITY.json"]
         assert len(names)==1 and names[0].file_size<100000,"Exactly one manifest required"
-        rows=json.loads(z.read(names[0]));row=next(i for i in rows if i["abi"]=="universal" and i["sha256"]==want)
-        assert row["package"]=="io.personal.filemanager" and row["version_code"]==68 and row["version_name"]=="0.13.20"
-        assert row["signature_verified"] and not row["debuggable"]
+        rows=json.loads(z.read(names[0]))
+        assert isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict)
+        row=rows[0]
+        assert row["abi"]=="universal" and row["sha256"]==want
+        assert row["package"]=="io.personal.filemanager" and row["version_code"]==version_code and row["version_name"]==version_name
+        assert row["signature_verified"] is True and row["debuggable"] is False and row["zipalign_16k"] is True
         assert row["certificate_sha256"].replace(":","").lower()==EXPECTED_CERT
-        assert re.fullmatch(r'personal-file-manager-[0-9A-Za-z.]+-release-vc68-universal\.apk',row["file"])
+        assert row["file"]==apk_name
         files=[i for i in z.infolist() if i.filename.rsplit("/",1)[-1]==row["file"]]
         assert len(files)==1 and 0<files[0].file_size<512*1024*1024
         h=hashlib.sha256()
@@ -69,7 +85,7 @@ def extract_candidate(src,dst,want):
             for chunk in iter(lambda:source.read(1<<20),b""):
                 h.update(chunk);target.write(chunk)
         assert h.hexdigest()==want
-    inspect_apk(dst,68,"0.13.20",want)
+    inspect_apk(dst,version_code,version_name,want)
 
 if __name__=="__main__":
     if len(sys.argv)==6 and sys.argv[1]=="--apk":

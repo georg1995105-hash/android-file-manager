@@ -25,7 +25,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -114,7 +113,6 @@ fun AppSettingsScreen(showBack: Boolean = true) {
                 sideBySide = sideBySide,
                 phoneBottomCategories = phone,
                 bottomAlignShortParameters = rootPhone,
-                showStorageCleanup = rootPhone,
                 modifier = Modifier.fillMaxSize(),
                 categoryWidth = (maxWidth * 0.31f).coerceIn(144.dp, 246.dp)
             ) {
@@ -212,7 +210,6 @@ internal fun NexusSettingsContent(
     categoryWidth: androidx.compose.ui.unit.Dp = 190.dp,
     phoneBottomCategories: Boolean = false,
     bottomAlignShortParameters: Boolean = false,
-    showStorageCleanup: Boolean = false,
     parameters: @Composable ColumnScope.() -> Unit
 ) {
     val group = RoundedCornerShape(20.dp)
@@ -248,10 +245,6 @@ internal fun NexusSettingsContent(
                 bottom = if (bottomAlignShortParameters) 12.dp else 4.dp,
             )
         ) {
-            val viewportWidth = maxWidth
-            val viewportHeight = maxHeight
-            val density = LocalDensity.current
-            val imeVisible = WindowInsets.ime.getBottom(density) > 0
             val crampedHeight = maxHeight < 280.dp
             // Capture the BoxWithConstraints receiver before entering ColumnScope.
             val compactCategoryRow = crampedHeight && maxWidth >= 330.dp
@@ -265,29 +258,13 @@ internal fun NexusSettingsContent(
                         // the panel's height. A short scroll child wraps and
                         // meets the category grid; a long one occupies the
                         // entire viewport with ordinary top-start scrolling.
-                        // Measure the actual available gap; do not allocate space for a
-                        // recommendation or change the already anchored settings controls.
-                        var viewportPx by remember(viewportWidth, viewportHeight, density) { mutableIntStateOf(0) }
-                        var parametersPx by remember(viewportWidth, viewportHeight, density) { mutableIntStateOf(0) }
                         Box(
-                            Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewportPx = it.height },
+                            Modifier.weight(1f).fillMaxWidth(),
                             contentAlignment = Alignment.BottomCenter,
                             propagateMinConstraints = false,
                         ) {
-                            Column(
-                                Modifier.fillMaxWidth().onSizeChanged { parametersPx = it.height }
-                                    .verticalScroll(rememberScrollState())
-                            ) {
+                            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                                 NexusSettingsPanel(parameters)
-                            }
-                            if (showStorageCleanup && !imeVisible && !crampedHeight &&
-                                density.fontScale < 1.3f && viewportWidth >= 300.dp && parametersPx > 0 &&
-                                viewportPx - parametersPx >= with(density) { 132.dp.roundToPx() }
-                            ) {
-                                Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-                                    .fillMaxWidth().heightIn(max = 112.dp)) {
-                                    StorageCleanupCard()
-                                }
                             }
                         }
                     } else {

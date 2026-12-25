@@ -150,7 +150,7 @@ def validate_archive(archive, target, digest, certificate, inspector, *, version
 
 
 def main():
-    # vc68 and vc69 both retain the same strict exact-signed Nexus promotion gate.
+    # Every explicitly protected Nexus identity retains the strict exact-signed promotion gate.
     # No protected version may fall through to the ordinary builder.
     release = protected_identity(Path("app/build.gradle.kts").read_text())
     if release is None:

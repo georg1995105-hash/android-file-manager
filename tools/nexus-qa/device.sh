@@ -10,6 +10,14 @@ if [[ "$role" == tablet ]]; then
   python3 tools/nexus-qa/avd_startup.py prepare landscape nexus-evidence/tablet-startup-diagnostics/before-install
 fi
 if [[ "$role" == phone ]]; then
+  protected_code=$(PYTHONPATH=tools python3 -c 'from nexus_release_version import protected_identity; from pathlib import Path; print(protected_identity(Path("app/build.gradle.kts").read_text())[0])')
+  if [[ "$protected_code" == 70 ]]; then
+    # Separate disposable debug fixture before installing ANY signed baseline.
+    # This never uninstalls/clears the subsequent signed upgrade installation.
+    : "${NEXUS_BATCH_TESTS_DIR:?Missing exact v70 instrumentation artifact}"
+    : "${NEXUS_BATCH_TEST_ARTIFACT:?Missing digest-verified v70 test identity}"
+    bash tools/nexus-qa/batch-device.sh "$NEXUS_BATCH_TESTS_DIR"
+  fi
   old="$RUNNER_TEMP/nexus-old-vc67.apk"
   oldsha=0aebc5bdc6ea3cc6a788d3e5d30188a432ebdb380b8712efebd52b9bcae15e1e
   base=https://raw.githubusercontent.com/georg1995105-hash/android-file-manager/64a47091388a61c05edb2920ee1692f06bf9a728

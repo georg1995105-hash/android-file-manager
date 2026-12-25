@@ -18,25 +18,45 @@ import urllib.error
 import urllib.request
 
 
-RECEIVE = "Принять"
-SEND = "Отправить"
-MORE = "Дополнительно"
-START = "Включить передачу"
-STOP = "Остановить передачу"
-ACTIVE = "Приём включён"
-INACTIVE = "Приём выключен"
+RECEIVE_TAG = "@transfer.mode.receive"
+SEND_TAG = "@transfer.mode.send"
+MORE = "@transfer.more"
+RECEIVE_TITLE = "Приём файлов"
+DONE = "Готово"
+STOP = "Остановить"
+STOP_MODAL = "Остановить приём"
+ACTIVE = "Готов к приёму"
+SHOW_QR = "Показать QR-код"
 QR = "QR подключения"
+READY_TAG = "@transfer.receive"
+PENDING_PEER = "@transfer.send.pick-peer"
 
 
-def choose_mode(ctx, label):
-    # Re-select explicit mode only when actually visible; do not rely on
-    # a cached active receiver or auto-start from ordinary root navigation.
-    tag = "@transfer.mode.receive" if label == RECEIVE else "@transfer.mode.send"
-    ctx["wait"](tag)
-    ctx["activate"](tag)
-    mode = "@transfer.receive" if label == RECEIVE else "@transfer.send"
-    v, _ = ctx["wait"](mode)
-    return v
+def wait_action(ctx, tag, attempts=14):
+    for _ in range(attempts):
+        v = ctx["ui"]()
+        nodes = ctx["matches"](v, tag)
+        if nodes:
+            action = ctx["target_for"](v, nodes[0])
+            if action.get("clickable") == "true" and action.get("enabled", "true") == "true":
+                return v
+        time.sleep(.35)
+    raise AssertionError("Actual enabled action not observed: " + tag)
+
+
+def wait_receiver_ready_card(ctx, attempts=14):
+    for _ in range(attempts):
+        v = ctx["ui"]()
+        if all(ctx["matches"](v, label) for label in (READY_TAG, ACTIVE, SHOW_QR, STOP)) and not ctx["matches"](v, QR):
+            return v
+        time.sleep(.35)
+    raise AssertionError("Closing QR did not retain the actual idle receiving listener card")
+
+
+def close_receiver_modal(ctx):
+    ctx["wait"]((DONE,))
+    ctx["activate"](DONE)
+    return wait_receiver_ready_card(ctx)
 
 
 def receiver_ready(ctx, navigate=True):
@@ -44,17 +64,53 @@ def receiver_ready(ctx, navigate=True):
         ctx["launch"]()
         ctx["nav"]("Передача")
     initial = ctx["ui"]()
-    started = not bool(ctx["matches"](initial, ACTIVE))
-    if ctx["matches"](initial, START):
-        # Receive normally starts the manager; if an existing Receive mode
-        # was expressly stopped, start it with its own real control.
-        ctx["activate"](START)
-    elif not ctx["matches"](initial, QR):
-        assert ctx["matches"](initial, RECEIVE), "Missing real Receive action"
-        choose_mode(ctx, RECEIVE)
+    started = not bool(ctx["matches"](initial, ACTIVE) or ctx["matches"](initial, QR))
+    if not ctx["matches"](initial, QR) and not ctx["matches"](initial, RECEIVE_TITLE):
+        if ctx["matches"](initial, SHOW_QR):
+            ctx["activate"](SHOW_QR)
+        else:
+            wait_action(ctx, RECEIVE_TAG)
+            ctx["activate"](RECEIVE_TAG)
     v, _ = ctx["wait"](QR, attempts=14)
-    assert ctx["matches"](v, ACTIVE), "Real receiver not active"
+    assert ctx["matches"](v, RECEIVE_TITLE) and ctx["matches"](v, DONE) and ctx["matches"](v, STOP_MODAL), \
+        "Actual receiver QR modal or controls absent"
     return started, v
+
+
+def stop_receiver(ctx, endpoint=None):
+    """Stop through real UI; on a decoded endpoint also prove listener closed."""
+    initial = ctx["ui"]()
+    if ctx["matches"](initial, QR):
+        ctx["activate"](STOP_MODAL)
+    else:
+        wait_receiver_ready_card(ctx)
+        ctx["activate"](STOP)
+    browser = endpoint[0] if endpoint is not None else None
+    fwd = ctx["shell_forward"](browser.port) if browser is not None else None
+    closed = 0
+    try:
+        for _ in range(14):
+            v = ctx["ui"]()
+            clean = all(ctx["matches"](v, tag) for tag in (RECEIVE_TAG, SEND_TAG)) and not any(
+                ctx["matches"](v, label) for label in (READY_TAG, ACTIVE, SHOW_QR, STOP, QR, STOP_MODAL))
+            if fwd is not None:
+                # The actual old browser port must no longer accept connections.
+                # A live HTTP error still means a listener; no auth bypass.
+                try:
+                    req = urllib.request.Request("http://127.0.0.1:" + fwd + "/", headers={"Host": browser.netloc})
+                    with urllib.request.urlopen(req, timeout=1.2):
+                        closed = 0
+                except urllib.error.HTTPError:
+                    closed = 0
+                except (urllib.error.URLError, OSError, TimeoutError):
+                    closed += 1
+            if clean and (fwd is None or closed >= 2):
+                return v
+            time.sleep(.4)
+        raise AssertionError("Actual receiver did not stop/close its previous QR endpoint")
+    finally:
+        if fwd is not None:
+            remove_forward(ctx, fwd)
 
 
 def parse_qr(qr):
@@ -70,17 +126,33 @@ def parse_qr(qr):
     return p._replace(fragment=""), native, m[2].lower(), name
 
 
-def capture_receiver(ctx, marker, v=None):
+def decode_receiver_qr(ctx, marker, v=None):
     v = ctx["snap"](marker, v)
-    bounds = ctx["bounds"](ctx["matches"](v, QR)[0])
+    images = ctx["matches"](v, QR)
+    assert len(images) == 1 and images[0].get("content-desc") == QR, "Exactly one real QR image required"
+    assert ctx["matches"](v, RECEIVE_TITLE) and ctx["matches"](v, DONE) and ctx["matches"](v, STOP_MODAL)
+    bounds = ctx["bounds"](images[0])
     t = os.environ["RUNNER_TEMP"]
     qr = ctx["cmd"](["java", "-cp", t + os.pathsep + t + "/nexus-zxing.jar",
           "ReadQr", str(ctx["out"] / (marker + ".png")), *map(str, bounds)]).decode().strip()
-    browser, port, pin, name = parse_qr(qr)
-    # Owner moved technical addresses under Additional. Still compare the
-    # actual decoded QR to REAL visible browser + native addresses there.
-    read_additional(ctx, (browser,port,pin,name), marker + "-additional")
-    return browser, port, pin, name
+    return parse_qr(qr)
+
+
+def capture_receiver(ctx, marker, v=None):
+    endpoint = decode_receiver_qr(ctx, marker, v)
+    # Done closes only the modal; the actual HTTP/TLS listener must remain
+    # available for the same approved receiver/QR protocol tested below.
+    close_receiver_modal(ctx)
+    read_additional(ctx, endpoint, marker + "-additional")
+    return endpoint
+
+
+def reopen_same_qr(ctx, endpoint, marker):
+    wait_receiver_ready_card(ctx)
+    ctx["activate"](SHOW_QR)
+    v, _ = ctx["wait"](QR, attempts=10)
+    assert decode_receiver_qr(ctx, marker, v) == endpoint, "Reopening QR changed the running receiver identity/ports"
+    return close_receiver_modal(ctx)
 
 
 def remove_forward(ctx, fwd):
@@ -162,7 +234,7 @@ def approved_pair(client, pair):
     raise AssertionError("Explicitly approved/known pair did not grant a token")
 
 
-def browser_receive(ctx, browser, filename, payload, name):
+def browser_receive(ctx, browser, filename, payload, name, second=None):
     fwd = ctx["shell_forward"](browser.port)
     try:
         client = Browser(browser, fwd)
@@ -181,6 +253,16 @@ def browser_receive(ctx, browser, filename, payload, name):
         proof.update(realUiPairing=True, browserAssetSha256={
             "html": hashlib.sha256(html).hexdigest(), "css": hashlib.sha256(css).hexdigest(),
             "javascript": hashlib.sha256(js).hexdigest()})
+        if second is not None:
+            # A second independent real file/batch on the exact same
+            # approved browser session, not a second pairing or test bypass.
+            approved_token = client.credential
+            second_name, second_payload = second
+            assert second_name != filename and second_payload != payload
+            next_proof = upload_two_chunks(ctx, client, second_name, second_payload)
+            assert client.credential == approved_token and not ctx["matches"](ctx["ui"](), "Разрешить")
+            next_proof["sameApprovedSession"] = True
+            proof["secondSameSession"] = next_proof
         return proof
     finally:
         remove_forward(ctx, fwd)
@@ -295,7 +377,7 @@ def read_additional(ctx, endpoint, label):
     # The complete full pin is needed for the signed native phone test.
     # Other roles still verify both addresses and real safety/forget actions.
     need_pin = ctx["a"].role == "phone"
-    for attempt in range(13 if ctx["tv"] else 7):
+    for attempt in range(18 if ctx["tv"] else 9):
         words.extend(z for n in v.iter("node") for z in ctx["words"](n) if ctx["visible"](n))
         urls = [u for z in words for u in re.findall(r"https?://[^\s;,]+", z)]
         has_browser = browser.geturl().rstrip("/") in [u.rstrip("/") for u in urls]
@@ -323,7 +405,7 @@ def read_additional(ctx, endpoint, label):
     assert has_browser and has_native and has_security and has_forget and (has_pin or not need_pin), \
         "Decoded QR or security/forget controls not verified in actual Additional: " + str(state)
     ctx["activate"]("Закрыть")
-    ctx["wait"](QR)
+    wait_receiver_ready_card(ctx)
 
 
 def native_known_receiver(ctx, endpoint, filename):
@@ -353,13 +435,10 @@ def native_known_receiver(ctx, endpoint, filename):
     finally:
         remove_forward(ctx, old_fwd)
 
-    ctx["activate"](STOP)
-    ctx["wait"](INACTIVE)
+    stop_receiver(ctx, endpoint)
     ctx["snap"]("transfer-native-stopped")
     # Explicit restart: re-scan the new REAL QR rather than assuming old port.
-    ctx["activate"](START)
-    v, _ = ctx["wait"](QR, attempts=14)
-    assert ctx["matches"](v, ACTIVE)
+    _, v = receiver_ready(ctx, navigate=False)
     browser2, port2, pin2, name2 = capture_receiver(ctx, "transfer-native-reopened", v)
     assert pin2 == pin and name2 == name, "Receiver identity changed after reopening"
     new_fwd = ctx["shell_forward"](port2)
@@ -385,16 +464,16 @@ def native_known_receiver(ctx, endpoint, filename):
         (ctx["out"] / "transfer-native-known-proof.json").write_text(json.dumps(proof, indent=2))
         ctx["events"].append({"check": "receiver-known-native-reconnect", "status": "pass",
                               "bytes": proof["bytes"], "sha256": proof["sha256"]})
-        return proof
+        return proof, (browser2, port2, pin2, name2)
     finally:
         remove_forward(ctx, new_fwd)
 
 
 def phone_primary_send_visible(ctx):
-    """Primary file action remains fully visible in Send mode without scrolling."""
+    """Immediate primary file-picker action is visible without scrolling."""
     v = ctx["snap"]("transfer-send-initial")
-    assert len(ctx["matches"](v, "Выбрать файлы")) == 1
-    n = ctx["target_for"](v, ctx["matches"](v, "Выбрать файлы")[0])
+    assert len(ctx["matches"](v, SEND_TAG)) == 1
+    n = ctx["target_for"](v, ctx["matches"](v, SEND_TAG)[0])
     l,t,r,b = ctx["bounds"](n)
     assert n.get("clickable") == "true"
     tabs = [m for tag in ("STORAGE","TRANSFER","LINKS","SETTINGS")
@@ -411,16 +490,80 @@ def phone_primary_send_visible(ctx):
                           "bounds":[l,t,r,b],"heightDp":h_dp,"navTop":bar_top})
 
 
-def history_contains(ctx, filename):
+def wait_no_pending_selection(ctx, attempts=12):
+    for _ in range(attempts):
+        v = ctx["ui"]()
+        if all(ctx["matches"](v, tag) for tag in (RECEIVE_TAG, SEND_TAG)) and not any(
+            ctx["matches"](v, label) for label in (PENDING_PEER, "@transfer.send.active", "~Выбрано:", "Файлы для отправки")):
+            return v
+        time.sleep(.35)
+    raise AssertionError("File picker/pending selection did not clear to the actual normal transfer screen")
+
+
+def prove_direct_mobile_picker(ctx):
+    """Real phone/tablet primary action opens Android system picker directly."""
+    import xml.etree.ElementTree as ET
+    wait_action(ctx, SEND_TAG)
+    ctx["activate"](SEND_TAG)
+    name = "transfer-direct-file-picker"
+    for _ in range(14):
+        try:
+            v = ctx["ui"]()
+        except (AssertionError, RuntimeError, subprocess.SubprocessError, ET.ParseError):
+            time.sleep(.35)
+            continue
+        if ctx["matches"](v, "Файлы для отправки"):
+            ctx["snap"](name, v)
+            kind = "actual-app-fallback-picker"
+            break
+        docs = {n.get("package","") for n in v.iter("node") if ctx["visible"](n) and "documentsui" in n.get("package","").lower()}
+        if docs:
+            # Native picker proof is package+actual active Android window,
+            # never a hard-coded fake filename or injected activity result.
+            activity = ctx["shell"]("dumpsys", "activity", "activities")
+            windows = ctx["shell"]("dumpsys", "window", "windows")
+            focus = [line.strip() for line in (activity+"\n"+windows).splitlines()
+                     if re.search(r"(?i)(topResumedActivity|mResumedActivity|mCurrentFocus)",line)
+                     and any(package in line for package in docs)]
+            if focus:
+                png = ctx["capture_png"]()
+                ctx["validate_png"](png)
+                path = ctx["out"] / (name+".png")
+                path.write_bytes(png)
+                ET.ElementTree(v).write(ctx["out"] / (name+".xml"), encoding="utf-8", xml_declaration=True)
+                ctx["images"].append({"name":name,"file":path.name,"sha256":hashlib.sha256(png).hexdigest(),
+                                      "width":int.from_bytes(png[16:20],"big"),"height":int.from_bytes(png[20:24],"big")})
+                (ctx["out"] / (name+"-owner.json")).write_text(json.dumps({"packages":sorted(docs),"actualForeground":focus},indent=2))
+                kind = "native-documents-ui"
+                break
+        time.sleep(.35)
+    else:
+        raise AssertionError("Immediate Send action did not open a real supported file picker")
+    # A real Back cancels the existing picker with no synthetic result.
+    ctx["key"](4)
+    v = wait_no_pending_selection(ctx)
+    ctx["snap"]("transfer-picker-cancelled", v)
+    ctx["events"].append({"check":"immediate-file-picker","status":"pass","kind":kind,"cancelledWithoutSelection":True})
+
+
+def history_contains(ctx, filename, endpoint):
     ctx["nav"]("Настройки")
     # Existing real Settings category (not a duplicated button).
     ctx["select_category"]("Хранилище")
     ctx["activate"]("История передач")
     v, _ = ctx["wait"]("~Записей:")
     assert ctx["matches"](v, "История передач")
-    for _ in range(4):
+    for _ in range(10):
         if any(s.endswith("/" + filename) for n in v.iter("node") for s in ctx["words"](n)):
             break
+        if ctx["tv"]:
+            ctx["key"](20)
+        else:
+            areas = [n for n in v.iter("node") if n.get("scrollable") == "true" and ctx["visible"](n)]
+            if areas:
+                x1,y1,x2,y2 = ctx["bounds"](max(areas,key=lambda n: ctx["bounds"](n)[3]-ctx["bounds"](n)[1]))
+                x = (x1+x2)//2; span = y2-y1
+                ctx["shell"]("input","swipe",x,int(y1+span*.79),x,int(y1+span*.28),320)
         v = ctx["ui"]()
     assert any(s.endswith("/" + filename) for n in v.iter("node") for s in ctx["words"](n)), \
         "Received fixture absent from actual history"
@@ -434,9 +577,11 @@ def history_contains(ctx, filename):
         assert candidates and f is not None and ctx["hit"](f, ctx["target_for"](v, candidates[0])), \
             "Back lost focus of actual transfer history action"
     ctx["nav"]("Передача")
-    if not ctx["matches"](ctx["ui"](), QR):
-        choose_mode(ctx, RECEIVE)
-    ctx["wait"](QR)
+    if not ctx["matches"](ctx["ui"](), ACTIVE):
+        _, observed = receiver_ready(ctx, navigate=False)
+        assert decode_receiver_qr(ctx, "transfer-after-history-qr", observed) == endpoint, "History navigation changed the receiver endpoint"
+        close_receiver_modal(ctx)
+    wait_receiver_ready_card(ctx)
 
 
 def verify_transfer(ctx):
@@ -445,35 +590,49 @@ def verify_transfer(ctx):
     ctx["nav"]("Передача")
     v = ctx["snap"]("transfer-initial")
     assert ctx["matches"](v, "@transfer.mode.receive") and ctx["matches"](v, "@transfer.mode.send"), "Both primary transfer modes must exist"
-    # Preserve the old initial viewport CTA geometry, now on explicit Send mode.
+    # Both primary actions are present on the real root. Send immediately
+    # opens a supported picker, with no intermediate Send mode/button.
     if role == "phone":
-        choose_mode(ctx, SEND)
         phone_primary_send_visible(ctx)
+    if not ctx["tv"]:
+        prove_direct_mobile_picker(ctx)
     _, v = receiver_ready(ctx, navigate=False)
     endpoint = capture_receiver(ctx, "transfer-enabled", v)
+    reopen_same_qr(ctx, endpoint, "transfer-qr-show-again")
     browser = endpoint[0]
     filename = "nexus-fixture-" + role + ".bin"
+    second_name = "nexus-fixture-" + role + "-second.bin"
     payload = bytes(i % 251 for i in range(32017))
+    second_payload = bytes((i * 17 + 3) % 251 for i in range(24019))
     ctx["check_adb_binary_transport"](payload)
-    proof = browser_receive(ctx, browser, filename, payload, "Nexus QA disposable browser")
+    proof = browser_receive(ctx, browser, filename, payload, "Nexus QA disposable browser",
+                            second=(second_name, second_payload))
     (ctx["out"] / "transfer-real-browser-proof.json").write_text(json.dumps(proof, indent=2))
     ctx["events"].append({"check":"receiver-approved-exact-bytes","status":"pass",
                           "bytes":proof["bytes"],"sha256":proof["sha256"],
                           "offsets":proof["offsets"]})
+    second = proof["secondSameSession"]
+    assert second["sameApprovedSession"] and second["receiverCommitted"] and second["sha256"] == hashlib.sha256(second_payload).hexdigest()
+    ctx["events"].append({"check":"receiver-browser-second-exact-bytes","status":"pass","sameApprovedSession":True,
+                          "bytes":second["bytes"],"sha256":second["sha256"],"offsets":second["offsets"]})
     # One physical emulator only. Real signed app receiver with independent native
     # TLS protocol client and known-device identity, not claimed as app-to-app UI.
     if role == "phone":
         browser_dom_if_available(ctx, endpoint, role)
-        native_known_receiver(ctx, endpoint, "nexus-known-peer-" + role + ".bin")
+        _, endpoint = native_known_receiver(ctx, endpoint, "nexus-known-peer-" + role + ".bin")
         if shutil.which("node"):
             ctx["cmd"](["node", "--check", "app/src/main/assets/transfer/app.js"])
         else:
             ctx["issues"].append("Node runtime absent; browser JS syntax check unavailable")
-    history_contains(ctx, filename)
+    history_contains(ctx, filename, endpoint)
+    ctx["activate"](MORE)
+    ctx["wait"]("Полученные файлы")
     ctx["activate"]("Полученные файлы")
     ctx["wait"](filename)
+    ctx["wait"](second_name)
     ctx["snap"]("transfer-received")
     ctx["key"](4)
+    wait_action(ctx, SEND_TAG)
     if ctx["tv"]:
         # Security details and both URLs were checked in read_additional above.
         # Receive folder settings are still functional (new compact shortcut).
@@ -481,8 +640,8 @@ def verify_transfer(ctx):
         ctx["wait"]("Папка приёма")
         ctx["snap"]("transfer-folder-dialog")
         ctx["activate"]("Отмена")
-        choose_mode(ctx, SEND)
-        ctx["activate"]("Выбрать файлы")
+        wait_action(ctx, SEND_TAG)
+        ctx["activate"](SEND_TAG)
         ctx["wait"]("Файлы для отправки")
         ctx["snap"]("transfer-file-picker")
         ctx["activate"]("Встроенная память")
@@ -493,9 +652,14 @@ def verify_transfer(ctx):
         ctx["wait"]("✓ " + filename)
         ctx["snap"]("transfer-file-selected")
         ctx["activate"]("Выбрать (1)")
-        ctx["wait"]("Выбрано: 1")
-        ctx["snap"]("transfer-ready-to-send")
-        ctx["activate"]("Очистить")
+        v, _ = ctx["wait"]("Выберите получателя · 1", attempts=12)
+        assert ctx["matches"](v, PENDING_PEER) and ctx["matches"](v, "@transfer.add.device")
+        ctx["snap"]("transfer-ready-to-send", v)
+        ctx["activate"]("Отмена")
+        v = wait_no_pending_selection(ctx)
+        ctx["snap"]("transfer-selection-cancelled", v)
+        ctx["events"].append({"check":"tv-direct-picker-real-selection","status":"pass","file":filename,
+                              "selectedCount":1,"cancelledPendingRecipient":True})
         ctx["activate"](MORE)
         ctx["wait"]("Подключиться по адресу")
         ctx["activate"]("Подключиться по адресу")
@@ -503,7 +667,10 @@ def verify_transfer(ctx):
         ctx["snap"]("transfer-manual-address")
         ctx["activate"]("Скрыть ввод адреса")
         ctx["activate"]("Закрыть")
-        choose_mode(ctx, RECEIVE)
-    ctx["activate"](STOP)
-    ctx["wait"](INACTIVE)
-    ctx["snap"]("transfer-disabled")
+        wait_receiver_ready_card(ctx)
+        # Exercise the actual modal Stop action as distinct from the ordinary
+        # readiness-card Stop used on phone/tablet and native reconnect.
+        ctx["activate"](SHOW_QR)
+        ctx["wait"](QR)
+    stopped = stop_receiver(ctx, endpoint)
+    ctx["snap"]("transfer-disabled", stopped)

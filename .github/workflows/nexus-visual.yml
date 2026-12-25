@@ -43,6 +43,48 @@ jobs:
           python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-candidate.zip" "$RUNNER_TEMP/nexus-signed.apk"
           echo "NEXUS_APK_SHA=$apk_sha" >> "$GITHUB_ENV"
           echo "NEXUS_SOURCE_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+      - name: Pin focused v70 debug instrumentation from the same exact build (phone only)
+        if: matrix.role == 'phone'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          protected_code=$(PYTHONPATH=tools python3 -c 'from nexus_release_version import protected_identity; from pathlib import Path; print(protected_identity(Path("app/build.gradle.kts").read_text())[0])')
+          if [[ "$protected_code" != 70 ]]; then exit 0; fi
+          [[ "${GITHUB_REF_NAME}" =~ ^nexus-qa-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})$ ]]
+          run_id="${BASH_REMATCH[1]}"
+          name="transfer-batch-tests-$GITHUB_SHA"
+          repo_id=$(gh api "/repos/$GITHUB_REPOSITORY" --jq .id)
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" > "$RUNNER_TEMP/nexus-batch-list.json"
+          jq -e --arg name "$name" --arg sha "$GITHUB_SHA" --argjson run "$run_id" --argjson repo "$repo_id" '
+            [.artifacts[] | select(.name==$name and .expired==false and
+              .workflow_run.id==$run and .workflow_run.head_sha==$sha and
+              .workflow_run.repository_id==$repo and .workflow_run.head_repository_id==$repo and
+              .size_in_bytes>0 and .size_in_bytes<200000000)] |
+            if length==1 then .[0] else error("Missing unique exact-source instrumentation artifact") end
+          ' "$RUNNER_TEMP/nexus-batch-list.json" > "$RUNNER_TEMP/nexus-batch-artifact.json"
+          id=$(jq -er .id "$RUNNER_TEMP/nexus-batch-artifact.json")
+          d=$(jq -er .digest "$RUNNER_TEMP/nexus-batch-artifact.json")
+          [[ "$d" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/nexus-batch.zip"
+          printf '%s  %s\n' "${d#sha256:}" "$RUNNER_TEMP/nexus-batch.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/nexus-batch-tests"
+          python3 - "$RUNNER_TEMP/nexus-batch.zip" "$RUNNER_TEMP/nexus-batch-tests" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          archive,out=sys.argv[1:]
+          expected={"app-universal-debug.apk","app-debug-androidTest.apk"}
+          with zipfile.ZipFile(archive) as z:
+              members=[i for i in z.infolist() if not i.is_dir()]
+              assert len(members)==2 and {Path(i.filename).name for i in members}==expected
+              for i in members:
+                  assert 0<i.file_size<100_000_000
+                  Path(out,Path(i.filename).name).write_bytes(z.read(i))
+          PY
+          bash tools/check_debug_signatures.sh "$RUNNER_TEMP/nexus-batch-tests/app-universal-debug.apk" "$RUNNER_TEMP/nexus-batch-tests/app-debug-androidTest.apk"
+          echo "NEXUS_BATCH_TESTS_DIR=$RUNNER_TEMP/nexus-batch-tests" >> "$GITHUB_ENV"
+          echo "NEXUS_BATCH_TEST_ARTIFACT=$id:$d" >> "$GITHUB_ENV"
+
       - name: Pin additive owner-installed vc68 upgrade baseline (phone vc69 only)
         if: matrix.role == 'phone'
         env:

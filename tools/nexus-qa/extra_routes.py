@@ -832,20 +832,21 @@ def run_extra_routes(ctx, diagnostic_tv=False):
     def tv_receive_search_fixture():
         # Current real signed UI and same QR/browser protocol as transfer_view;
         # use its real receiver file for the existing indexed-search assertion.
-        from transfer_probe import receiver_ready, capture_receiver, browser_receive
+        from transfer_probe import receiver_ready, capture_receiver, browser_receive, stop_receiver
         filename = prefix + "received-search.txt"
         payload = b"Nexus QA real browser transfer for indexed filename search.\n"
         started, v = receiver_ready(ctx)
+        endpoint = None
         try:
-            browser, _, _, _ = capture_receiver(ctx, "extra-tv-search-receiver", v)
+            endpoint = capture_receiver(ctx, "extra-tv-search-receiver", v)
+            browser = endpoint[0]
             proof = browser_receive(ctx, browser, filename, payload,
                                     "Nexus QA disposable search browser")
             (ctx["out"] / "extra-tv-received-search-proof.json").write_text(
                 json.dumps(proof, ensure_ascii=False, indent=2), encoding="utf-8")
         finally:
             if started:
-                activate("Остановить передачу")
-                wait("Приём выключен", attempts=10)
+                stop_receiver(ctx, endpoint)
         return filename, proof["path"], payload
 
     def search_result(v, wanted, query):

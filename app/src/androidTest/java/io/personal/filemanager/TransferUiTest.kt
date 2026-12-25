@@ -22,18 +22,19 @@ class TransferUiTest {
         rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("hub-tab-TRANSFER").performSemanticsAction(SemanticsActions.RequestFocus)
         rule.onNodeWithTag("hub-tab-TRANSFER").performKeyInput { pressKey(Key.DirectionCenter) }
-        // Открытие раздела само включает передачу; дальше выключение и включение — кнопкой OK пульта.
-        rule.waitText("Остановить передачу", 15000)
+        // Explicit receive starts the listener. Modal QR dismissal does not stop it.
+        rule.waitText("Принять", 15000)
+        rule.remoteCenter("Принять")
         rule.waitUntil(15_000) {
             rule.onAllNodesWithContentDescription("QR подключения").fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithContentDescription("QR подключения").assertIsDisplayed()
-        rule.remoteCenter("Остановить передачу")
-        rule.waitText("Включить передачу")
-        rule.remoteCenter("Включить передачу")
-        rule.waitText("Остановить передачу", 15000)
-        rule.remoteCenter("Остановить передачу")
-        rule.waitText("Включить передачу")
+        rule.remoteCenter("Готово")
+        rule.waitText("Готов к приёму", 15000)
+        rule.remoteCenter("Показать QR-код")
+        rule.onNodeWithContentDescription("QR подключения").assertIsDisplayed()
+        rule.remoteCenter("Остановить приём")
+        rule.waitText("Принять", 15000)
     }
 
     private fun MainRule.remoteCenter(text: String) {

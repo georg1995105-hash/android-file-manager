@@ -77,7 +77,11 @@ jobs:
       - name: Unit tests and debug APK
         run: |
           set -o pipefail
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee build.log
+          tasks=(testDebugUnitTest assembleDebug)
+          if [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -qx 'val appVersionCode = 70' app/build.gradle.kts; then
+            tasks+=(assembleDebugAndroidTest)
+          fi
+          ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee build.log
 
       - name: Screenshots (manual full-check only)
         if: github.event_name == 'workflow_dispatch' && inputs.device_tests
@@ -132,6 +136,19 @@ jobs:
             echo "version_code=$VC"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Verify focused v70 instrumentation identity
+        if: github.ref == 'refs/heads/ui/nexus-fluid-20261225' && steps.apk.outputs.version_code == '70'
+        run: bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/ui/nexus-fluid-20261225' && steps.apk.outputs.version_code == '70'
+        with:
+          name: transfer-batch-tests-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/debug/app-universal-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 10
+
       # Release-сборка: с ключом владельца — подписанная (для постоянной установки и обновлений);
       # без ключа — только проверка, что R8 и lint проходят (такой APK не устанавливается).
       - name: Verify registered TV OAuth endpoint
@@ -141,7 +158,7 @@ jobs:
           PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
         run: python3 tools/verify_drive_oauth.py
 
-      # The ordinary release publisher below is unchanged. For protected vc68/vc69, an exact
+      # The ordinary release publisher below is unchanged. For protected Nexus identities, an exact
       # accepted candidate is required when the production source advances.
       - name: Resolve exact signed Nexus candidate
         id: promotion

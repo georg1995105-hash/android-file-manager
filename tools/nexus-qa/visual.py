@@ -632,6 +632,13 @@ def select_category(label):
             remote(label,target_box=bounds(n));key(23)
     else:shell("input","tap",*center(n))
     time.sleep(.25)
+def assert_no_settings_cleanup(v):
+    # The former contextual recommendation must not be composed in root
+    # Settings before or after actual analysis. Preserve ordinary Analyzer access.
+    assert not matches(v, ("@settings_storage_cleanup", "Одинаковые медиа",
+                           "APK не менялись 30+ дн.", "Загрузки ≥100 МиБ",
+                           "Проверить память")), "Removed cleanup recommendation is still visible in Settings"
+
 def settings_view():
     launch();nav("Настройки")
     cats=("Приложение","Хранилище","Безопасность","Внешний вид")
@@ -657,15 +664,10 @@ def settings_view():
         assert (nav_box[1]-cat_bottom)*160/density<=44,("category grid not anchored near bottom navigation",category_boxes,nav_box)
         # The selected root tab is the only Settings header on phones.
         assert all(bounds(target_for(v,n))==nav_box for n in matches(v,"Настройки")), "Duplicate phone Settings title"
-        cards=matches(v,"@settings_storage_cleanup")
-        assert len(cards)<=1,"Duplicate contextual cleanup card"
-        cleanup=None
-        if cards:
-            cleanup=bounds(target_for(v,cards[0]))
-            assert 0<=cleanup[1]<cleanup[3]<=detail_box[1],("Cleanup card overlaps/pushes parameter panel",cleanup,detail_box)
+        assert_no_settings_cleanup(v)
         (out/"settings-phone-geometry.json").write_text(json.dumps({"width":w,"height":h,"density":density,
             "categories":dict(zip(cats,category_boxes)),"detail":detail_box,"backup":backup_box,
-            "nav":nav_box,"cleanup":cleanup},indent=2))
+            "nav":nav_box,"cleanup":None},indent=2))
     if a.role in ("tablet-landscape","tablet-portrait","tv"):
         detail=matches(v,anchors[0])[0]
         assert max(x)-min(x)<w*.1 and center(detail)[0]>max(x) and all(y[i]<y[i+1] for i in range(3)),("left rail/detail",points)
@@ -674,6 +676,7 @@ def settings_view():
         v=wait_destination((anchors[i],),root_settings=True)
         assert all(not matches(v,other) for j,other in enumerate(anchors) if j!=i),"Another category's controls leaked"
         if a.role=="phone":
+            assert_no_settings_cleanup(v)
             selected_anchor=matches(v,anchors[i]);assert len(selected_anchor)==1
             current_categories=[bounds(category_control(v,label)) for label in cats]
             detail_now=bounds(target_for(v,selected_anchor[0]))
@@ -689,7 +692,8 @@ def settings_view():
                  ("Корзина","trash",("Корзина",))]:
                 activate(label);screen=wait_destination(destination)
                 snap("storage-"+id,observed=screen);key(4)
-                wait_destination((anchors[i],),root_settings=True)
+                returned=wait_destination((anchors[i],),root_settings=True)
+                if a.role=="phone":assert_no_settings_cleanup(returned)
         if i==2:
             activate(anchors[i]);secure_vault_entry();key(4);wait_destination((anchors[i],),root_settings=True)
             issues.append("Vault locked entry and Back verified by UI; screenshot intentionally unavailable under app FLAG_SECURE, no device PIN entered")

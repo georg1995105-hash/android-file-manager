@@ -1,0 +1,79 @@
+name: Nexus Fluid exact-artifact tablet diagnostic (not release gate)
+on:
+  push:
+    tags: ['nexus-diagnostic-tablet-full-9a88146-744374ca']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tablet-diagnostic:
+    name: tablet diagnostic (not release gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 42
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Pin previously built candidate from successful android run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == 'nexus-diagnostic-tablet-full-9a88146-744374ca' ]]
+          source_sha='9a8814607d1747288e4dfc0a796c8280b702d2fd'
+          run_id='51709850009'
+          artifact_id='17818553131'
+          apk_sha='744374caded82e317ad9a2a651b89cf3c4795f17062c7c4679fe31ee2e32d73f'
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-run.json"
+          jq -e --arg sha "$source_sha" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/android.yml" and .head_branch=="ui/nexus-fluid-20261225"' "$RUNNER_TEMP/nexus-run.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/nexus-artifact.json"
+          jq -e --argjson run "$run_id" --arg sha "$source_sha" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .expired==false' "$RUNNER_TEMP/nexus-artifact.json" > /dev/null
+          # Request the exact artifact after validating owner, source run and commit.
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/nexus-candidate.zip"
+          export NEXUS_APK_SHA="$apk_sha"
+          python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-candidate.zip" "$RUNNER_TEMP/nexus-signed.apk"
+          echo "NEXUS_APK_SHA=$apk_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_SOURCE_SHA=$source_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_HARNESS_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+          mkdir -p nexus-evidence
+          jq -n --arg source "$source_sha" --arg harness "$GITHUB_SHA" --arg apk "$apk_sha" --argjson run "$run_id" --argjson artifact "$artifact_id" '{diagnosticOnly:true,sourceSha:$source,harnessSha:$harness,apkSha256:$apk,androidRunId:$run,signedArtifactId:$artifact,purpose:"Complete tablet landscape and portrait actual route proofs, not a release admission"}' > nexus-evidence/diagnostic-identity.json
+      - name: Prepare the same QR library already declared by the application
+        run: |
+          set -euo pipefail
+          grep -Fq 'com.google.zxing:core:3.5.3' app/build.gradle.kts
+          base=https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar
+          curl --proto '=https' -fsSL --retry 2 "$base" -o "$RUNNER_TEMP/nexus-zxing.jar"
+          digest=$(curl --proto '=https' -fsSL --retry 2 "$base.sha1" | awk '{print $1}')
+          [[ "$digest" =~ ^[a-fA-F0-9]{40}$ ]]
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/nexus-zxing.jar" | sha1sum -c -
+          javac -cp "$RUNNER_TEMP/nexus-zxing.jar" -d "$RUNNER_TEMP" tools/nexus-qa/ReadQr.java
+      - name: Enable KVM for the isolated AVD
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-nexus-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Android tablet (same API35 AVD and complete acceptance script)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_tablet
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          script: bash tools/nexus-qa/device.sh tablet
+      - name: Build contact sheets from actual PNGs
+        if: always()
+        run: python3 tools/nexus-qa/sheet.py nexus-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nexus-Tablet-Full-Diagnostic-${{ github.sha }}
+          path: nexus-evidence/
+          if-no-files-found: warn
+          retention-days: 10

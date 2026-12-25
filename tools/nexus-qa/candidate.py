@@ -1,41 +1,80 @@
 #!/usr/bin/env python3
-"""Read just the known signed APK from an immutable artifact; never extract executable scripts."""
-import hashlib, json, os, re, sys, zipfile, subprocess
+"""Verify the exact signed artifact without exporting keys or using manifest-only trust."""
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import zipfile
 from pathlib import Path
-src,dst=map(Path,sys.argv[1:])
-want=os.environ["NEXUS_APK_SHA"]
-assert re.fullmatch(r"[a-f0-9]{64}",want)
-with zipfile.ZipFile(src) as z:
-    names=[i for i in z.infolist() if i.filename.rsplit("/",1)[-1]=="RELEASE_IDENTITY.json"]
-    assert len(names)==1 and names[0].file_size<100_000, "Exactly one candidate manifest required"
-    rows=json.loads(z.read(names[0])); row=next(i for i in rows if i["abi"]=="universal" and i["sha256"]==want)
-    assert row["package"]=="io.personal.filemanager" and row["version_code"]==68 and row["version_name"]=="0.13.20"
-    assert row["signature_verified"] and not row["debuggable"]
-    assert row["certificate_sha256"].replace(":","").lower()=="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7"
-    assert re.fullmatch(r'personal-file-manager-[0-9A-Za-z.]+-release-vc68-universal\.apk',row["file"])
-    files=[i for i in z.infolist() if i.filename.rsplit("/",1)[-1]==row["file"]]
-    assert len(files)==1 and 0<files[0].file_size<512*1024*1024
-    h=hashlib.sha256()
-    with z.open(files[0]) as source, dst.open("wb") as target:
-        for chunk in iter(lambda:source.read(1<<20),b""):
-            h.update(chunk);target.write(chunk)
-    assert h.hexdigest()==want, "APK bytes differ from verified build/manifest"
 
-tools_root=Path(os.environ["ANDROID_HOME"],"build-tools")
-def ver(path):
-    nums=re.search(r"^(\d+(?:\.\d+)*)",path.name)
-    return tuple(map(int,nums.group(1).split("."))) if nums else (0,)
-versions=sorted([p for p in tools_root.iterdir() if (p/"apksigner").is_file() and (p/"aapt2").is_file() and (p/"zipalign").is_file()],key=ver)
-assert versions, "Required Android SDK signature, package and alignment tools are missing"
-sdk=versions[-1]
-def inspect(cmd):
-    return subprocess.check_output([str(sdk/cmd[0]),*cmd[1:]],text=True,stderr=subprocess.STDOUT)
-cert=inspect(["apksigner","verify","--verbose","--print-certs",str(dst)])
-hashes=re.findall(r"^Signer #[0-9]+ certificate SHA-256 digest:\s*([0-9A-Fa-f]{64})\s*$",cert,re.M)
-assert [v.lower() for v in hashes]==["d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7"],"APK signature/sole signer differs from production"
-badging=inspect(["aapt2","dump","badging",str(dst)])
-package=next(l for l in badging.splitlines() if l.startswith("package:"))
-assert "name='io.personal.filemanager'" in package and "versionCode='68'" in package and "versionName='0.13.20'" in package
-assert not any(l.startswith("application-debuggable") for l in badging.splitlines())
-subprocess.run([str(sdk/"zipalign"),"-c","-P","16","4",str(dst)],check=True)
-print("Actual APK identity verified by apksigner, aapt2 and zipalign -P 16.")
+EXPECTED_CERT = "d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7"
+
+def build_tools():
+    sdk_root=Path(os.environ["ANDROID_HOME"],"build-tools")
+    # Match production selection, including rc version components.
+    versions=[p for p in sdk_root.iterdir() if all((p/tool).is_file() for tool in ("apksigner","aapt2","zipalign"))]
+    assert versions,"Android SDK signature, package and alignment tools are missing"
+    version=max(versions,key=lambda p:tuple(map(int,re.findall(r"\d+",p.name))))
+    print("Android SDK build tools",version.name)
+    return version
+
+def inspect_apk(apk,version_code,version_name,sha):
+    apk=Path(apk)
+    assert re.fullmatch(r"[a-f0-9]{64}",sha)
+    assert hashlib.sha256(apk.read_bytes()).hexdigest()==sha,"Exact APK digest differs"
+    sdk=build_tools()
+    def inspect(args):
+        # The verified tool exit status must be zero; no metadata-only or downgrade fallback.
+        return subprocess.check_output([str(sdk/args[0]),*args[1:]],text=True,
+            stderr=subprocess.STDOUT,env={**os.environ,"LC_ALL":"C.UTF-8","LANG":"C.UTF-8"})
+    # CLI independently verifies every supported SDK from the declared minimum.
+    # Same official apksig library as packaged with this SDK performs the
+    # certificate count/hash check directly, without depending on stdout syntax.
+    inspect(["apksigner","verify",str(apk)])
+    jar=sdk/"lib"/"apksigner.jar"
+    assert jar.is_file(), "Official SDK apksigner library missing"
+    with zipfile.ZipFile(jar) as z:
+        assert "com/android/apksig/ApkVerifier.class" in z.namelist(), "SDK CLI does not contain ApkVerifier"
+    helper=Path(__file__).with_name("VerifyApkSigner.java")
+    cmd=["java","-cp",str(jar),str(helper)]
+    subprocess.run([*cmd,"--self-test"],check=True)
+    subprocess.run([*cmd,str(apk),EXPECTED_CERT],check=True)
+    # Retain exact diagnostic range verifier used by the production build.
+    inspect(["apksigner","verify","--min-sdk-version","30",str(apk)])
+    badging=inspect(["aapt2","dump","badging",str(apk)])
+    package=next(l for l in badging.splitlines() if l.startswith("package:"))
+    assert "name='io.personal.filemanager'" in package
+    assert f"versionCode='{version_code}'" in package and f"versionName='{version_name}'" in package
+    assert not any(l.startswith("application-debuggable") for l in badging.splitlines())
+    subprocess.run([str(sdk/"zipalign"),"-c","-P","16","4",str(apk)],check=True)
+    print("Actual APK identity verified by apksigner, aapt2 and zipalign -P 16.")
+
+def extract_candidate(src,dst,want):
+    assert re.fullmatch(r"[a-f0-9]{64}",want)
+    with zipfile.ZipFile(src) as z:
+        names=[i for i in z.infolist() if i.filename.rsplit("/",1)[-1]=="RELEASE_IDENTITY.json"]
+        assert len(names)==1 and names[0].file_size<100000,"Exactly one manifest required"
+        rows=json.loads(z.read(names[0]));row=next(i for i in rows if i["abi"]=="universal" and i["sha256"]==want)
+        assert row["package"]=="io.personal.filemanager" and row["version_code"]==68 and row["version_name"]=="0.13.20"
+        assert row["signature_verified"] and not row["debuggable"]
+        assert row["certificate_sha256"].replace(":","").lower()==EXPECTED_CERT
+        assert re.fullmatch(r'personal-file-manager-[0-9A-Za-z.]+-release-vc68-universal\.apk',row["file"])
+        files=[i for i in z.infolist() if i.filename.rsplit("/",1)[-1]==row["file"]]
+        assert len(files)==1 and 0<files[0].file_size<512*1024*1024
+        h=hashlib.sha256()
+        with z.open(files[0]) as source,Path(dst).open("wb") as target:
+            for chunk in iter(lambda:source.read(1<<20),b""):
+                h.update(chunk);target.write(chunk)
+        assert h.hexdigest()==want
+    inspect_apk(dst,68,"0.13.20",want)
+
+if __name__=="__main__":
+    if len(sys.argv)==6 and sys.argv[1]=="--apk":
+        inspect_apk(Path(sys.argv[2]),int(sys.argv[3]),sys.argv[4],sys.argv[5])
+    elif len(sys.argv)==3:
+        extract_candidate(Path(sys.argv[1]),Path(sys.argv[2]),os.environ["NEXUS_APK_SHA"])
+    else:
+        raise SystemExit("usage: candidate.py <artifact.zip> <apk> | --apk <apk> <versionCode> <versionName> <sha256>")

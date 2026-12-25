@@ -5,8 +5,6 @@ case "$role" in phone|tablet|tv) ;; *) exit 2;; esac
 pkg=io.personal.filemanager
 apk="$RUNNER_TEMP/nexus-signed.apk"
 printf '%s  %s\n' "$NEXUS_APK_SHA" "$apk" | sha256sum -c -
-v=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
-"$v" verify --print-certs "$apk" | grep -iq 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
 if [[ "$role" == phone ]]; then
   old="$RUNNER_TEMP/nexus-old-vc67.apk"
   oldsha=0aebc5bdc6ea3cc6a788d3e5d30188a432ebdb380b8712efebd52b9bcae15e1e
@@ -14,12 +12,7 @@ if [[ "$role" == phone ]]; then
   # Versioned baseline stored in the repository's existing content-addressed APK channel.
   curl --proto '=https' -fsSL --retry 2 "$base/personal-file-manager-0.13.19-release-vc67-universal.apk" -o "$old"
   printf '%s  %s\n' "$oldsha" "$old" | sha256sum -c -
-  c=$( "$v" verify --print-certs "$old" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/{print $NF}' )
-  test "$c" = 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
-  badging=$( "$(dirname "$v")/aapt2" dump badging "$old" )
-  echo "$badging" | grep -Eq "^package: name='io.personal.filemanager' versionCode='67' versionName='0.13.19'"
-  ! grep -q '^application-debuggable' <<<"$badging"
-  "$(dirname "$v")/zipalign" -c -P 16 4 "$old"
+  python3 tools/nexus-qa/candidate.py --apk "$old" 67 0.13.19 "$oldsha"
   adb install -g "$old"
   adb shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE allow
   printf 'Nexus vc67 disposable, preserve these bytes.\n' > "$RUNNER_TEMP/nexus-vc67-fixture.txt"

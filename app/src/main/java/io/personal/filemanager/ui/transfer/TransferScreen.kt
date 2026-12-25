@@ -16,7 +16,8 @@ import io.personal.filemanager.ui.theme.AppColors
 import io.personal.filemanager.ui.theme.NexusLayer
 import io.personal.filemanager.ui.theme.nexusMaterial
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.ui.platform.testTag
@@ -54,49 +55,50 @@ fun TransferScreen(
     val manager = appContainer().transfer
     val state by manager.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val app = context.applicationContext
     val nav = LocalNavigator.current
     val isTv = isTelevisionUi()
     var localPicker by rememberSaveable { mutableStateOf(false) }
     var additional by rememberSaveable { mutableStateOf(false) }
-    var modeKey by rememberSaveable(entryMode?.name) {
-        mutableStateOf(entryMode?.name ?: if (incomingShared.isNotEmpty() || state.shared > 0) TransferEntryMode.SEND.name else null)
-    }
+    var qrOpen by rememberSaveable { mutableStateOf(false) }
+    var receiveRequested by rememberSaveable { mutableStateOf(false) }
     var entryHandled by rememberSaveable(entryMode?.name) { mutableStateOf(false) }
     var nativeQr by remember { mutableStateOf<TransferQrTarget.Native?>(null) }
-    val scope=rememberCoroutineScope()
-    var preparing by remember { mutableStateOf(false) }
     var shareChoice by remember(incomingShared) { mutableStateOf(incomingShared.isNotEmpty()) }
-    fun choose(uris:List<Uri>, fromPicker: Boolean = false) {
-        if(uris.isEmpty() || preparing)return
-        preparing=true
-        scope.launch {
-            try {
-                val files=withContext(Dispatchers.IO){LocalShareFiles.stage(context,uris.take(100), fromPicker)}
-                manager.share(files)
-                modeKey = TransferEntryMode.SEND.name
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){manager.message(e.message?:"Не удалось прочитать файлы")}
-            finally { preparing=false }
-        }
-    }
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){choose(it, fromPicker = true)}
-    val start = {
-        runCatching { context.startForegroundService(Intent(context, TransferService::class.java)) }
-            .onFailure { manager.message(it.message ?: "Ошибка запуска") }
-        Unit
-    }
-    // Discovering available devices does not need a receiving listener.
-    // Only the explicit Home receive shortcut (or the button below) starts it.
-    LaunchedEffect(entryMode) {
-        if (entryMode == TransferEntryMode.RECEIVE && !entryHandled) {
-            entryHandled = true
-            if (!manager.state.value.running) start()
-        }
-    }
+    val scope = rememberCoroutineScope()
     val qrPayload = remember(state.browserAddresses, state.addresses, state.fingerprint) {
         transferQrPayload(state.browserAddresses.firstOrNull(), state.addresses, state.fingerprint, Build.MODEL)
     }
-
+    fun receive() {
+        qrOpen = true
+        val starting = receiveRequested && !manager.state.value.running
+        receiveRequested = true
+        if (manager.state.value.running || starting) return
+        runCatching { app.startForegroundService(Intent(app, TransferService::class.java)) }.onFailure {
+            receiveRequested = false
+            qrOpen = false
+            FileActions.toast(context, "Не удалось включить приём")
+        }
+    }
+    fun stopReceive() {
+        if (manager.state.value.receiving.isNotEmpty() || manager.peerSession.busy || manager.peerSession.preparingSelection) return
+        qrOpen = false
+        receiveRequested = false
+        app.stopService(Intent(app, TransferService::class.java))
+    }
+    // A failed service start is retryable. Never infer activity from an old filename/path.
+    LaunchedEffect(state.running, state.message) {
+        if (!state.running && receiveRequested && state.message.startsWith("Не удалось запустить")) {
+            qrOpen = false
+            receiveRequested = false
+            FileActions.toast(context, "Не удалось включить приём")
+        }
+    }
+    LaunchedEffect(state.receiveNotice?.id) {
+        val n = state.receiveNotice ?: return@LaunchedEffect
+        FileActions.toast(context, n.text)
+        manager.acknowledgeReceiveNotice(n.id)
+    }
     fun openInbox() {
         scope.launch {
             try {
@@ -109,275 +111,200 @@ fun TransferScreen(
             }
         }
     }
-
-    // Receiver, sender, and utility modules reuse the same actions for every window size.
-    // No receiver/session/data operations are duplicated by the adaptive arrangement.
-    val activeReceives: @Composable ColumnScope.() -> Unit = {
-        manager.activeReceives().forEach { active ->
-            TextButton(
-                onClick = { manager.cancel(active.id) },
-                modifier = Modifier.fillMaxWidth().tvRemoteFocus(),
-            ) { Text("Отменить приём: ${active.description}") }
-        }
-    }
-    val receiveMain: @Composable ColumnScope.(Boolean, Boolean) -> Unit = { compact, wideTablet ->
-        Row(
-            Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("Приём файлов", modifier = Modifier.weight(1f).semantics { heading() },
-                style = MaterialTheme.typography.titleLarge)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                val statusColor = if (state.running) AppColors.Accent else MaterialTheme.colorScheme.onSurfaceVariant
-                Box(Modifier.size(7.dp).background(statusColor, RoundedCornerShape(50)))
-                Text(
-                    if (state.running) "Приём включён" else "Приём выключен",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = statusColor,
-                )
-            }
-        }
-        val buttonShape = RoundedCornerShape(13.dp)
-        val actionHeight = if (isTv) 50.dp else 48.dp
-        val toggle: @Composable (Modifier) -> Unit = { actionModifier ->
-            if (state.running) {
-                TextButton(
-                    onClick = { context.stopService(Intent(context, TransferService::class.java)) },
-                    shape = buttonShape,
-                    modifier = actionModifier.heightIn(min = actionHeight).tvRemoteFocus(buttonShape),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                ) { Text("Остановить передачу") }
-            } else {
-                Button(
-                    onClick = start,
-                    shape = buttonShape,
-                    modifier = actionModifier.heightIn(min = actionHeight).tvRemoteFocus(buttonShape),
-                ) { Text("Включить передачу") }
-            }
-        }
-        // Received files remain available even while the receiver is stopped.
-        val inbox: @Composable (Modifier) -> Unit = { actionModifier ->
-            FilledTonalButton(
-                onClick = ::openInbox,
-                shape = buttonShape,
-                modifier = actionModifier.heightIn(min = actionHeight).tvRemoteFocus(buttonShape),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = AppColors.AccentContainer,
-                    contentColor = AppColors.TextPrimary,
-                ),
-            ) { Text("Полученные файлы") }
-        }
-        val actions: @Composable () -> Unit = {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                if (maxWidth >= 280.dp) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        if (state.running) {
-                            inbox(Modifier.weight(1.05f))
-                            toggle(Modifier.weight(0.95f))
-                        } else {
-                            toggle(Modifier.weight(1.05f))
-                            inbox(Modifier.weight(0.95f))
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (state.running) {
-                            inbox(Modifier.fillMaxWidth())
-                            toggle(Modifier.fillMaxWidth())
-                        } else {
-                            toggle(Modifier.fillMaxWidth())
-                            inbox(Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            }
-        }
-        if (state.running) {
-            if (wideTablet) {
-                TransferQr(qrPayload, isTv, compact, wideTablet = true, actions = actions)
-            } else {
-                TransferQr(qrPayload, isTv, compact)
-                actions()
-            }
-        } else {
-            actions()
-        }
-        activeReceives()
-    }
-    val openCloud: (() -> Unit)? = if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) {
-        { nav.open(Routes.CLOUD); Unit }
-    } else null
     val hasCamera = !isTv && context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
     val scanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
         val raw = scan.contents
-        if (raw != null) {
-            when (val target = parseTransferQr(raw)) {
-                is TransferQrTarget.Native -> {
-                    modeKey = TransferEntryMode.SEND.name
-                    nativeQr = target
-                }
-                is TransferQrTarget.Browser -> {
-                    // A legacy receiver QR is an actual browser page, never
-                    // a native HTTPS peer or a grant of app trust.
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target.address))) }
-                        .onFailure { manager.message("Не удалось открыть страницу получателя") }
-                }
-                null -> manager.message("QR передачи не распознан")
-            }
+        if (raw != null) when (val target = parseTransferQr(raw)) {
+            is TransferQrTarget.Native -> nativeQr = target
+            is TransferQrTarget.Browser -> runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target.address)))
+            }.onFailure { FileActions.toast(context, "Не удалось открыть страницу получателя") }
+            null -> FileActions.toast(context, "QR передачи не распознан")
         }
     }
     fun scanRecipient() {
-        if (!hasCamera || isTv) return
+        if (!hasCamera) return
         additional = false
-        runCatching {
-            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setPrompt("QR получателя").setBeepEnabled(false).setOrientationLocked(false))
-        }.onFailure { manager.message("Камера недоступна") }
+        runCatching { scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt("QR получателя").setBeepEnabled(false).setOrientationLocked(false)) }
+            .onFailure { FileActions.toast(context, "Камера недоступна") }
     }
-    val chooseFiles: () -> Unit = {
-        if (isTv) localPicker = true
-        else {
-            try { picker.launch(arrayOf("*/*")) }
-            catch (_: android.content.ActivityNotFoundException) { localPicker = true }
+    val compact = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
+    val receiveStatus: @Composable () -> Unit = {
+        val receiving = state.receiving
+        if (receiving.isNotEmpty()) {
+            val current = receiving.first()
+            TransferMaterialBlock(tag = "transfer.receive.active", layer = NexusLayer.Instrument) {
+                Text(if (receiving.size == 1) "Приём файла" else "Приём файлов: " + receiving.size,
+                    style = MaterialTheme.typography.labelLarge)
+                Text(current.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                val count = current.bytes
+                val size = current.total
+                if (count != null && size != null && size > 0) {
+                    LinearProgressIndicator(progress = { (count.toFloat() / size).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth())
+                }
+                TextButton(onClick = { manager.cancel(current.id) }, modifier = Modifier.tvRemoteFocus()) { Text("Отменить приём") }
+            }
+        } else if (state.running && receiveRequested) {
+            TransferMaterialBlock(tag = "transfer.receive", layer = NexusLayer.Instrument) {
+                Text("Готов к приёму", style = MaterialTheme.typography.titleMedium)
+                Text("Ожидание файлов", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { qrOpen = true }, modifier = Modifier.tvRemoteFocus()) { Text("Показать QR-код") }
+                    TextButton(onClick = ::stopReceive, modifier = Modifier.tvRemoteFocus()) { Text("Остановить") }
+                }
+            }
         }
     }
-    if (localPicker) {
-        TransferFilesDialog(
-            history = manager.history,
-            choose = { files -> manager.share(files); localPicker = false; modeKey = TransferEntryMode.SEND.name },
-            close = { localPicker = false },
-        )
-    }
-
-    val mode = TransferEntryMode.entries.firstOrNull { it.name == modeKey }
-    val connected = manager.peerSession.client?.token?.isNotEmpty() == true
-    val configuration = LocalConfiguration.current
-    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().testTag("transfer.screen"),
-        contentAlignment = Alignment.TopCenter) {
-        val modeActionsInRow = maxWidth >= 260.dp
-        val wide = maxWidth >= 640.dp
-        val wideTablet = wide && !isTv
-        val compactPhone = !isTv && configuration.smallestScreenWidthDp < 600 && !wide
-        Column(
-            Modifier.widthIn(max = if (wide) 960.dp else 560.dp).fillMaxWidth()
-                .verticalScroll(rememberScrollState()).padding(horizontal = if (wide) 16.dp else 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().testTag("transfer.screen"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Передача файлов", Modifier.weight(1f).semantics { heading() },
+                Text("Передача", Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = { additional = true }, modifier = Modifier.tvRemoteFocus()) { Text("Дополнительно") }
-            }
-            if (state.progress.isNotBlank() || state.message.isNotBlank()) TransferNotices(state.progress, state.message)
-            val modeAction: @Composable (TransferEntryMode, String, Modifier) -> Unit = { target, label, m ->
-                val choosing = mode == null
-                val active = mode == target
-                val shape = RoundedCornerShape(16.dp)
-                Button(
-                    onClick = {
-                        modeKey = target.name
-                        if (target == TransferEntryMode.RECEIVE && !manager.state.value.running) start()
-                    },
-                    modifier = m.heightIn(min = if (choosing) 50.dp else 44.dp).tvRemoteFocus(shape)
-                        .testTag(if (target == TransferEntryMode.RECEIVE) "transfer.mode.receive" else "transfer.mode.send"),
-                    shape = shape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = when {
-                            choosing -> AppColors.ActionStart
-                            active -> MaterialTheme.colorScheme.secondaryContainer
-                            else -> AppColors.Surface
-                        },
-                        contentColor = when {
-                            choosing -> AppColors.Background
-                            active -> MaterialTheme.colorScheme.onSecondaryContainer
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    ),
-                ) { Text(label, style = MaterialTheme.typography.titleMedium) }
-            }
-            if (modeActionsInRow) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    modeAction(TransferEntryMode.RECEIVE, "Принять", Modifier.weight(1f))
-                    modeAction(TransferEntryMode.SEND, "Отправить", Modifier.weight(1f))
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    modeAction(TransferEntryMode.RECEIVE, "Принять", Modifier.fillMaxWidth())
-                    modeAction(TransferEntryMode.SEND, "Отправить", Modifier.fillMaxWidth())
+                IconButton(onClick = { additional = true }, modifier = Modifier.tvRemoteFocus()
+                    .testTag("transfer.more")) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Дополнительно")
                 }
             }
-
-            if (mode == TransferEntryMode.RECEIVE) {
-                TransferMaterialBlock(tag = "transfer.receive") { receiveMain(compactPhone, wideTablet) }
-            }
-            if (mode == TransferEntryMode.SEND) {
-                Column(Modifier.fillMaxWidth().testTag("transfer.send"), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    if (hasCamera && !connected) {
-                        Button(enabled = !manager.peerSession.busy, onClick = ::scanRecipient,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).tvRemoteFocus()) {
-                            Text("Сканировать QR")
-                        }
-                    }
-                    if (state.shared == 0) {
-                        OutlinedButton(enabled = !preparing, onClick = chooseFiles,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).tvRemoteFocus()) {
-                            Text(if (preparing) "Подготовка файлов…" else "Выбрать файлы")
-                        }
-                    } else {
-                        Row(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(13.dp), NexusLayer.Recess)
-                            .padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Выбрано: " + state.shared, modifier = Modifier.weight(1f))
-                            TextButton(enabled = !preparing && !manager.peerSession.busy,
-                                onClick = chooseFiles, modifier = Modifier.tvRemoteFocus()) { Text("Изменить") }
-                            TextButton(enabled = !manager.peerSession.busy, onClick = manager::clearShared,
-                                modifier = Modifier.tvRemoteFocus()) { Text("Очистить") }
-                        }
-                    }
-                }
-            }
-            // Keep the existing session/queue/resume machinery mounted across
-            // mode switches. Unselected Send has no ordinary peer controls.
             TransferPeerPanel(
-                manager = manager, showMain = mode == TransferEntryMode.SEND,
-                additionalOpen = additional, onAdditionalClose = { additional = false },
-                nativeQr = nativeQr, onNativeQrConsumed = { nativeQr = null },
+                manager = manager, additionalOpen = additional,
+                onAdditionalClose = { additional = false }, nativeQr = nativeQr,
+                onNativeQrConsumed = { nativeQr = null }, scan = if (hasCamera) ::scanRecipient else null,
+                actions = { canChoose, submit ->
+                    val capture: (List<Uri>, Boolean) -> Unit = { uris, fromPicker ->
+                        if (uris.isNotEmpty()) submit { LocalShareFiles.stage(app, uris.take(100), fromPicker) }
+                    }
+                    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+                        capture(it, true)
+                    }
+                    fun chooseFiles() {
+                        if (!canChoose) return
+                        if (isTv) localPicker = true else try { picker.launch(arrayOf("*/*")) }
+                        catch (_: android.content.ActivityNotFoundException) { localPicker = true }
+                    }
+                    if (localPicker) TransferFilesDialog(history = manager.history,
+                        choose = { files -> localPicker = false; if (files.isNotEmpty()) submit { files } },
+                        close = { localPicker = false })
+                    LaunchedEffect(entryMode, canChoose) {
+                        if (!entryHandled && entryMode != null) {
+                            if (entryMode == TransferEntryMode.RECEIVE) {
+                                entryHandled = true
+                                receive()
+                            } else if (canChoose && incomingShared.isEmpty()) {
+                                entryHandled = true
+                                chooseFiles()
+                            }
+                        }
+                    }
+                    TransferActionPair(receive = ::receive, send = ::chooseFiles, canSend = canChoose,
+                        canReceive = !manager.peerSession.busy && !manager.peerSession.preparingSelection)
+                    if (shareChoice && incomingShared.isNotEmpty()) AlertDialog(
+                        onDismissRequest = { shareChoice = false; onSharedConsumed() },
+                        title = { Text("Как отправить файлы?") },
+                        text = { Text("Файлов: ${incomingShared.size}") },
+                        confirmButton = { TextButton(enabled = canChoose, onClick = {
+                            shareChoice = false; capture(incomingShared.toList(), false); onSharedConsumed()
+                        }) { Text("По Wi-Fi") } },
+                        dismissButton = { Row {
+                            if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) TextButton(onClick = {
+                                shareChoice = false; nav.open(Routes.CLOUD)
+                            }) { Text("Google Диск") }
+                            TextButton(onClick = { shareChoice = false; onSharedConsumed() }) { Text("Отмена") }
+                        } },
+                    )
+                },
+                idleOperation = receiveStatus,
+                shortcuts = {
+                    TransferStoragePanel(manager.history, tileLayout = compact,
+                        onCloud = if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) {
+                            { nav.open(Routes.CLOUD); Unit }
+                        } else null)
+                },
                 extraContent = {
-                    if (hasCamera && connected) TextButton(enabled = !manager.peerSession.busy,
-                        onClick = ::scanRecipient, modifier = Modifier.tvRemoteFocus()) { Text("Сканировать другой QR") }
+                    TextButton(onClick = { additional = false; openInbox() }, modifier = Modifier.tvRemoteFocus()) {
+                        Text("Полученные файлы")
+                    }
+                    if (state.receiving.size > 1) state.receiving.forEach { a ->
+                        TextButton(onClick = { manager.cancel(a.id) }, modifier = Modifier.tvRemoteFocus()) {
+                            Text("Отменить приём: ${a.name}")
+                        }
+                    }
+                    if (state.message.isNotBlank()) Text(state.message,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TransferAddressDetails(state.addresses, state.browserAddresses)
                     TrustedDevicesPanel(manager)
                     TransferSecurityContent(state.fingerprint)
                 },
             )
-            if (mode != TransferEntryMode.RECEIVE) activeReceives()
-            // These are actual independent storage/cloud routes, not send actions.
-            TransferStoragePanel(manager.history, tileLayout = compactPhone, onCloud = openCloud)
         }
     }
-    if(shareChoice && incomingShared.isNotEmpty()) AlertDialog(
-        onDismissRequest={shareChoice=false;onSharedConsumed()},
-        title={Text("Как отправить файлы?")},text={Text("Файлов: ${incomingShared.size}")},
-        confirmButton={TextButton(onClick={shareChoice=false;choose(incomingShared);onSharedConsumed()}){Text("По Wi-Fi")}},
-        dismissButton={Row {
-            if(io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) TextButton(onClick={shareChoice=false;nav.open(Routes.CLOUD)}){Text("Google Диск")}
-            TextButton(onClick={shareChoice=false;onSharedConsumed()}){Text("Отмена")}
-        }}
+    if (qrOpen) AlertDialog(
+        onDismissRequest = { qrOpen = false }, title = { Text("Приём файлов") },
+        text = { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            if (state.running) TransferQr(qrPayload, isTv, compact)
+            else Text("Включаем приём…")
+        } },
+        confirmButton = {
+            TextButton(onClick = { qrOpen = false }, modifier = Modifier.tvRemoteFocus()) { Text("Готово") }
+        },
+        dismissButton = {
+            TextButton(enabled = state.running && state.receiving.isEmpty() && !manager.peerSession.busy,
+                onClick = ::stopReceive, modifier = Modifier.tvRemoteFocus()) { Text("Остановить приём") }
+        },
     )
 }
 
-
 @Composable
-private fun TransferNotices(progress: String, message: String) {
-    if (progress.isNotBlank()) Text(progress, style = MaterialTheme.typography.bodyMedium)
-    if (message.isNotBlank() && message != progress) {
-        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun TransferActionPair(receive: () -> Unit, send: () -> Unit, canSend: Boolean, canReceive: Boolean) {
+    val shape = RoundedCornerShape(20.dp)
+    val button: @Composable (Boolean, Modifier) -> Unit = { outgoing, m ->
+        val color = if (outgoing) AppColors.Background else AppColors.TextPrimary
+        val enabled = if (outgoing) canSend else canReceive
+        Column(
+            m.nexusMaterial(shape, if (outgoing) NexusLayer.Ice else NexusLayer.Tile)
+                .tvRemoteFocus(shape).testTag(if (outgoing) "transfer.mode.send" else "transfer.mode.receive")
+                .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
+                    onClick = if (outgoing) send else receive)
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        ) {
+            androidx.compose.foundation.Canvas(Modifier.size(29.dp)) {
+                val w = size.width; val h = size.height
+                val ink = color.copy(alpha = if (enabled) 1f else .50f)
+                val tip = if (outgoing) .1f else .68f
+                val shoulder = if (outgoing) .31f else .47f
+                fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(ink,
+                    androidx.compose.ui.geometry.Offset(w*x1,h*y1),
+                    androidx.compose.ui.geometry.Offset(w*x2,h*y2), w*.052f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                line(.5f,if(outgoing) .70f else .1f,.5f,tip)
+                line(.30f,shoulder,.5f,tip); line(.5f,tip,.70f,shoulder)
+                line(.12f,.78f,.12f,.94f); line(.12f,.94f,.88f,.94f); line(.88f,.94f,.88f,.78f)
+            }
+            Text(if (outgoing) "Отправить" else "Принять", color = color.copy(alpha = if (enabled) 1f else .55f),
+                style = MaterialTheme.typography.titleMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 228.dp) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            button(false, Modifier.weight(1f).fillMaxHeight()); button(true, Modifier.weight(1f).fillMaxHeight())
+        } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            button(false, Modifier.fillMaxWidth()); button(true, Modifier.fillMaxWidth())
+        }
     }
 }
 
 @Composable
-private fun TransferMaterialBlock(
+internal fun TransferMaterialBlock(
     tag: String? = null,
     layer: NexusLayer = NexusLayer.Tile,
     content: @Composable ColumnScope.() -> Unit,
@@ -464,7 +391,7 @@ private fun TransferQr(
                 compact -> 212.dp
                 else -> 240.dp
             }
-            val ratio = if (horizontal) 0.40f else if (isTv) 0.55f else 0.66f
+            val ratio = if (horizontal) 0.40f else 0.94f
             val qrSize = minOf(qrLimit, (maxWidth * ratio).coerceAtLeast(108.dp), maxWidth)
             val code: @Composable () -> Unit = {
                 Box(Modifier.size(qrSize), contentAlignment = Alignment.Center) {

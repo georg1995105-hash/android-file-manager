@@ -1,7 +1,7 @@
-name: Nexus exact signed phone/tablet video diagnostic (NOT acceptance)
+name: Nexus exact paired phone/tablet landscape video diagnostic (NOT acceptance)
 on:
   push:
-    tags: ['nexus-video-diagnostic-9a881460-20261225-a']
+    tags: ['nexus-video-pair-9a881460-20261225-b']
 permissions:
   contents: read
   actions: read
@@ -87,7 +87,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: bash tools/nexus-video-diag/device.sh phone
-      - name: API35 tablet (landscape and portrait; one exact video route each)
+      - name: API35 tablet landscape (one exact video route only)
         if: matrix.role == 'tablet'
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -103,7 +103,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Nexus-Video-Diagnostic-${{ matrix.role }}-${{ github.sha }}
+          name: Nexus-Video-Paired-Diagnostic-${{ matrix.role }}-${{ github.sha }}
           path: nexus-video-diag-evidence/
           if-no-files-found: warn
           retention-days: 7

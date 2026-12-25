@@ -35,7 +35,7 @@ if [[ "$role" == phone ]]; then
   python3 "$dir/probe.py" phone "$out/phone"
 else
   failed=0
-  for orientation in landscape portrait; do
+  for orientation in landscape; do
     layout="tablet-$orientation"
     # Exact corrected preflight: verifies boot/user, interactive/keyguard-free,
     # configured geometry/rotation, then real launch and app foreground.

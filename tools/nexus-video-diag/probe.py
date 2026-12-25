@@ -72,13 +72,18 @@ def main(role, out):
     try:
         actual = json.loads((out / "extra-video-viewer-actual-state.json").read_text())
         if (actual.get("titleVisibleInPng") is not True or actual.get("pinnedVideoFrameVisible") is not True
+                or actual.get("nativeControlVisibleInPng") is not True
                 or "0:02" not in actual.get("timeline", []) or not actual.get("fixture", "").endswith("-silent.mp4")):
             raise ValueError("Missing real title, decoded silent frame or positive two-second timeline")
+        timing = actual.get("pairTimingMs", {})
+        if (timing.get("overlap") is not True or timing["pngStart"] > timing["xmlEnd"]
+                or timing["pngEnd"] < timing["xmlStart"]):
+            raise ValueError("No verified temporally overlapping PNG/XML pair")
         controls = [label for node in ET.parse(out / "extra-video-viewer.xml").getroot().iter("node")
                     if node.get("package") == "io.personal.filemanager"
                     for label in (node.get("text"), node.get("content-desc"))
                     if label in ("Пауза", "Воспроизвести")]
-        if not controls:
+        if not controls or actual.get("nativePlayerControl") not in controls:
             raise ValueError("Actual native Play/Pause control not proven")
         actual["nativePlayerControlsObserved"] = controls
         for name in ("video-source-before", "extra-video-viewer", "video-source-after"):

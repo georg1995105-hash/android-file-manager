@@ -8,6 +8,7 @@ or destructive confirmation is performed.
 import hashlib
 import json
 import time
+import threading
 import re
 import shutil
 import struct
@@ -57,7 +58,7 @@ def _pdf(path):
     path.write_bytes(out)
 
 
-def _media_png_evidence(png, title_box, pinned_video=False):
+def _media_png_evidence(png, title_box, pinned_video=False, control_box=None):
     """Check that the actual captured PNG still contains the visible white title.
 
     MediaViewer titles are white; the two synthetic fixtures contain no white
@@ -71,6 +72,9 @@ def _media_png_evidence(png, title_box, pinned_video=False):
     bpp = 3 if typ == 2 else 4
     x1, y1, x2, y2 = title_box
     assert 0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h
+    if control_box is not None:
+        cx1, cy1, cx2, cy2 = control_box
+        assert 0 <= cx1 < cx2 <= w and 0 <= cy1 < cy2 <= h
     points = {(w // 4, h // 2), (w // 2, h // 2), (3 * w // 4, h // 2)} if pinned_video else set()
     chunks, i = [], 8
     while i < len(png):
@@ -86,8 +90,8 @@ def _media_png_evidence(png, title_box, pinned_video=False):
         da, db, dc = abs(p-a), abs(p-b), abs(p-c)
         return a if da <= db and da <= dc else b if db <= dc else c
     prev = bytearray(stride)
-    white, samples = 0, {}
-    limit = max([y2] + [yy+1 for _, yy in points])
+    white, control_white, samples = 0, 0, {}
+    limit = max([y2] + [yy+1 for _, yy in points] + ([cy2] if control_box is not None else []))
     for y in range(limit):
         f = raw[y*(stride+1)]
         row = bytearray(raw[y*(stride+1)+1:(y+1)*(stride+1)])
@@ -104,6 +108,11 @@ def _media_png_evidence(png, title_box, pinned_video=False):
                 r,g,b = row[x*bpp:x*bpp+3]
                 if min(r,g,b) >= 215 and max(r,g,b)-min(r,g,b) <= 35:
                     white += 1
+        if control_box is not None and cy1 <= y < cy2:
+            for x in range(cx1, cx2):
+                r,g,b = row[x*bpp:x*bpp+3]
+                if min(r,g,b) >= 215 and max(r,g,b)-min(r,g,b) <= 35:
+                    control_white += 1
         for x, yy in points:
             if yy == y:
                 samples[(x, y)] = tuple(row[x*bpp:x*bpp+3])
@@ -112,9 +121,51 @@ def _media_png_evidence(png, title_box, pinned_video=False):
     # frame gives (64,86,104). Match the dark blue field with color-range tolerance.
     center_matches = sum(max(abs(a-b) for a,b in zip(rgb,(46,70,88))) <= 32
                          for rgb in samples.values())
-    return {"titleWhitePixels":white, "titleVisibleInPng":white >= 20,
-            "centerSamples":[list(samples[k]) for k in sorted(samples)],
-            "pinnedVideoFrameVisible":not pinned_video or center_matches >= 2}
+    proof = {"titleWhitePixels":white, "titleVisibleInPng":white >= 20,
+             "centerSamples":[list(samples[k]) for k in sorted(samples)],
+             "pinnedVideoFrameVisible":not pinned_video or center_matches >= 2}
+    if control_box is not None:
+        proof.update({"nativeControlWhitePixels": control_white, "nativeControlVisibleInPng": control_white >= 8})
+    return proof
+
+
+def _overlapping_video_frames(frames, observed_start, observed_end):
+    """Only screenshots whose real capture interval overlaps the XML read."""
+    return [f for f in frames if f[1] <= observed_end and f[2] >= observed_start]
+
+
+def _paired_video_observation(read_ui, capture_png):
+    """Sample actual frames around a single observed hierarchy, not a later stale one."""
+    frames, errors = [], []
+    stop = threading.Event()
+
+    def capture_worker():
+        for i in range(9):
+            if stop.is_set():
+                break
+            before = time.monotonic_ns()
+            try:
+                png = capture_png()
+                frames.append((i, before, time.monotonic_ns(), png))
+            except Exception as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+                break
+            if stop.wait(.12):
+                break
+
+    worker = threading.Thread(target=capture_worker, daemon=True)
+    observed_start = time.monotonic_ns()
+    worker.start()
+    try:
+        observed = read_ui()
+    finally:
+        observed_end = time.monotonic_ns()
+        stop.set()
+        worker.join(timeout=35)
+    if worker.is_alive():
+        raise AssertionError("Bounded video screenshot worker did not finish")
+    eligible = _overlapping_video_frames(frames, observed_start, observed_end)
+    return observed, eligible, observed_start, observed_end, errors
 
 
 def _silent_video(data):
@@ -444,7 +495,7 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
                     break
         assert matches(v, opts), "TV target not reachable by ordinary directional scrolling: " + repr(opts)
         focus_tv_exact(opts)
-        key(66)
+        key(23)  # real remote OK
 
     def tv_file_row_actions(name):
         # Reproduce the actual user gesture rather than the old broad focus-graph search
@@ -465,7 +516,7 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
             actual = ctx["bounds"](current) if current is not None else None
             if actual in action_boxes:
                 snap("extra-tv-exact-actions-focused")
-                key(66)  # exactly one ordinary physical Enter on proved overflow control
+                key(23)  # ordinary D-pad Center on proved overflow control
                 return
             if step == 1 and actual in delete_boxes:
                 snap("extra-tv-file-delete-focus-right")
@@ -477,6 +528,29 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
             raise AssertionError("TV RIGHT from exact file row/action path did not reach independent overflow; actual=" +
                                  repr(actual) + " delete=" + repr(delete_boxes) + " actions=" + repr(action_boxes))
         raise AssertionError("TV overflow did not receive focus after two ordinary RIGHT events")
+
+    def tv_menu_action(opts):
+        # The TV-only action panel is a genuine bounded dialog. Its first row
+        # and all following actions are ordinary focusable list entries.
+        focus_tv_exact("Открыть")
+        cursor = []
+        for step in range(16):
+            v = ui()
+            active = ctx["focus"](v)
+            assert active is not None, "Actual TV actions dialog has no focused row"
+            opts_nodes = matches(v, opts)
+            targets = [ctx["target_for"](v, n) for n in opts_nodes]
+            cursor.append({"bounds": ctx["bounds"](active),
+                           "text": active.get("text", ""), "description": active.get("content-desc", "")})
+            if any(ctx["bounds"](active) == ctx["bounds"](n) and n.get("clickable") == "true"
+                   for n in targets):
+                (ctx["out"] / "extra-tv-actions-focus-path.json").write_text(json.dumps(cursor, indent=2), encoding="utf-8")
+                snap("extra-tv-action-rename-focused", observed=v)
+                key(23)
+                return
+            key(20)
+        (ctx["out"] / "extra-tv-actions-focus-path.json").write_text(json.dumps(cursor, indent=2), encoding="utf-8")
+        raise AssertionError("TV actions list failed to reach exact rename row by ordinary DOWN navigation")
 
     def extra_file_actions():
         ensure_folder()
@@ -508,11 +582,12 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
                 wait("Открыть", attempts=8)
                 snap("extra-file-actions-expanded")
         if tv:
-            tv_enter_exact("Переименовать")
+            tv_menu_action("Переименовать")
             def rename_ready(v):
                 fields = [n for n in v.iter("node") if n.get("class") == "android.widget.EditText"
-                          and n.get("package") == "io.personal.filemanager" and ctx["visible"](n)]
-                return fields if matches(v, "Переименовать") and matches(v, "Отмена") and fields else None
+                          and n.get("package") == "io.personal.filemanager" and ctx["visible"](n)
+                          and n.get("text") == files["text"]]
+                return fields if matches(v, "Переименовать") and matches(v, "Отмена") and matches(v, "Готово") and fields else None
             ctx["wait_visible_after_ime"](rename_ready, "actual rename dialog with editable filename and cancel")
         else:
             activate("Переименовать")
@@ -527,30 +602,54 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
         v, _ = wait(dirname, attempts=8)
         assert folder_reached(v), "Rename cancel did not return to exact fixture folder"
 
-    def tv_current_search_input():
-        # Only send text to a real, reachable SearchScreen field or the native IME
-        # with its exact current app Search EditorInfo. Do not dismiss that keyboard
-        # with Back before typing: the actual TV9 diagnostic returned to the dashboard.
-        for _ in range(8):
-            v = None
-            try:
-                v = ui()
-            except (AssertionError, RuntimeError, subprocess.SubprocessError, ET.ParseError):
-                pass
-            native = ctx["native_ime_state"]()
-            if native["confirmed"]:
-                proof = _current_search_editor(shell("dumpsys", "input_method"))
-                if proof:
-                    return ("native", v, proof)
-            # A focused native keyboard with an unproved editor must not receive
-            # text or navigation merely because the background EditText is visible.
-            if not native["focused"] and v is not None and matches(v, "Поиск"):
-                fields = [n for n in v.iter("node") if n.get("class") == "android.widget.EditText"
-                          and n.get("package") == "io.personal.filemanager" and ctx["visible"](n)]
-                if fields:
-                    return ("app", v, fields[0])
+    def tv_search_editor_evidence():
+        service = shell("dumpsys", "input_method")
+        head = re.search(r"(?m)^(\s*)mCurAttribute\s*[:=].*$", service)
+        block = ""
+        if head:
+            lines = service[head.start():].splitlines()
+            block = lines[0]
+            indentation = len(lines[0]) - len(lines[0].lstrip())
+            for line in lines[1:21]:
+                if line.strip() and len(line) - len(line.lstrip()) <= indentation:
+                    break
+                block += "\n" + line
+        attributes = {}
+        for name, pattern in (("package", r"\bpackageName\s*[:=]\s*([A-Za-z0-9_.]+)"),
+                              ("imeOptions", r"\bimeOptions\s*[:=]\s*(0[xX][0-9a-fA-F]+|[0-9]+)"),
+                              ("inputType", r"\binputType\s*[:=]\s*(0[xX][0-9a-fA-F]+|[0-9]+)")):
+            match = re.search(pattern, block)
+            if match:
+                attributes[name] = match.group(1)
+        return {"currentSearchEditor": _current_search_editor(service),
+                "currentEditorAttributes": attributes,
+                "native": ctx["native_ime_state"](),
+                "currentEditorPresent": bool(re.search(r"(?m)^\s*mCurAttribute\s*[:=]", service)),
+                "shownFlags": re.findall(r"\b(?:mInputShown|mIsInputViewShown)\s*=\s*(?:true|false)\b", service)}
+
+    def tv_current_search_input(before):
+        # The preceding screenshot/hierarchy proves the actual app search field
+        # and physical Center. The old TV9 evidence had the actual IME in the PNG,
+        # but uiautomator returned the previous Home hierarchy and window flags
+        # were not sufficient to classify that keyboard as confirmed.
+        # Require the *current* app Search EditorInfo plus active shown status, not
+        # old editor history, stale Home nodes, or any unrelated IME package.
+        evidence = []
+        for _ in range(10):
+            e = tv_search_editor_evidence()
+            evidence.append(e)
+            proof = e["currentSearchEditor"]
+            # A preceding editor may leave shown flags behind. The field was
+            # proved in the app before the gesture and the EditorInfo must now
+            # be current, match the app and SEARCH action.
+            if proof and e["native"]["shown"]:
+                (ctx["out"] / "extra-tv-search-editor-before-input.json").write_text(
+                    json.dumps({"before": before, "after": e}, indent=2), encoding="utf-8")
+                return proof
             time.sleep(.35)
-        raise AssertionError("Neither actual SearchScreen field nor confirmed current app SEARCH EditorInfo was reachable; no text sent")
+        (ctx["out"] / "extra-tv-search-editor-unavailable.json").write_text(
+            json.dumps({"before": before, "attempts": evidence}, indent=2), encoding="utf-8")
+        raise AssertionError("Exact TV Search field was activated, but no current app SEARCH editor with a shown native input was proved; no text sent")
 
     def search_result(v):
         return bool(matches(v, "Поиск") and matches(v, files["text"])
@@ -559,21 +658,25 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
     def tv_wait_search_result():
         submitted = False
         for attempt in range(14):
+            v = None
             try:
                 v = ui()
-                if search_result(v):
-                    return v
             except (AssertionError, RuntimeError, subprocess.SubprocessError, ET.ParseError):
                 pass
-            # A native fullscreen input may hide the app's live results. Submit the
-            # actual SEARCH editor once with physical Enter, never a blind Back.
-            if attempt >= 2 and not submitted and ctx["native_ime_state"]()["confirmed"]:
-                proof = _current_search_editor(shell("dumpsys", "input_method"))
-                if proof:
-                    (ctx["out"] / "extra-tv-search-editor-before-submit.json").write_text(
-                        json.dumps(proof, indent=2), encoding="utf-8")
-                    key(66)
-                    submitted = True
+            e = tv_search_editor_evidence()
+            # Submit once through the real keyboard's SEARCH editor after typing.
+            # No extra IME action if the native surface already closed.
+            if not submitted and e["currentSearchEditor"] and e["native"]["shown"]:
+                (ctx["out"] / "extra-tv-search-editor-before-submit.json").write_text(
+                    json.dumps(e, indent=2), encoding="utf-8")
+                key(66)
+                submitted = True
+                time.sleep(.35)
+                continue
+            # Android9 may leave mInputShown and surface flags stale. A verified
+            # actual result hierarchy with a non-focused native keyboard wins.
+            if v is not None and search_result(v) and not e["native"]["focused"]:
+                return v
             time.sleep(.35)
         raise AssertionError("Actual indexed SearchScreen result and count did not appear after verified input")
 
@@ -583,30 +686,22 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
         if tv:
             focus_tv_exact("@nexus-storage-search")
             snap("extra-tv-home-search-focused")
-            key(66)  # exactly one ordinary physical Enter on proved search icon
-            kind, v, target = tv_current_search_input()
-            if kind == "app":
-                if target.get("focused") != "true":
-                    assert matches(v, "Имя файла"), "Search field not focused and exact placeholder inaccessible"
-                    focused = ctx["remote"]("Имя файла", target_box=ctx["bounds"](target))
-                    assert ctx["bounds"](focused) == ctx["bounds"](target)
-                # If no native IME is active, ordinary Enter on actual visible field
-                # is the user gesture to open it. No double action on a current IME.
-                if not ctx["native_ime_state"]()["confirmed"]:
-                    current = ui()
-                    assert any(n.get("class") == "android.widget.EditText" and n.get("package") == "io.personal.filemanager"
-                               and n.get("focused") == "true" for n in current.iter("node"))
-                    key(66)
-                    kind, v, target = tv_current_search_input()
-            if kind == "native":
-                (ctx["out"] / "extra-tv-search-editor-before-input.json").write_text(
-                    json.dumps(target, indent=2), encoding="utf-8")
-            else:
-                assert v is not None and target.get("focused") == "true", "No actual focused search field"
+            key(23)  # ordinary remote OK on the actual home search button
+            v, tagged = wait("@nexus-search-field", attempts=10)
+            assert matches(v, "Поиск") and matches(v, "Имя файла") and not matches(v, "@nexus-storage-search"), "TV Search must render its own field before IME"
+            field = ctx["target_for"](v, tagged)
+            assert field.get("focusable") == "true", "TV Search field is not focusable"
+            focused = ctx["remote"]("@nexus-search-field", target_box=ctx["bounds"](field))
+            assert ctx["bounds"](focused) == ctx["bounds"](field), "TV input did not get exact focus"
+            before = tv_search_editor_evidence()
+            assert not before["native"]["focused"], "TV Search opened a focused keyboard before the user's OK"
+            snap("extra-tv-search-before-edit")
+            key(23)  # activate the real editable field, not a second home action
+            tv_current_search_input(before)
             shell("input", "text", prefix + "text")
             result = tv_wait_search_result()
             assert search_result(result)
-            snap("extra-search-found")
+            snap("extra-search-found", observed=result)
             # Real Back after the result, not before entering text. A second Back is
             # allowed only while the same actual result remains on SearchScreen.
             key(4)
@@ -614,7 +709,7 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
                 v = ui()
                 if matches(v, "@nexus-storage-search"):
                     return
-                if search_result(v) and not ctx["native_ime_state"]()["confirmed"]:
+                if search_result(v) and not ctx["native_ime_state"]()["focused"]:
                     key(4)
                     wait("@nexus-storage-search", attempts=8)
                     return
@@ -682,7 +777,109 @@ def run_extra_routes(ctx, diagnostic_tv=False, diagnostic_video=False):
         assert w > 0 and h > 0
         return w // 2, h // 2
 
+    def _show_paired_mobile_video(screenshot_name):
+        # The player's ordinary controls auto-hide even while paused. Pause/Play
+        # refreshes the normal interaction timer, but screenshot sampling still has
+        # to overlap the real hierarchy read to avoid a hidden-controls race.
+        ensure_folder()
+        activate(files["video"])
+        best = None
+        last = None
+        pause_attempted = False
+        resume_attempted = False
+
+        def finalize(candidate):
+            v, png, proof = candidate
+            proof.update({"pauseAttempted": pause_attempted, "resumeAttempted": resume_attempted})
+            (ctx["out"] / (screenshot_name+"-actual-state.json")).write_text(
+                json.dumps(proof, indent=2), encoding="utf-8")
+            snap(screenshot_name, observed=v, png=png)
+            back_to_folder("video")
+
+        for attempt in range(7):
+            v, frames, start, end, capture_errors = _paired_video_observation(ui, ctx["capture_png"])
+            title = _media_title(v, "video")
+            controls = [n for n in matches(v, ("Пауза", "Воспроизвести"))
+                        if n.get("package") == "io.personal.filemanager" and ctx["visible"](n)]
+            if title is not None and len(controls) == 1:
+                control = controls[0]
+                label = next((x for x in (control.get("text"), control.get("content-desc"))
+                              if x in ("Пауза", "Воспроизвести")), None)
+                assert label is not None
+                title_box = ctx["bounds"](title)
+                control_box = ctx["bounds"](control)
+                times = [n.get("text") for n in v.iter("node") if
+                         n.get("package") == "io.personal.filemanager" and ctx["visible"](n)
+                         and re.fullmatch(r"[0-9]+:[0-9]{2}(?::[0-9]{2})?", n.get("text") or "")]
+                duration = max(int(t.split(":")[-1]) + 60*int(t.split(":")[-2]) for t in times)
+                positions = [t for t in times if int(t.split(":")[-1]) + 60*int(t.split(":")[-2]) < duration]
+                action = None
+                if label == "Пауза" and not pause_attempted:
+                    action = "pause"
+                    pause_attempted = True
+                elif label == "Воспроизвести" and not pause_attempted and not resume_attempted:
+                    action = "resume"
+                    resume_attempted = True
+                if action:
+                    # Only the ordinary, actually observed native control. If it
+                    # has hidden since the XML read this is merely a normal tap;
+                    # any resulting state still has to be independently proved.
+                    l,t,r,b = control_box
+                    assert r > l and b > t
+                    shell("input", "tap", (l+r)//2, (t+b)//2)
+                for seq, frame_start, frame_end, png in frames:
+                    proof = _media_png_evidence(png, title_box, bundled_video, control_box)
+                    proof.update({"fixture": files["video"], "observedTitleBounds": title_box,
+                                  "timeline": times, "nativePlayerControl": label,
+                                  "observedControlBounds": control_box,
+                                  "pauseActionConfirmed": bool(pause_attempted and label=="Воспроизвести"
+                                                               and positions),
+                                  "pairTimingMs": {
+                                      "xmlStart": 0, "xmlEnd": (end-start)//1_000_000,
+                                      "pngStart": (frame_start-start)//1_000_000,
+                                      "pngEnd": (frame_end-start)//1_000_000,
+                                      "sequence": seq, "overlap": True}})
+                    last = proof
+                    if (proof["titleVisibleInPng"] and proof["nativeControlVisibleInPng"]
+                            and proof["pinnedVideoFrameVisible"]):
+                        best = (v, png, proof)
+                        break
+                if best is not None and best[0] is v:
+                    if action:
+                        # Keep the already genuine frame, and make one fresh
+                        # observation of the requested normal Play/Pause action.
+                        continue
+                    finalize(best)
+                    return
+                if frames:
+                    # Failed genuine pair; keep its actual XML and final sampled PNG.
+                    stem = ctx["out"] / (f"diagnostic-{screenshot_name}-paired-{attempt}")
+                    stem.with_suffix(".png").write_bytes(frames[-1][3])
+                    ET.ElementTree(v).write(stem.with_suffix(".xml"), encoding="utf-8", xml_declaration=True)
+                    stem.with_suffix(".json").write_text(json.dumps(last or {"captureErrors":capture_errors},
+                                                                    indent=2), encoding="utf-8")
+                continue
+            if dismiss_fullscreen_education(v):
+                continue
+            if _actual_media_surface(v, "video") and not matches(v, "Назад"):
+                shell("input", "tap", *_viewer_center(v))
+                continue
+            time.sleep(.15)
+        if best is not None:
+            # Even if the attempted state transition could not be separately
+            # proven, an earlier temporally paired visible native control and
+            # decoded video frame are actual evidence. Never claim pause success.
+            finalize(best)
+            issues.append("Mobile video: native Play/Pause action state transition not separately proven; "
+                          "actual control/title/frame and exact Back verified")
+            return
+        raise AssertionError("Unable to capture actual temporally paired named video controls and decoded frame: " + repr(last))
+
+
     def show_media_viewer(kind, screenshot_name):
+        if kind == "video" and not tv:
+            _show_paired_mobile_video(screenshot_name)
+            return
         ensure_folder()
         activate(files[kind])
         # Every candidate screenshot has its own real observed hierarchy and exactly

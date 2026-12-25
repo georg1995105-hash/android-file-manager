@@ -190,6 +190,8 @@ internal fun NexusSettingsContent(
         // The remaining IME inset is local to this screen; no fixed nav height.
         BoxWithConstraints(modifier.imePadding().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)) {
             val crampedHeight = maxHeight < 280.dp
+            // Capture the BoxWithConstraints receiver before entering ColumnScope.
+            val compactCategoryRow = crampedHeight && maxWidth >= 330.dp
             val largeText = LocalDensity.current.fontScale >= 1.4f
             val categoryMaxHeight = (maxHeight * (if (crampedHeight || largeText) .46f else .42f))
                 .coerceAtLeast(1.dp)
@@ -203,7 +205,7 @@ internal fun NexusSettingsContent(
                 // window, large text or a keyboard makes both rows too tall.
                 SettingsCategoryGrid(
                     category, select, Modifier.fillMaxWidth().heightIn(max = categoryMaxHeight),
-                    group, bottomGrid = true, compactRow = crampedHeight && maxWidth >= 330.dp, scrollable = true
+                    group, bottomGrid = true, compactRow = compactCategoryRow, scrollable = true
                 )
             }
         }

@@ -14,32 +14,72 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.personal.filemanager.data.settings.NexusTheme
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/** Тёмно-синяя палитра по утверждённому макету. Цвета иконок разделов остаются настраиваемыми. */
+/** Shared surface palettes: all geometry and readable content roles stay the same. */
+private data class NexusSurfaces(
+    val backgroundTop: Color, val background: Color,
+    val cardTop: Color, val card: Color, val surface: Color, val navigation: Color,
+    val border: Color, val divider: Color, val active: Color,
+) {
+    // The full-window root owns this single continuous gradient.
+    val backdrop = Brush.linearGradient(listOf(backgroundTop, background))
+    val matteCard = Brush.linearGradient(listOf(cardTop, card))
+}
+
+private val nexusSurfaces = mapOf(
+    // Approved Nexus Fluid surfaces, darkened by approximately 5% RGB.
+    NexusTheme.NEXUS_FLUID to NexusSurfaces(
+        Color(0xFF243749), Color(0xFF0E151D), Color(0xFF324455), Color(0xFF1F2A36),
+        Color(0xFF273643), Color(0xFF2D3E4F), Color(0xFF587083), Color(0xFF486072),
+        Color(0xFF405A71),
+    ),
+    NexusTheme.OBSIDIAN to NexusSurfaces(
+        Color(0xFF25262B), Color(0xFF0C0D10), Color(0xFF35363D), Color(0xFF202126),
+        Color(0xFF292A31), Color(0xFF2E3036), Color(0xFF5B5D65), Color(0xFF464851),
+        Color(0xFF40434C),
+    ),
+    NexusTheme.DEEP_OCEAN to NexusSurfaces(
+        Color(0xFF173A40), Color(0xFF091A1C), Color(0xFF254A50), Color(0xFF152F34),
+        Color(0xFF1D3D42), Color(0xFF214047), Color(0xFF477077), Color(0xFF365B60),
+        Color(0xFF31565F),
+    ),
+)
+
+/** Direct draw/composition consumers observe the same palette as MaterialTheme. */
 object AppColors {
-    val BackgroundTop = Color(0xFF263A4D)
-    val Background = Color(0xFF0F161F)
-    val CardTop = Color(0xFF35485A)
-    val Card = Color(0xFF212C39)
-    val Surface = Color(0xFF293947)
-    val CardBorder = Color(0xFF587083)
+    private var selectedTheme by mutableStateOf(NexusTheme.NEXUS_FLUID)
+    internal val theme: NexusTheme get() = selectedTheme
+    internal fun applyTheme(theme: NexusTheme) { selectedTheme = theme }
+    private val colors get() = nexusSurfaces.getValue(selectedTheme)
+
+    val BackgroundTop get() = colors.backgroundTop
+    val Background get() = colors.background
+    val CardTop get() = colors.cardTop
+    val Card get() = colors.card
+    val Surface get() = colors.surface
+    val CardBorder get() = colors.border
     val Accent = Color(0xFFB7D6EF)
     val ActionStart = Color(0xFFD0E7F7)
     val ActionEnd = Color(0xFF8FB5DC)
-    val AccentContainer = Color(0xFF405A71)
+    val AccentContainer get() = colors.active
     val OnAccentContainer = Color(0xFFEDF4FC)
-    val Navigation = Color(0xFF2F4153)
+    val Navigation get() = colors.navigation
     val TextPrimary = Color(0xFFEDF4FC)
     val TextSecondary = Color(0xFFA9BFD3)
-    val Divider = Color(0xFF486072)
+    val Divider get() = colors.divider
     val Danger = Color(0xFFFF9095)
-    val Backdrop = Brush.linearGradient(listOf(BackgroundTop, Background))
-    val MatteCard = Brush.linearGradient(listOf(CardTop, Card))
+    val Backdrop get() = colors.backdrop
+    val MatteCard get() = colors.matteCard
     val IceAction = Brush.horizontalGradient(listOf(ActionStart, ActionEnd))
 }
 
@@ -69,35 +109,37 @@ object AccentColors {
     fun of(key: String): Color = map[key] ?: AppColors.Accent
 }
 
-private val scheme = darkColorScheme(
+private fun schemeFor(palette: NexusSurfaces) = darkColorScheme(
     primary = AppColors.Accent,
     onPrimary = Color(0xFF081C36),
-    primaryContainer = AppColors.AccentContainer,
+    primaryContainer = palette.active,
     onPrimaryContainer = AppColors.OnAccentContainer,
     secondary = AppColors.Accent,
     onSecondary = Color(0xFF102536),
-    secondaryContainer = AppColors.AccentContainer,
+    secondaryContainer = palette.active,
     onSecondaryContainer = AppColors.OnAccentContainer,
     tertiary = AppColors.ActionEnd,
     onTertiary = Color(0xFF102536),
-    tertiaryContainer = AppColors.Navigation,
+    tertiaryContainer = palette.navigation,
     onTertiaryContainer = AppColors.TextPrimary,
-    background = AppColors.Background,
+    background = palette.background,
     onBackground = AppColors.TextPrimary,
-    surface = AppColors.Surface,
+    surface = palette.surface,
     onSurface = AppColors.TextPrimary,
-    surfaceVariant = AppColors.Card,
+    surfaceVariant = palette.card,
     onSurfaceVariant = AppColors.TextSecondary,
-    surfaceContainer = AppColors.Surface,
-    surfaceContainerLow = AppColors.Surface,
-    surfaceContainerLowest = AppColors.Background,
+    surfaceContainer = palette.surface,
+    surfaceContainerLow = palette.surface,
+    surfaceContainerLowest = palette.background,
     surfaceTint = AppColors.Accent,
-    surfaceContainerHigh = AppColors.Card,
-    surfaceContainerHighest = AppColors.Card,
-    outline = AppColors.CardBorder,
-    outlineVariant = AppColors.Divider,
+    surfaceContainerHigh = palette.card,
+    surfaceContainerHighest = palette.card,
+    outline = palette.border,
+    outlineVariant = palette.divider,
     error = AppColors.Danger,
 )
+
+private val schemes = nexusSurfaces.mapValues { (_, palette) -> schemeFor(palette) }
 
 private val shapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp),
@@ -117,10 +159,17 @@ private val typography = Typography(
     labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 14.sp),
 )
 
+@Composable
+fun FileManagerTheme(content: @Composable () -> Unit) =
+    FileManagerTheme(NexusTheme.NEXUS_FLUID, content)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FileManagerTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes) {
+fun FileManagerTheme(theme: NexusTheme, content: @Composable () -> Unit) {
+    // A single snapshot update changes the Material scheme and cached draws
+    // together, without reconstructing the navigation or first resetting data.
+    LaunchedEffect(theme) { AppColors.applyTheme(theme) }
+    MaterialTheme(colorScheme = schemes.getValue(AppColors.theme), typography = typography, shapes = shapes) {
         // The root draws the background gradient rather than a Material Surface.
         // Match its content color to the active scheme; nested Material surfaces/CTAs
         // still supply their own content colors and television ripple behavior is unchanged.

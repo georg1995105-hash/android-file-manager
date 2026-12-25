@@ -28,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
@@ -76,10 +78,26 @@ internal enum class HubTab(val label: String, val icon: ImageVector, val route: 
     SETTINGS("Настройки", Icons.Outlined.Settings, Routes.HUB_SETTINGS),
 }
 
-/** One four-stop dock. Wide windows move it above content instead of stealing a left column. */
+/** One dock. TV can hide Links; touch devices retain four equally available destinations. */
 @Composable
-internal fun HubNavigation(current: HubTab?, top: Boolean, onSelect: (HubTab) -> Unit) {
+internal fun HubNavigation(
+    current: HubTab?, top: Boolean, onSelect: (HubTab) -> Unit,
+    tabs: List<HubTab> = HubTab.entries,
+    restoreStorageFocus: Boolean = false,
+    onStorageFocusRestored: () -> Unit = {},
+) {
     val tv = isTelevisionUi()
+    val storageFocus = remember { FocusRequester() }
+    // A selected Settings switch keeps its focus when the middle Links tab is
+    // inserted/removed. Only the fallback from an active hidden link restores
+    // focus to Storage, not ordinary root navigation.
+    LaunchedEffect(tv, restoreStorageFocus) {
+        if (tv && restoreStorageFocus) {
+            withFrameNanos { }
+            runCatching { storageFocus.requestFocus() }
+            onStorageFocusRestored()
+        }
+    }
     val shell = RoundedCornerShape(if (top) 24.dp else 25.dp)
     val shellInsets = if (top) Modifier.statusBarsPadding() else Modifier.navigationBarsPadding()
     val fontScale = LocalConfiguration.current.fontScale.coerceAtLeast(1f)
@@ -89,7 +107,7 @@ internal fun HubNavigation(current: HubTab?, top: Boolean, onSelect: (HubTab) ->
             vertical = if (tv) 7.dp else 5.dp
         ), contentAlignment = Alignment.Center
     ) {
-        BoxWithConstraints(Modifier.widthIn(max = if (tv) 754.dp else if (top) 654.dp else 440.dp).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.widthIn(max = if (tv && tabs.size == 3) 570.dp else if (tv) 754.dp else if (top) 654.dp else 440.dp).fillMaxWidth()) {
             val inline = top && maxWidth >= 500.dp * fontScale
             Row(
                 Modifier.fillMaxWidth().clip(shell)
@@ -99,8 +117,15 @@ internal fun HubNavigation(current: HubTab?, top: Boolean, onSelect: (HubTab) ->
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                HubTab.entries.forEach { tab ->
-                    HubNavItem(tab, current == tab, inline, tv, Modifier.weight(1f), onSelect)
+                tabs.forEach { tab ->
+                    // Keep the focus/interaction identity of Settings when Links
+                    // appears or disappears before it in the dock.
+                    key(tab) {
+                        val target = Modifier.weight(1f).then(
+                            if (tv && tab == HubTab.STORAGE) Modifier.focusRequester(storageFocus) else Modifier
+                        )
+                        HubNavItem(tab, current == tab, inline, tv, target, onSelect)
+                    }
                 }
             }
         }
@@ -216,30 +241,40 @@ internal fun HubHome() {
         onReceive = openReceived,
         onCloud = { nav.open(Routes.CLOUD) },
         onSearch = { nav.openSearch() },
-        recent = {
-            HubRecentItems(entries = recentFeed.entries, emptyLabel = recentFeed.message, tv = television,
+        recent = { compactPreview ->
+            HubRecentItems(entries = recentFeed.entries, emptyLabel = recentFeed.message, tv = television, compactPreview = compactPreview,
                 onOpen = { e -> if (e.isDirectory) nav.open(Routes.browser(e.path)) else nav.openFile(e, recentFeed.entries) },
                 onShowAll = { nav.openSection(SectionId.RECENT) }, onDelete = { e -> fileOps.delete(listOf(e)) })
         },
         extra = { wide ->
-            RemovableStorageCards()
-            if (wide && !television && !links.isNullOrEmpty()) {
-                Text("Сохранённые ссылки", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                links.orEmpty().take(4).chunked(2).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { link ->
-                            val shape = RoundedCornerShape(14.dp)
-                            Row(Modifier.weight(1f).clip(shape).background(AppColors.MatteCard)
-                                .border(1.dp, AppColors.CardBorder, shape).tvRemoteFocus(shape)
-                                .clickable(role = Role.Button) { openUrl(context, link.url) }
-                                .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SiteIcon(link.url, iconsOn, true)
-                                Text(link.title.ifBlank { link.url }, color = AppColors.TextPrimary, maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // Local lane width, not physical display density; keep this preview compact in a Bento lane.
+                val dense = wide && !television && maxWidth < 740.dp
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (dense) 8.dp else 12.dp)) {
+                    RemovableStorageCards(dense = dense)
+                    if (wide && !television && !links.isNullOrEmpty()) {
+                        Text("Сохранённые ссылки", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                        // Identical visible link records shouldn't repeat in a dashboard preview.
+                        // The stored collection is untouched and full list remains in the Links tab.
+                        links.orEmpty().distinctBy { it.url.trim() to it.title.ifBlank { it.url }.trim() }
+                            .take(if (dense) 2 else 4).chunked(2).forEach { pair ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    pair.forEach { link ->
+                                        val shape = RoundedCornerShape(14.dp)
+                                        val title = link.title.ifBlank { link.url }
+                                        Row(Modifier.weight(1f).nexusMaterial(shape, NexusLayer.Tile).tvRemoteFocus(shape)
+                                            .clickable(role = Role.Button) { openUrl(context, link.url) }
+                                            .heightIn(min = 48.dp)
+                                            .padding(horizontal = 10.dp, vertical = if (dense) 4.dp else 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            SiteIcon(link.url, iconsOn, large = !dense)
+                                            Text(title, color = AppColors.TextPrimary, maxLines = if (dense) 1 else 2,
+                                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                    }
+                                    if (pair.size == 1 && !dense) Spacer(Modifier.weight(1f))
+                                }
                             }
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -254,6 +289,7 @@ private fun HubRecentItems(
     entries: List<FileEntry>,
     emptyLabel: String,
     tv: Boolean,
+    compactPreview: Boolean,
     onOpen: (FileEntry) -> Unit,
     onShowAll: () -> Unit,
     onDelete: (FileEntry) -> Unit,
@@ -262,7 +298,7 @@ private fun HubRecentItems(
     if (entries.isEmpty()) {
         Text(emptyLabel, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
     }
-    entries.take(4).forEach { entry ->
+    entries.take(if (compactPreview) 3 else 4).forEach { entry ->
         key(entry.path) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val shape = RoundedCornerShape(12.dp)
@@ -270,11 +306,11 @@ private fun HubRecentItems(
                 Row(Modifier.weight(1f).onFocusChanged { focused = it.isFocused }
                     .clip(shape).tvFocusOutline(focused, shape, colors.primary)
                     .clickable(role = Role.Button) { onOpen(entry) }.heightIn(min = 48.dp)
-                    .padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 4.dp, vertical = if (compactPreview) 2.dp else 4.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(colors.surface),
+                    Box(Modifier.size(if (compactPreview) 30.dp else 36.dp).clip(RoundedCornerShape(8.dp)).background(colors.surface),
                         contentAlignment = Alignment.Center) {
-                        KindBadge(entry.kind, 30.dp)
+                        KindBadge(entry.kind, if (compactPreview) 24.dp else 30.dp)
                         if (entry.kind == FileKind.IMAGE || entry.kind == FileKind.VIDEO)
                             AsyncImage(model = MediaThumb.of(entry), contentDescription = null, contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize())
@@ -282,7 +318,8 @@ private fun HubRecentItems(
                             Icon(Icons.Filled.PlayCircle, null, tint = Color.White, modifier = Modifier.size(19.dp))
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(entry.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                        // Pass the full original name to Text/semantics; only its drawing is ellipsized.
+                        Text(entry.name, style = MaterialTheme.typography.bodyMedium, maxLines = if (compactPreview) 1 else 2,
                             overflow = TextOverflow.Ellipsis, color = colors.onSurface)
                         Text(if (entry.isDirectory) "Папка" else formatSize(entry.size),
                             style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
@@ -297,19 +334,21 @@ private fun HubRecentItems(
 
 @Composable
 private fun HubCard(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) =
-    HubCard(title, subtitle, icon, modifier, false, onClick)
+    HubCard(title, subtitle, icon, modifier, false, onClick = onClick)
 
 @Composable
-private fun HubCard(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, compact: Boolean, onClick: () -> Unit) {
+private fun HubCard(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, compact: Boolean, dense: Boolean = false, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
-    Row(modifier.onFocusChanged { focused = it.isFocused }.clip(shape)
-        .background(AppColors.MatteCard)
-        .border(1.dp, AppColors.CardBorder, shape).tvFocusOutline(focused, shape, AppColors.Accent)
+    val surface = if (dense) Modifier.nexusMaterial(shape, NexusLayer.Tile)
+        else Modifier.clip(shape).background(AppColors.MatteCard).border(1.dp, AppColors.CardBorder, shape)
+    Row(modifier.onFocusChanged { focused = it.isFocused }.then(surface)
+        .tvFocusOutline(focused, shape, AppColors.Accent)
         .clickable(role = Role.Button, onClick = onClick).heightIn(min = if (compact) 58.dp else 88.dp)
-        .padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Icon(icon, null, tint = Blue, modifier = Modifier.size(if (compact) 26.dp else 34.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        .padding(horizontal = if (dense) 12.dp else 16.dp, vertical = if (dense) 8.dp else 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (dense) 10.dp else 14.dp)) {
+        Icon(icon, null, tint = if (dense) AppColors.Accent else Blue, modifier = Modifier.size(if (compact) 26.dp else 34.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (dense) 2.dp else 4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -332,7 +371,7 @@ private fun HubDeleteButton(name:String,onClick:()->Unit) {
 }
 
 @Composable
-private fun RemovableStorageCards() {
+private fun RemovableStorageCards(dense: Boolean = false) {
     val context = LocalContext.current
     val storage = appContainer().storage
     val nav = LocalNavigator.current
@@ -358,6 +397,6 @@ private fun RemovableStorageCards() {
     }
     volumes.forEach { volume ->
         HubCard(volume.title, if(volume.readOnly) "Только чтение" else "Внешний накопитель",
-            Icons.Filled.Storage, Modifier.fillMaxWidth(), compact = true) { nav.open(Routes.browser(volume.path)) }
+            Icons.Filled.Storage, Modifier.fillMaxWidth(), compact = true, dense = dense) { nav.open(Routes.browser(volume.path)) }
     }
 }

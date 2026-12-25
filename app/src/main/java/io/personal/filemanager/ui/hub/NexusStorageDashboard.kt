@@ -59,14 +59,21 @@ internal fun StorageDashboard(
         contentAlignment = Alignment.TopCenter) {
         val scale = LocalDensity.current.fontScale
         val wide = maxWidth >= 640.dp && scale < 1.4f
-        val landscapeBand = wide && (television || (maxWidth >= 820.dp && maxWidth >= maxHeight))
+        val landscapeBand = wide && (television || (maxWidth >= 720.dp && maxWidth >= maxHeight))
+        // Use the actually available dp constraints; never infer a device class from pixels/dpi.
+        val compactBento = landscapeBand && !television
+        val compactPreview = !television && scale < 1.4f && (wide || maxWidth >= maxHeight)
         val paired = maxWidth >= 335.dp && scale < 1.4f
-        val gap = if (wide) 12.dp else 9.dp
+        val gap = if (compactBento) 10.dp else if (wide) 12.dp else 9.dp
         // Wide screens have a readable content measure, not a row stretched to the bezel.
         val inset = if (television) 24.dp else if (wide) 22.dp else 14.dp
-        val hero = if (wide) (maxWidth * .17f).coerceIn(152.dp, 192.dp) else 136.dp
+        val hero = when {
+            compactBento -> (maxWidth * .145f).coerceIn(138.dp, 162.dp)
+            wide -> (maxWidth * .17f).coerceIn(152.dp, 192.dp)
+            else -> 136.dp
+        }
         Column(Modifier.widthIn(max = if (television) 1180.dp else 1140.dp).fillMaxWidth()
-            .verticalScroll(rememberScrollState()).padding(horizontal = inset, vertical = if (wide) 10.dp else 8.dp),
+            .verticalScroll(rememberScrollState()).padding(horizontal = inset, vertical = if (compactBento) 8.dp else if (wide) 10.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(gap)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Хранилище", modifier = Modifier.weight(1f), color = AppColors.TextPrimary,
@@ -83,7 +90,7 @@ internal fun StorageDashboard(
             }
             if (wide) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    MemoryPanel(storage, onFiles, Modifier.weight(1.63f).fillMaxHeight(), true, television, hero)
+                    MemoryPanel(storage, onFiles, Modifier.weight(1.63f).fillMaxHeight(), true, television, hero, dense = compactBento)
                     SendPanel(onSend, Modifier.weight(1f).fillMaxHeight(), true, hero)
                 }
                 // A long recent filename must not stretch two unrelated shortcuts.
@@ -91,19 +98,28 @@ internal fun StorageDashboard(
                 val shortcuts: @Composable (Modifier) -> Unit = { m ->
                     Row(m.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, true)
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, true, dense = compactBento)
                         ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, true)
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, true, dense = compactBento)
                     }
                 }
                 if (landscapeBand) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
-                        shortcuts(Modifier.weight(1.63f))
-                        RecentPanel(Modifier.weight(1f), recent, true)
+                        if (compactBento) {
+                            // Keep mounted volumes and link previews in the available left lane.
+                            // The height of the right-hand recent feed must not push them down.
+                            Column(Modifier.weight(1.63f), verticalArrangement = Arrangement.spacedBy(gap)) {
+                                shortcuts(Modifier.fillMaxWidth())
+                                extra(wide)
+                            }
+                        } else {
+                            shortcuts(Modifier.weight(1.63f))
+                        }
+                        RecentPanel(Modifier.weight(1f), recent, true, compactPreview)
                     }
                 } else {
                     shortcuts(Modifier.fillMaxWidth())
-                    RecentPanel(Modifier.fillMaxWidth(), recent, true)
+                    RecentPanel(Modifier.fillMaxWidth(), recent, true, compactPreview)
                 }
             } else {
                 MemoryPanel(storage, onFiles, Modifier.fillMaxWidth(), false, television, hero)
@@ -121,9 +137,9 @@ internal fun StorageDashboard(
                     ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
                         Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, false, compactRow = true)
                 }
-                RecentPanel(Modifier.fillMaxWidth(), recent, false)
+                RecentPanel(Modifier.fillMaxWidth(), recent, false, compactPreview)
             }
-            extra(wide)
+            if (!compactBento) extra(wide)
         }
     }
 }
@@ -145,17 +161,17 @@ private fun Modifier.homeAction(layer: NexusLayer, action: () -> Unit): Modifier
 }
 
 @Composable
-private fun MemoryPanel(storage: Pair<Long,Long>?, open: () -> Unit, modifier: Modifier, wide: Boolean, tv: Boolean, minHeight: Dp) {
+private fun MemoryPanel(storage: Pair<Long,Long>?, open: () -> Unit, modifier: Modifier, wide: Boolean, tv: Boolean, minHeight: Dp, dense: Boolean = false) {
     val total = storage?.first?.takeIf { it > 0L }
     val free = if (total != null) storage?.second?.coerceIn(0L, total) else null
     val used = if (free != null && total != null) total - free else null
     val ratio = if (used != null && total != null) used.toDouble().div(total).toFloat().coerceIn(0f,1f) else null
-    val pad = if (wide) 21.dp else 16.dp
+    val pad = if (wide && !dense) 21.dp else 16.dp
     Row(modifier.testTag("nexus-storage-memory").homeAction(NexusLayer.Instrument, open)
         .heightIn(min = minHeight).padding(pad),
         horizontalArrangement = Arrangement.spacedBy(if (wide) 18.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (dense) 2.dp else 3.dp)) {
             Text("Внутренняя память", style = MaterialTheme.typography.labelLarge,
                 color = AppColors.TextSecondary)
             if (used == null || free == null || total == null) {
@@ -165,23 +181,23 @@ private fun MemoryPanel(storage: Pair<Long,Long>?, open: () -> Unit, modifier: M
                 val cut = formatted.indexOfLast { it.isWhitespace() || it == '\u00a0' }
                 val numeric = if (cut < 1) formatted else formatted.substring(0, cut)
                 val unit = if (cut < 1) "" else formatted.substring(cut + 1)
-                val big = if (wide) 42.sp else 34.sp
+                val big = if (dense) 38.sp else if (wide) 42.sp else 34.sp
                 val metric = buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.Medium, letterSpacing = (-1.6).sp)) { append(numeric) }
                     if (unit.isNotEmpty()) withStyle(SpanStyle(fontSize = if (wide) 19.sp else 16.sp,
                         fontWeight = FontWeight.Medium, letterSpacing = 0.sp)) { append(" "); append(unit) }
                 }
-                Text(metric, fontSize = big, lineHeight = if (wide) 46.sp else 38.sp,
+                Text(metric, fontSize = big, lineHeight = if (dense) 42.sp else if (wide) 46.sp else 38.sp,
                     color = AppColors.TextPrimary)
                 Text("из ${formatSize(total)}", color = AppColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(if (wide) 5.dp else 2.dp))
+                Spacer(Modifier.height(if (wide && !dense) 5.dp else 2.dp))
                 Text("Свободно ${formatSize(free)}", color = AppColors.Accent,
                     style = MaterialTheme.typography.labelLarge)
             }
             if (tv) Text("Файлы устройства", style = MaterialTheme.typography.labelMedium, color = AppColors.TextSecondary)
         }
-        if (ratio != null) Meter(ratio, if (wide) 88.dp else 62.dp, wide)
+        if (ratio != null) Meter(ratio, if (dense) 76.dp else if (wide) 88.dp else 62.dp, wide)
     }
 }
 
@@ -235,7 +251,7 @@ private fun SendPanel(send: () -> Unit, modifier: Modifier, wide: Boolean, minHe
 
 @Composable
 private fun ActionPanel(title:String, subtitle:String, icon:ImageVector, modifier:Modifier, open:()->Unit,
-                        wide:Boolean, compactRow:Boolean=false) {
+                        wide:Boolean, compactRow:Boolean=false, dense:Boolean=false) {
     val area = modifier.homeAction(NexusLayer.Tile, open)
     val label: @Composable ()->Unit = {
         Text(title, color=AppColors.TextPrimary, style=if (wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
@@ -248,23 +264,24 @@ private fun ActionPanel(title:String, subtitle:String, icon:ImageVector, modifie
             Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(28.dp));Column(Modifier.weight(1f)){label()}
         }
     } else {
-        Column(area.heightIn(min = if (wide) 112.dp else 102.dp).padding(horizontal=15.dp,vertical=13.dp)) {
-            Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(if (wide) 33.dp else 28.dp))
-            Spacer(Modifier.height(if (wide) 12.dp else 8.dp));label()
+        Column(area.heightIn(min = if (dense) 94.dp else if (wide) 112.dp else 102.dp)
+            .padding(horizontal=if (dense) 13.dp else 15.dp,vertical=if (dense) 10.dp else 13.dp)) {
+            Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(if (wide && !dense) 33.dp else 28.dp))
+            Spacer(Modifier.height(if (wide && !dense) 12.dp else 8.dp));label()
         }
     }
 }
 
 @Composable
-private fun RecentPanel(modifier: Modifier, content:@Composable ColumnScope.(Boolean)->Unit, wide:Boolean) {
-    val area = if (wide) modifier.nexusMaterial(tileShape,NexusLayer.Recess).padding(15.dp)
+private fun RecentPanel(modifier: Modifier, content:@Composable ColumnScope.(Boolean)->Unit, wide:Boolean, compactPreview:Boolean) {
+    val area = if (wide) modifier.nexusMaterial(tileShape,NexusLayer.Recess).padding(if (compactPreview) 12.dp else 15.dp)
         else modifier.padding(horizontal=3.dp,vertical=4.dp)
-    Column(area,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+    Column(area,verticalArrangement=Arrangement.spacedBy(if (compactPreview) 4.dp else 6.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             if (wide) Icon(Icons.Outlined.Schedule,null,tint=AppColors.Accent,modifier=Modifier.size(22.dp))
             Text("Недавние файлы", color=AppColors.TextPrimary, style=MaterialTheme.typography.titleMedium,
                 fontWeight=FontWeight.SemiBold)
         }
-        content(wide)
+        content(compactPreview)
     }
 }

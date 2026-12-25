@@ -32,6 +32,7 @@ import io.personal.filemanager.ui.theme.NexusLayer
 import io.personal.filemanager.ui.theme.nexusMaterial
 import io.personal.filemanager.BuildConfig
 import io.personal.filemanager.data.settings.UiConfig
+import io.personal.filemanager.data.settings.NexusTheme
 import io.personal.filemanager.ui.LocalNavigator
 import io.personal.filemanager.ui.Routes
 import io.personal.filemanager.ui.appContainer
@@ -57,6 +58,9 @@ fun AppSettingsScreen(showBack: Boolean = true) {
     val category = NexusSettingsCategory.valueOf(categoryName)
     val system = LocalConfiguration.current
     val tv = io.personal.filemanager.ui.isTelevisionUi()
+    val theme by settings.nexusTheme.collectAsStateWithLifecycle(initialValue = NexusTheme.NEXUS_FLUID)
+    val tvLinksVisible by settings.tvLinksVisible.collectAsStateWithLifecycle(initialValue = false)
+    var themePicker by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         ScreenTopBar(title = "Настройки", onBack = if (showBack) ({ navigator.back() }) else null)
@@ -93,6 +97,17 @@ fun AppSettingsScreen(showBack: Boolean = true) {
                     NexusSettingsCategory.SECURITY ->
                         SettingsRow("Личный сейф", Icons.Outlined.Lock, "PIN · лицо или отпечаток") { navigator.open(Routes.VAULT) }
                     NexusSettingsCategory.APPEARANCE -> {
+                        SettingsRow("Цветовая тема", Icons.Outlined.Palette, theme.title) { themePicker = true }
+                        SettingsDivider()
+                        if (tv) {
+                            SettingsToggle(
+                                "Показывать ссылки на Android TV",
+                                "Добавляет раздел «Ссылки» в верхнюю навигацию.",
+                                tvLinksVisible,
+                                modifier = Modifier.testTag("tv_links_visibility"),
+                            ) { visible -> scope.launch { settings.setTvLinksVisible(visible) } }
+                            SettingsDivider()
+                        }
                         SettingsRow("Главная и размер плиток", Icons.Outlined.GridView) { navigator.open(Routes.SETTINGS_TILES) }
                         SettingsDivider()
                         SettingsRow("Навигация и разделы", Icons.Outlined.ViewModule) { navigator.open(Routes.SETTINGS_TABS) }
@@ -100,6 +115,37 @@ fun AppSettingsScreen(showBack: Boolean = true) {
                 }
             }
         }
+    }
+    if (themePicker) {
+        AlertDialog(
+            onDismissRequest = { themePicker = false },
+            title = { Text("Цветовая тема") },
+            text = {
+                Column(Modifier.selectableGroup()) {
+                    NexusTheme.entries.forEach { choice ->
+                        val choiceShape = RoundedCornerShape(13.dp)
+                        Row(
+                            Modifier.fillMaxWidth().clip(choiceShape).tvRemoteFocus(choiceShape)
+                                .selectable(
+                                    selected = choice == theme,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        scope.launch { settings.setNexusTheme(choice) }
+                                        themePicker = false
+                                    },
+                                ).heightIn(min = 52.dp).padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = choice == theme, onClick = null)
+                            Text(choice.title, Modifier.padding(start = 8.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { themePicker = false }, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") }
+            },
+        )
     }
 }
 
@@ -230,10 +276,10 @@ private fun SettingsRow(title: String, icon: ImageVector, subtitle: String? = nu
 }
 
 @Composable
-private fun SettingsToggle(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingsToggle(title: String, detail: String, checked: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(13.dp)
-    Row(Modifier.fillMaxWidth().clip(shape).tvRemoteFocus(shape)
+    Row(Modifier.fillMaxWidth().then(modifier).clip(shape).tvRemoteFocus(shape)
         .toggleable(checked, role = Role.Switch, onValueChange = onChange)
         .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -143,14 +143,43 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
         route == Routes.SECTION && backStack?.arguments?.getString("id") == SectionId.LINKS.name -> HubTab.LINKS
         else -> null
     }
-    val showBar = currentTab != null
+    // This preference is independent of the legacy phone/tablet UiConfig.tabs.
+    // Wait for the persisted TV value before deciding whether a restored Links
+    // route should leave the stack. Non-TV windows always display all four.
+    val tvLinksPreference: Boolean? = if (tvUi) {
+        val value by remember(container.settings) {
+            container.settings.tvLinksVisible.map<Boolean, Boolean?> { it }
+        }.collectAsStateWithLifecycle(initialValue = null)
+        value
+    } else true
+    val hubTabs = remember(tvUi, tvLinksPreference) {
+        if (tvUi && tvLinksPreference != true) HubTab.entries.filterNot { it == HubTab.LINKS }
+        else HubTab.entries
+    }
+    val hiddenLinksRoute = tvUi && tvLinksPreference == false && currentTab == HubTab.LINKS
+    val visibleCurrentTab = if (hiddenLinksRoute) HubTab.STORAGE else currentTab?.takeIf { it in hubTabs }
+    val showBar = visibleCurrentTab != null
+    var focusStorageAfterHide by remember { mutableStateOf(false) }
+    LaunchedEffect(hiddenLinksRoute) {
+        if (hiddenLinksRoute) {
+            focusStorageAfterHide = true
+            if (!nav.popBackStack(Routes.HOME, false)) {
+                // A restored/deep-linked route can lack HOME. Remove the hidden
+                // section rather than leave a Back path to an invisible tab.
+                nav.navigate(Routes.HOME) {
+                    popUpTo(Routes.SECTION) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
     val window = LocalConfiguration.current
     // A rotated handset stays a handset; narrow split windows also use compact chrome.
     val widthClass = minOf(window.screenWidthDp, window.smallestScreenWidthDp.takeIf { it > 0 } ?: window.screenWidthDp)
     val chrome = nexusChromeMode(tvUi, widthClass)
     val wide = chrome != NexusChrome.Phone
     val selectHub: (HubTab) -> Unit = { tab ->
-        if (tab != currentTab) {
+        if (tab in hubTabs && tab != currentTab) {
             if (tab == HubTab.STORAGE) nav.popBackStack(Routes.HOME, false)
             else nav.navigate(tab.route) { popUpTo(Routes.HOME); launchSingleTop = true }
         }
@@ -278,10 +307,14 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
                 topBar = {
-                    if (showBar && wide) HubNavigation(currentTab, top = true, onSelect = selectHub)
+                    if (showBar && wide) HubNavigation(
+                        visibleCurrentTab, top = true, onSelect = selectHub, tabs = hubTabs,
+                        restoreStorageFocus = focusStorageAfterHide && currentTab == HubTab.STORAGE,
+                        onStorageFocusRestored = { focusStorageAfterHide = false },
+                    )
                 },
                 bottomBar = {
-                    if (showBar && !wide) HubNavigation(currentTab, top = false, onSelect = selectHub)
+                    if (showBar && !wide) HubNavigation(visibleCurrentTab, top = false, onSelect = selectHub, tabs = hubTabs)
                 },
             ) { inner ->
                 Row(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {

@@ -19,6 +19,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import io.personal.filemanager.ui.AppRoot
 import io.personal.filemanager.ui.theme.FileManagerTheme
+import io.personal.filemanager.data.settings.NexusTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
     private var incomingPath by mutableStateOf<String?>(null)
@@ -67,8 +69,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        val settings = (application as FileManagerApp).container.settings
         setContent {
-            FileManagerTheme {
+            val theme by settings.nexusTheme.collectAsStateWithLifecycle(initialValue = NexusTheme.NEXUS_FLUID)
+            FileManagerTheme(theme) {
                 AppRoot(incomingPath = incomingPath, onIncomingConsumed = { incomingPath = null },
                     incomingShared = incomingShared, onSharedConsumed = { incomingShared = emptyList() })
             }

@@ -30,6 +30,8 @@ class SettingsRepository(context: Context) {
     private val keyBrowserDesc = stringPreferencesKey("browser_desc")
     private val keyShowHidden = stringPreferencesKey("show_hidden")
     private val keyLinkIcons = stringPreferencesKey("link_icons")
+    private val keyNexusTheme = stringPreferencesKey("nexus_theme")
+    private val keyTvLinksVisible = stringPreferencesKey("tv_links_visible")
 
     // Резервные копии (состояние, не секреты).
     private val keyBackupLastManual = stringPreferencesKey("backup_last_manual")
@@ -47,6 +49,20 @@ class SettingsRepository(context: Context) {
     }
 
     val uiConfig: Flow<UiConfig> = data.map { UiConfigCodec.decode(it[keyUiConfig]) }
+
+    /** App-wide color palette, without changing custom tile or icon colors. */
+    val nexusTheme: Flow<NexusTheme> = data.map { NexusTheme.fromKey(it[keyNexusTheme]) }
+
+    suspend fun setNexusTheme(theme: NexusTheme) {
+        store.edit { it[keyNexusTheme] = theme.name }
+    }
+
+    /** Root Links tab is optional only for the television layout. */
+    val tvLinksVisible: Flow<Boolean> = data.map { it[keyTvLinksVisible] == "true" }
+
+    suspend fun setTvLinksVisible(visible: Boolean) {
+        store.edit { it[keyTvLinksVisible] = visible.toString() }
+    }
 
     /** Загружать значки сайтов в «Ссылках» (единственное обращение приложения к сети). */
     val linkIcons: Flow<Boolean> = data.map { it[keyLinkIcons] != "false" }

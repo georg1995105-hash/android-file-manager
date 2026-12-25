@@ -96,7 +96,7 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
             ) { Text("Отменить приём: ${active.description}") }
         }
     }
-    val receiveMain: @Composable ColumnScope.(Boolean) -> Unit = { compact ->
+    val receiveMain: @Composable ColumnScope.(Boolean, Boolean) -> Unit = { compact, wideTablet ->
         Row(
             Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -113,7 +113,6 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
                 )
             }
         }
-        if (state.running) TransferQr(state.browserAddresses.firstOrNull(), isTv, compact)
         val buttonShape = RoundedCornerShape(13.dp)
         val actionHeight = if (isTv) 50.dp else 48.dp
         val toggle: @Composable (Modifier) -> Unit = { actionModifier ->
@@ -145,33 +144,45 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
                 ),
             ) { Text("Полученные файлы") }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxWidth >= 280.dp) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    if (state.running) {
-                        inbox(Modifier.weight(1.05f))
-                        toggle(Modifier.weight(0.95f))
-                    } else {
-                        toggle(Modifier.weight(1.05f))
-                        inbox(Modifier.weight(0.95f))
+        val actions: @Composable () -> Unit = {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth >= 280.dp) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (state.running) {
+                            inbox(Modifier.weight(1.05f))
+                            toggle(Modifier.weight(0.95f))
+                        } else {
+                            toggle(Modifier.weight(1.05f))
+                            inbox(Modifier.weight(0.95f))
+                        }
                     }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (state.running) {
-                        inbox(Modifier.fillMaxWidth())
-                        toggle(Modifier.fillMaxWidth())
-                    } else {
-                        toggle(Modifier.fillMaxWidth())
-                        inbox(Modifier.fillMaxWidth())
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (state.running) {
+                            inbox(Modifier.fillMaxWidth())
+                            toggle(Modifier.fillMaxWidth())
+                        } else {
+                            toggle(Modifier.fillMaxWidth())
+                            inbox(Modifier.fillMaxWidth())
+                        }
                     }
                 }
             }
         }
+        if (state.running) {
+            if (wideTablet) {
+                TransferQr(state.browserAddresses.firstOrNull(), isTv, compact, wideTablet = true, actions = actions)
+            } else {
+                TransferQr(state.browserAddresses.firstOrNull(), isTv, compact)
+                actions()
+            }
+        } else {
+            actions()
+        }
         activeReceives()
     }
-    val receiveDetails: @Composable ColumnScope.() -> Unit = {
+    val receiveDetails: @Composable ColumnScope.(Boolean) -> Unit = { wideTablet ->
         TrustedDevicesPanel(manager)
         TextButton(
             onClick = { details = !details },
@@ -186,13 +197,25 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
             }
         }
         if (details) {
-            Text(
-                "Передача идёт внутри локальной сети. Подтверждайте только знакомые устройства. " +
-                    "Между приложениями трафик шифруется. Страница по QR использует HTTP без шифрования. " +
-                    "Открывайте её только в доверенной сети. Отпечаток сертификата (SHA-256):",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            SelectionContainer { Text(state.fingerprint, style = MaterialTheme.typography.bodySmall) }
+            if (wideTablet) {
+                AlertDialog(
+                    onDismissRequest = { details = false },
+                    title = { Text("Сведения о безопасности") },
+                    text = {
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) { TransferSecurityContent(state.fingerprint) }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { details = false }, modifier = Modifier.tvRemoteFocus()) {
+                            Text("Закрыть")
+                        }
+                    },
+                )
+            } else {
+                TransferSecurityContent(state.fingerprint)
+            }
         }
     }
     val openCloud: (() -> Unit)? = if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) {
@@ -259,6 +282,7 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
         val configuration = LocalConfiguration.current
         val landscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val wide = (isTv || landscape) && maxWidth >= 640.dp
+        val wideTablet = wide && !isTv
         val compactPhone = !isTv && !wide && configuration.smallestScreenWidthDp < 600
         if (wide) {
             Column(
@@ -268,18 +292,18 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
                 TransferHeading(state.progress, state.message)
                 Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(
-                        Modifier.weight(0.84f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        Modifier.weight(if (wideTablet) 0.90f else 0.84f).fillMaxHeight().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         paneState.SaveableStateProvider("receive") {
-                            TransferMaterialBlock(tag = "transfer.receive") { receiveMain(false) }
+                            TransferMaterialBlock(tag = "transfer.receive") { receiveMain(false, wideTablet) }
                         }
                         paneState.SaveableStateProvider("receive-details") {
-                            TransferMaterialBlock(tag = "transfer.receive.details", layer = NexusLayer.Instrument) { receiveDetails() }
+                            TransferMaterialBlock(tag = "transfer.receive.details", layer = NexusLayer.Instrument) { receiveDetails(wideTablet) }
                         }
                     }
                     Column(
-                        Modifier.weight(1.16f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        Modifier.weight(if (wideTablet) 1.10f else 1.16f).fillMaxHeight().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         paneState.SaveableStateProvider("send") {
@@ -306,7 +330,7 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
                 ) {
                     if (state.progress.isNotBlank() || state.message.isNotBlank()) TransferNotices(state.progress, state.message)
                     paneState.SaveableStateProvider("receive") {
-                        TransferMaterialBlock(tag = "transfer.receive") { receiveMain(compactPhone) }
+                        TransferMaterialBlock(tag = "transfer.receive") { receiveMain(compactPhone, false) }
                     }
                     paneState.SaveableStateProvider("send") {
                         Column(Modifier.fillMaxWidth().testTag("transfer.send"), verticalArrangement = Arrangement.spacedBy(10.dp)) { send() }
@@ -315,7 +339,7 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
                         TransferStoragePanel(manager.history, tileLayout = true, onCloud = openCloud)
                     }
                     paneState.SaveableStateProvider("receive-details") {
-                        TransferMaterialBlock(tag = "transfer.receive.details", layer = NexusLayer.Instrument) { receiveDetails() }
+                        TransferMaterialBlock(tag = "transfer.receive.details", layer = NexusLayer.Instrument) { receiveDetails(false) }
                     }
                 }
             }
@@ -369,9 +393,27 @@ private fun TransferMaterialBlock(
 }
 
 @Composable
-private fun TransferQr(address: String?, isTv: Boolean, compact: Boolean = false) {
+private fun TransferSecurityContent(fingerprint: String) {
+    Text(
+        "Передача идёт внутри локальной сети. Подтверждайте только знакомые устройства. " +
+            "Между приложениями трафик шифруется. Страница по QR использует HTTP без шифрования. " +
+            "Открывайте её только в доверенной сети. Отпечаток сертификата (SHA-256):",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    SelectionContainer { Text(fingerprint, style = MaterialTheme.typography.bodySmall) }
+}
+ 
+@Composable
+private fun TransferQr(
+    address: String?,
+    isTv: Boolean,
+    compact: Boolean = false,
+    wideTablet: Boolean = false,
+    actions: (@Composable () -> Unit)? = null,
+) {
     if (address == null) {
         Text("Нет локального адреса. Подключитесь к Wi-Fi или Ethernet и перезапустите передачу.")
+        actions?.invoke()
         return
     }
 
@@ -393,21 +435,19 @@ private fun TransferQr(address: String?, isTv: Boolean, compact: Boolean = false
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // The QR is the receiver's primary instrument on every device. Keep its
-            // complete quiet zone and use the exact same live contentDescription/bounds
-            // so that a camera can scan it reliably, including the API28 television.
+            // Wide touch tablets fit the live QR, address and the actual receive
+            // controls side-by-side. Keep the existing centered phone/TV instrument.
+            val horizontal = wideTablet && maxWidth >= 260.dp
             val qrLimit = when {
+                horizontal -> 144.dp
                 isTv -> 202.dp
                 compact -> 136.dp
                 else -> 170.dp
             }
-            val qrSize = minOf(qrLimit, (maxWidth * (if (compact) 0.48f else 0.57f)).coerceAtLeast(108.dp), maxWidth)
+            val ratio = if (horizontal) 0.37f else if (compact) 0.48f else 0.57f
+            val qrSize = minOf(qrLimit, (maxWidth * ratio).coerceAtLeast(108.dp), maxWidth)
             val addressShape = RoundedCornerShape(13.dp)
-            Column(
-                Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
+            val code: @Composable () -> Unit = {
                 Box(Modifier.size(qrSize), contentAlignment = Alignment.Center) {
                     val image = bitmap?.getOrNull()
                     if (image != null) {
@@ -421,19 +461,26 @@ private fun TransferQr(address: String?, isTv: Boolean, compact: Boolean = false
                         CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
                 }
+            }
+            val caption: @Composable () -> Unit = {
                 Text("Сканируйте QR в той же сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            val addressBlock: @Composable () -> Unit = {
+                // A slightly denser text style only in the horizontal tablet
+                // instrument; never truncate or substitute the actual endpoint.
+                val addressStyle = if (horizontal) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium
                 Box(
                     Modifier.fillMaxWidth().nexusMaterial(addressShape, NexusLayer.Recess)
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = if (horizontal) 8.dp else 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isTv) {
-                        Text(address, style = MaterialTheme.typography.titleMedium,
+                        Text(address, style = addressStyle,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     } else {
                         SelectionContainer {
-                            Text(address, style = MaterialTheme.typography.titleMedium,
+                            Text(address, style = addressStyle,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         }
                     }
@@ -441,6 +488,34 @@ private fun TransferQr(address: String?, isTv: Boolean, compact: Boolean = false
                 if (bitmap?.isFailure == true) {
                     Text("QR-код недоступен. Откройте указанный адрес в браузере телефона.",
                         modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (horizontal) {
+                Row(
+                    Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    code()
+                    Column(
+                        Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        caption()
+                        addressBlock()
+                        actions?.invoke()
+                    }
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    code()
+                    caption()
+                    addressBlock()
+                    actions?.invoke()
                 }
             }
         }

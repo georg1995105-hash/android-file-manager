@@ -56,8 +56,19 @@ def target_for(root,n):
     return unit(root,n,lambda e:(e.get("clickable")=="true" or e.get("focusable")=="true") and visible(e))
 def center(n):
     x,y,r,b=bounds(n);return ((x+r)//2,(y+b)//2)
+def independent(n):
+    return (n.get("clickable")=="true" or n.get("focusable")=="true" or
+            n.get("checkable")=="true" or n.get("class")=="android.widget.EditText")
 def hit(f,c):
-    return (f is c or bounds(f)==bounds(c) or c in list(f.iter()) or f in list(c.iter()))
+    # A separately actionable nested icon is NOT equivalent to its containing
+    # row: accepting ancestry here sent D-pad Center to the row instead of ⋮.
+    if f is c or bounds(f)==bounds(c):return True
+    if c in list(f.iter()):return not independent(c)
+    if f in list(c.iter()):return not independent(f)
+    return False
+def within_card(f,c):
+    # Used only as a return-to-entity assertion, never for activating an action.
+    return f is c or bounds(f)==bounds(c) or f in list(c.iter()) or c in list(f.iter())
 def fid(n):
     return (bounds(n), n.get("class"), tuple(words(n)))
 def choose_direction(cx,cy,tx,ty):
@@ -240,6 +251,7 @@ def seed_vc67():
     _,new=trash_switch();assert prev!=new
     Path(os.environ["RUNNER_TEMP"],"nexus-old-switch").write_text(new)
     snap("vc67-seeded-setting")
+    launch();nav("Ссылки");wait("NexusUpgrade67");snap("vc67-seeded-link-persisted")
 def verify_upgrade():
     if a.role!="phone":return
     launch();nav("Ссылки");wait("NexusUpgrade67")
@@ -299,59 +311,97 @@ def settings_view():
             events.append({"check":"vault-secure-locked-entry","status":"pass","evidence":"vault-locked-entry.xml","visualProof":"FLAG_SECURE; no PNG"})
 def back_to_links():
     key(4);wait("Ссылки")
-def ime_visible():
-    # InputMethodManagerService is authoritative when TV's native IME is the
-    # active window; UIAutomator on API 28 may dump the behind-IME hierarchy.
+def native_ime_state():
+    """Conservative Android TV keyboard evidence. Residual service/surface flags alone are not proof."""
     service=shell("dumpsys","input_method")
-    if re.search(r"\b(?:mInputShown|mIsInputViewShown)\s*=\s*true\b",service):return True
+    shown=bool(re.search(r"\b(?:mInputShown|mIsInputViewShown)\s*=\s*true\b",service))
     windows=shell("dumpsys","window","windows")
-    if re.search(r"mCurrentFocus=.*(?:InputMethod|inputmethod\.(?:tv|latin)|com\.google\.android\.inputmethod\.tv)",windows,re.I):return True
+    active=bool(re.search(r"(?m)^\s*mCurrentFocus=.*(?:InputMethod|inputmethod\.(?:tv|latin)|com\.google\.android\.inputmethod\.tv)",windows,re.I))
+    visible_window=False
     for block in re.split(r"(?m)^\s*Window #\d+",windows):
         if not re.search(r"(?:\bty=INPUT_METHOD\b|\btype=2011\b|Window\{[^\n]* InputMethod\})",block):continue
-        if re.search(r"\bmHasSurface=true\b",block) and re.search(r"\b(?:isOnScreen|isVisible)=true\b",block):return True
-    return False
+        if not re.search(r"\bmHasSurface=true\b",block):continue
+        if not re.search(r"\bmViewVisibility=0x0\b",block):continue
+        if re.search(r"\b(?:mDestroying=true|mPolicyVisibility=false)\b",block):continue
+        if re.search(r"\b(?:isOnScreen|isVisible)(?:\(\))?=true\b",block):visible_window=True
+    return {"shown":shown,"focused":active and shown,"confirmed":shown and (active or visible_window)}
+
+def ime_visible():
+    return native_ime_state()["confirmed"]
 
 def dismiss_ime_if_visible():
-    if not ime_visible():return False
-    key(4)
-    for _ in range(8):
-        if not ime_visible():return True
-        time.sleep(.25)
-    raise AssertionError("Native input method did not close after Back")
+    # Touch uses the previously proven one-Back sequence only. No TV stale surface test.
+    if not tv:
+        service=shell("dumpsys","input_method")
+        if "mInputShown=true" in service or "mIsInputViewShown=true" in service:
+            key(4)
+            return True
+        return False
+    if not native_ime_state()["focused"]:return False
+    key(4);time.sleep(.35)
+    # Caller must prove its next actual UI; no inference from stale IME flags.
+    return True
+
+def wait_visible_after_ime(predicate, description):
+    """Read the real target first; if obscured, one confirmed IME Back then verify target again."""
+    back_sent=False
+    for attempt in range(8):
+        v=ui()
+        ready=predicate(v)
+        if ready:
+            # Even if service reports shown, a reachable app hierarchy wins.
+            # Only an explicitly focused native keyboard can consume D-pad now.
+            if tv and not back_sent and native_ime_state()["focused"]:
+                key(4);back_sent=True;time.sleep(.35);continue
+            return v,ready
+        if tv and not back_sent and attempt>=1 and native_ime_state()["confirmed"]:
+            key(4);back_sent=True;time.sleep(.35);continue
+        time.sleep(.35)
+    raise AssertionError(f"Actual UI unavailable: {description}; one confirmed IME dismissal={back_sent}")
 
 def wait_link_editor(edit=False):
     title="Изменить ссылку" if edit else "Новая ссылка"
-    for _ in range(6):
-        # Do not back out of dialog unless Android reports a shown IME.
-        if tv:dismiss_ime_if_visible()
+    def ready(v):
+        fields=[n for n in v.iter("node") if n.get("class")=="android.widget.EditText" and visible(n)]
+        return fields if matches(v,title) and len(fields)>=2 else None
+    return wait_visible_after_ime(ready,title+" with editable fields")
+
+def create_link_touch(url,title):
+    # The vc67->vc68 touch path previously passed on exact signed Android17.
+    # No TV window detection, no waiting for stale keyboard surfaces.
+    activate("Добавить ссылку");wait("Адрес (URL)");snap("links-dialog-"+title)
+    for idx,value in enumerate((url,title)):
         v=ui()
         fields=[n for n in v.iter("node") if n.get("class")=="android.widget.EditText" and visible(n)]
-        if matches(v,title) and len(fields)>=2:return v,fields
-        if not tv and matches(v,title) and matches(v,"Адрес (URL)") and len(fields)>=2:return v,fields
-        time.sleep(.35)
-    raise AssertionError("Link editor title or editable fields not accessible after confirmed IME handling: "+title)
+        assert len(fields)>=2,"No real link editor"
+        shell("input","tap",*center(fields[idx]))
+        shell("input","text",value);time.sleep(.35)
+        dismiss_ime_if_visible()
+    activate("Сохранить");v,link=wait(title);snap("links-saved-"+title)
 
 def create_link(url,title):
-    activate("Добавить ссылку")
+    if not tv:return create_link_touch(url,title)
+    root=ui()
+    activate("@nexus_links_add" if matches(root,"@nexus_links_add") else "Добавить ссылку")
     v,fields=wait_link_editor()
     snap("links-dialog-"+title)
     for idx,value in enumerate((url,title)):
         v,fields=wait_link_editor()
-        if tv:
-            label=("Адрес (URL)","Название")[idx]
-            current=focus(v)
-            if current is None or not hit(current,fields[idx]):
-                # Navigate the actual D-pad focus graph to the editable field.
-                remote(label,target_box=bounds(fields[idx]))
-            if not ime_visible():key(23)
-        else:
-            shell("input","tap",*center(fields[idx]))
+        label=("Адрес (URL)","Название")[idx]
+        tag=("@nexus_link_address","@nexus_link_title")[idx]
+        target=tag if matches(v,tag) else label
+        current=focus(v)
+        if current is None or not hit(current,fields[idx]):
+            remote(target,target_box=bounds(fields[idx]))
+        if not native_ime_state()["focused"]:key(23)
         shell("input","text",value);time.sleep(.35)
-        dismiss_ime_if_visible()
+        # Actual typed value and editor state are the postcondition, never stale flags.
         v,fields=wait_link_editor()
         assert value in fields[idx].get("text",""),"Typed value not present in the real link editor: "+("URL" if idx==0 else "Title")
+    v,_=wait_link_editor()
     snap("links-edited-"+title)
-    activate("Сохранить");v,link=wait(title);snap("links-saved-"+title)
+    activate("@nexus_link_save" if matches(v,"@nexus_link_save") else "Сохранить")
+    v,link=wait(title);snap("links-saved-"+title)
 
 def links_view():
     launch();nav("Ссылки");wait("Добавить ссылку")
@@ -376,10 +426,17 @@ def links_view():
             snap("links-tv-back")
         activate("Действия");wait("Изменить");snap("links-menu")
         activate("Изменить");wait_link_editor(edit=True);snap("links-edit-existing")
-        dismiss_ime_if_visible()
-        key(4);v,n=wait(title)
+        key(4)
+        # If Back closed only a genuinely active IME, the exact editor is
+        # still present; a second Back is permitted only from that real state.
+        v=ui()
+        if matches(v,"Изменить ссылку"):
+            v,_=wait_link_editor(edit=True)
+            assert matches(v,"Изменить ссылку")
+            key(4)
+        v,n=wait(title)
         assert not matches(v,"Изменить ссылку"),"Back did not close link editor"
-        f=focus(v);assert f is not None and hit(f,target_for(v,n)),"Back lost focus of edited link"
+        f=focus(v);assert f is not None and within_card(f,target_for(v,n)),"Back lost focus of edited link"
         snap("links-edit-back")
     launch();nav("Ссылки");wait(title);snap("links-after-restart")
 def read_device_binary(path,expected):
@@ -430,6 +487,22 @@ def transfer_view():
     fixture_name="nexus-fixture-"+("phone-vc67-before" if a.seed_vc67 else a.role)+".bin"
     p=urlparse(urls[0]);assert p.hostname and p.port and p.scheme in ("http","https")
     v=snap("transfer-enabled")
+    if a.role=="phone" and not a.seed_vc67:
+        # Primary send action must be fully visible before scrolling, while
+        # secondary receive settings remain reachable in separate cards.
+        actions=matches(v,"Выбрать файлы")
+        assert len(actions)==1,"Primary send action missing or duplicated in initial phone viewport"
+        hitbox=target_for(v,actions[0]);l,t0,r,b0=bounds(hitbox)
+        assert hitbox.get("clickable")=="true","Visible send label is not an actionable control"
+        tabs=[m for tag in ("STORAGE","TRANSFER","LINKS","SETTINGS") for m in matches(v,"@hub-tab-"+tag)]
+        assert len(tabs)==4,"Incomplete phone root navigation"
+        bar_top=min(bounds(n)[1] for n in tabs)
+        density=int(re.findall(r"(?m)^(?:Override|Physical) density:\s*(\d+)",shell("wm","density"))[-1])
+        frame=images[-1]
+        height_dp=(b0-t0)*160/density
+        assert 0<=l<r<=frame["width"] and 0<=t0<b0<=bar_top<=frame["height"],"Send action clipped or overlaps bottom navigation"
+        assert height_dp>=46.5,f"Primary send touch area too small or clipped: {height_dp:.1f} dp"
+        events.append({"check":"phone-primary-send-visible","status":"pass","bounds":[l,t0,r,b0],"heightDp":height_dp,"navTop":bar_top})
     b=bounds(matches(v,"QR подключения")[0]);t=os.environ["RUNNER_TEMP"]
     qr=cmd(["java","-cp",t+os.pathsep+t+"/nexus-zxing.jar","ReadQr",str(out/"transfer-enabled.png"),*map(str,b)]).decode()
     assert qr.rstrip("/") in [u.rstrip("/") for u in urls], "Decoded QR does not match receiver's visible address"
@@ -504,8 +577,8 @@ def transfer_view():
         activate("Выбрать (1)");wait("Выбрано: 1");snap("transfer-ready-to-send")
         activate("Очистить")
         activate("Ввести адрес")
-        dismiss_ime_if_visible()
-        wait("Адрес с экрана другого устройства");snap("transfer-manual-address")
+        wait_visible_after_ime(lambda v:matches(v,"Адрес с экрана другого устройства"),"manual peer address")
+        snap("transfer-manual-address")
         activate("Скрыть ввод адреса")
     activate("Остановить передачу");wait("Включить передачу" if a.seed_vc67 else "Приём выключен");snap("transfer-disabled")
 def shell_forward(port):

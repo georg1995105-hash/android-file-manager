@@ -5,6 +5,7 @@ navigation smoke, not a substitute for the existing DeviceSmokeTest, TvMediaTest
 or file-operation regression tests. No cloud login, APK install, settings edits,
 or destructive confirmation is performed.
 """
+import re
 import shutil
 import struct
 import subprocess
@@ -50,6 +51,40 @@ def _pdf(path):
         out.extend(f"{offset:010d} 00000 n \n".encode())
     out.extend(f"trailer\n<< /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
     path.write_bytes(out)
+
+
+def _silent_video(data):
+    """Check a bounded MP4 for a video handler, no audio handler, payload and movie metadata."""
+    handlers, top = set(), set()
+    def boxes(start, end, depth=0):
+        if depth > 8:
+            raise ValueError("MP4 boxes nested too deeply")
+        pos = start
+        while pos < end:
+            if end - pos < 8:
+                raise ValueError("Incomplete MP4 box")
+            size, kind = struct.unpack_from(">I4s", data, pos)
+            header = 8
+            if size == 1:
+                if end - pos < 16:
+                    raise ValueError("Incomplete extended MP4 box")
+                size = struct.unpack_from(">Q", data, pos + 8)[0]
+                header = 16
+            elif size == 0:
+                size = end - pos
+            if size < header or pos + size > end:
+                raise ValueError("Invalid MP4 box length")
+            body = pos + header
+            if depth == 0:
+                top.add(kind)
+            if kind in (b"moov", b"trak", b"mdia"):
+                boxes(body, pos + size, depth + 1)
+            elif kind == b"hdlr" and size >= header + 12:
+                # Full box version/flags and pre-defined precede the handler_type.
+                handlers.add(data[body + 8:body + 12])
+            pos += size
+    boxes(0, len(data))
+    return {b"ftyp", b"moov", b"mdat"} <= top and b"vide" in handlers and b"soun" not in handlers
 
 
 def run_extra_routes(ctx):
@@ -110,16 +145,37 @@ def run_extra_routes(ctx):
                                     "color=c=0x30485A:s=160x96:r=10", "-t", "8", "-an",
                                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                                     str(p / files["video"])], capture_output=True, timeout=30)
-                    has_video = r.returncode == 0 and (p / files["video"]).is_file() and (p / files["video"]).stat().st_size > 0
-                except (OSError, subprocess.SubprocessError):
+                    output = p / files["video"]
+                    has_video = (r.returncode == 0 and output.is_file()
+                                 and 0 < output.stat().st_size <= 2_000_000
+                                 and _silent_video(output.read_bytes()))
+                except (OSError, subprocess.SubprocessError, ValueError):
                     has_video = False
-            if not has_video:
-                issues.append("extra video visual fixture unavailable (local ffmpeg/encoder absent); existing media instrumentation is separate")
             shell("mkdir", "-p", remote_dir)
             for path in sorted(p.iterdir()):
                 if path.name == files["video"] and not has_video:
                     continue
                 cmd(["adb", "push", str(path), remote_dir + "/" + path.name], limit=45)
+            if not has_video:
+                # The stock Android emulator screenrecord command is silent by default.
+                # Use it on the already-disposable Nexus dashboard; never record a
+                # physical device, the user's app data, or any secret/auth flow.
+                target = remote_dir + "/" + files["video"]
+                try:
+                    launch()
+                    nav("Хранилище")
+                    wait("Внутренняя память", attempts=8)
+                    cmd(["adb", "shell", "screenrecord", "--size", "320x180",
+                         "--time-limit", "3", "--bit-rate", "250000", target], limit=25)
+                    local = p / "silent-native-check.mp4"
+                    cmd(["adb", "pull", target, str(local)], limit=20)
+                    assert local.stat().st_size <= 2_000_000, "Native clip unexpectedly large"
+                    nbytes = local.read_bytes()
+                    has_video = _silent_video(nbytes)
+                    assert has_video, "Native clip is not a valid video-only MP4"
+                except (OSError, RuntimeError, subprocess.SubprocessError, AssertionError, ValueError):
+                    has_video = False
+                    issues.append("extra silent video unavailable (existing runner encoder and stock AVD screenrecord failed); no external or audio fixture substituted")
         # Re-read the unique generated default fixture from the emulator, not the runner copy.
         text = cmd(["adb", "exec-out", "cat", remote_dir + "/" + files["text"]])
         assert text == b"Nexus QA disposable text content.\nLine two.\n"
@@ -160,29 +216,67 @@ def run_extra_routes(ctx):
         enter_setting("Внешний вид", "Навигация и разделы", "Настроить панель")
         snap("extra-tab-settings")
 
+    def folder_header(v):
+        # The real BrowserScreen has a noninteractive title plus the Downloads breadcrumb.
+        # A same-named folder row in the parent directory is not this screen.
+        return bool(matches(v, dirname) and matches(v, "Загрузки/" + dirname))
+
+    def folder_reached(v):
+        if not folder_header(v):
+            return False
+        # A previously restored folder can show its title before lazy rows load.
+        shown, _ = wait(tuple(files.values()), attempts=8)
+        assert folder_header(shown), "Fixture rows visible outside their browser folder"
+        return True
+
     def ensure_folder():
+        # TV evidence shows BrowserScreen restores its last nested directory. Re-read state
+        # after each actual navigation so a restored nonfocusable title never becomes a
+        # D-pad activation target. The parent-directory link is an actual tagged FileRow.
+        if folder_reached(ui()):
+            return
+        launch()
+        nav("Хранилище")
+        activate("Внутренняя память")
         v = ui()
-        # The toolbar identifies our unique folder, independent of a child row being offscreen.
-        if not (matches(v, dirname) and any(matches(v, name) for name in files.values())):
-            launch()
-            activate("Внутренняя память")
+        if folder_reached(v):
+            return
+        row_tag = "@local-file-row-" + dirname
+        if not matches(v, row_tag):
             activate(("Download", "Загрузки"))
-            activate(dirname)
-        wait(dirname, attempts=8)
-        v = ui()
-        assert any(matches(v, name) for name in files.values()), "Fixture folder entry absent"
+            v = ui()
+            if folder_reached(v):
+                return
+        activate(row_tag)
+        v, _ = wait(dirname, attempts=8)
+        assert folder_reached(v), "Failed to enter fixture folder"
 
     def back_to_folder():
         key(4)
-        wait(dirname, attempts=8)
-        v = ui()
-        assert any(matches(v, name) for name in files.values()), "Back did not restore fixture browser"
+        v, _ = wait(dirname, attempts=8)
+        assert folder_reached(v), "Back did not restore fixture browser"
 
     def extra_file_actions():
         ensure_folder()
         snap("extra-memory-file-browser")
-        activate("Действия с «" + files["text"] + "»")
-        wait("Переименовать", attempts=6)
+        label = "Действия с «" + files["text"] + "»"
+        if tv:
+            # The actionable overflow button is nested inside the actionable file row.
+            # Returning focus on the row would open the text fixture; prove the actual
+            # independent control before sending the one real DPAD_CENTER event.
+            v, item = wait(label)
+            target = ctx["target_for"](v, item)
+            assert target.get("clickable") == "true" and target.get("focusable") == "true"
+            target_box = ctx["bounds"](target)
+            focused = ctx["remote"](label, target_box=target_box)
+            assert ctx["bounds"](focused) == target_box, "TV focused file row rather than its independent actions button"
+            key(23)
+        else:
+            activate(label)
+        # Phone evidence shows a real partially expanded bottom sheet: rename is below
+        # the initial viewport, not absent. Capture the sheet, then scroll through it
+        # using the normal shared activate() path.
+        wait("Открыть", attempts=6)
         snap("extra-file-actions")
         activate("Переименовать")
         wait("Переименовать", attempts=6)
@@ -194,7 +288,9 @@ def run_extra_routes(ctx):
 
     def extra_search():
         launch()
-        activate("Поиск")
+        nav("Хранилище")
+        # Actual Nexus home accessibility label, distinct from the browser’s old "Поиск".
+        activate("Поиск локальных файлов")
         wait("Имя файла", attempts=8)
         # Search expects a hardware keyboard on the emulator, and D-pad focus on TV.
         if tv:
@@ -221,10 +317,33 @@ def run_extra_routes(ctx):
     def show_viewer(kind, anchor, screenshot_name):
         ensure_folder()
         activate(files[kind])
-        wait(anchor, attempts=12)
-        # The old list must have gone away; do not capture its row as proof of the viewer.
-        assert not matches(ui(), dirname), "Still showing the file browser"
-        snap(screenshot_name)
+        opened, _ = wait(anchor, attempts=12)
+        # No redundant uiautomator dump: the phone viewer hides its controls after 3s.
+        assert not matches(opened, dirname), "Still showing the file browser"
+        try:
+            captured = snap(screenshot_name)
+        except AssertionError as error:
+            if tv or kind not in ("image", "video") or not str(error).startswith("Expected app in foreground: "):
+                raise
+            # A hidden-controls immersive view can temporarily have no app node in
+            # uiautomator. Never accept another app, a permission dialog or a resolver.
+            resumed = shell("dumpsys", "activity", "activities")
+            lines = [line for line in resumed.splitlines() if
+                     re.search(r"(?:mResumedActivity|topResumedActivity|ResumedActivity)\s*[:=]", line)]
+            assert any(re.search(r"\bio\.personal\.filemanager/[^\s}]+", line) for line in lines), "Viewer app not resumed"
+            rects = [ctx["bounds"](n) for n in opened.iter("node")
+                     if n.get("package") == "io.personal.filemanager" and ctx["visible"](n)]
+            assert rects, "No prior viewer window geometry"
+            # Ordinary tap on the middle of the opened media shows its own controls.
+            w, h = max(b[2] for b in rects), max(b[3] for b in rects)
+            assert w > 0 and h > 0
+            shell("input", "tap", w // 2, h // 2)
+            captured = snap(screenshot_name)
+        assert not matches(captured, dirname), "Screenshot returned to the file browser"
+        if kind in ("image", "video"):
+            assert matches(captured, files[kind]), "Actual captured viewer lost the fixture filename"
+        else:
+            assert matches(captured, anchor), "Actual captured viewer controls not visible"
         back_to_folder()
 
     def extra_text_viewer():

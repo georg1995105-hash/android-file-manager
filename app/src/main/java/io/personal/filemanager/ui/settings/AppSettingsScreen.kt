@@ -3,6 +3,8 @@ package io.personal.filemanager.ui.settings
 import androidx.compose.ui.platform.testTag
 import android.content.res.Configuration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -152,9 +154,18 @@ internal fun NexusSettingsPanel(content: @Composable ColumnScope.() -> Unit) {
 private fun SettingsCategoryButton(item: NexusSettingsCategory, selected: Boolean, onSelect: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(14.dp)
+    val configuration = LocalConfiguration.current
+    val tv = (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+    val categoryInteraction = remember { MutableInteractionSource() }
     Row(modifier.clip(shape).background(if (selected) colors.secondaryContainer else colors.surfaceVariant)
         .border(1.dp, if (selected) colors.primary.copy(alpha = .60f) else colors.outlineVariant.copy(alpha = .65f), shape)
-        .tvRemoteFocus(shape).testTag("nexus_settings_" + item.name.lowercase()).selectable(selected = selected, role = Role.Tab, onClick = onSelect)
+        .tvRemoteFocus(shape).testTag("nexus_settings_" + item.name.lowercase()).selectable(
+            selected = selected,
+            interactionSource = categoryInteraction,
+            indication = if (tv) null else LocalIndication.current,
+            role = Role.Tab,
+            onClick = onSelect
+        )
         .heightIn(min = 50.dp).padding(horizontal = 10.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(item.icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = colors.primary)

@@ -81,31 +81,64 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
         }
     }
 
-    val receive: @Composable ColumnScope.() -> Unit = {
-        Text(
-            if (state.running) "Приём включён" else "Приём выключен",
-            style = MaterialTheme.typography.labelLarge,
-            color = if (state.running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (state.running) {
-            TransferQr(state.browserAddresses.firstOrNull(), isTv)
-            OutlinedButton(
-                onClick = { context.stopService(Intent(context, TransferService::class.java)) },
-                modifier = Modifier.fillMaxWidth().tvRemoteFocus(),
-            ) { Text("Остановить передачу") }
-        } else {
-            Button(onClick = start, modifier = Modifier.fillMaxWidth().tvRemoteFocus()) { Text("Включить передачу") }
-        }
-        // Received files and history remain available even while the receiver is stopped.
-        OutlinedButton(onClick = ::openInbox, modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
-            Text("Полученные файлы")
-        }
-        TransferStoragePanel(manager.history)
+    // Keep cancellation next to receiver status on phones; the existing wide pane order
+    // remains unchanged. Define each action once so compact layout cannot duplicate it.
+    val activeReceives: @Composable ColumnScope.() -> Unit = {
         manager.activeReceives().forEach { active ->
             TextButton(onClick = { manager.cancel(active.id) }, modifier = Modifier.tvRemoteFocus()) {
                 Text("Отменить приём: ${active.description}")
             }
         }
+    }
+    val receiveMain: @Composable ColumnScope.(Boolean) -> Unit = { compact ->
+        Text(
+            if (state.running) "Приём включён" else "Приём выключен",
+            style = MaterialTheme.typography.labelLarge,
+            color = if (state.running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (state.running) TransferQr(state.browserAddresses.firstOrNull(), isTv, compact)
+        val toggle: @Composable (Modifier) -> Unit = { actionModifier ->
+            if (state.running) {
+                OutlinedButton(
+                    onClick = { context.stopService(Intent(context, TransferService::class.java)) },
+                    modifier = actionModifier.tvRemoteFocus(),
+                ) { Text("Остановить передачу") }
+            } else {
+                Button(onClick = start, modifier = actionModifier.tvRemoteFocus()) { Text("Включить передачу") }
+            }
+        }
+        // Received files remain available even while the receiver is stopped.
+        val inbox: @Composable (Modifier) -> Unit = { actionModifier ->
+            OutlinedButton(onClick = ::openInbox, modifier = actionModifier.tvRemoteFocus()) {
+                Text("Полученные файлы")
+            }
+        }
+        if (compact) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth >= 300.dp) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        toggle(Modifier.weight(1f))
+                        inbox(Modifier.weight(1f))
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        toggle(Modifier.fillMaxWidth())
+                        inbox(Modifier.fillMaxWidth())
+                    }
+                }
+            }
+            activeReceives()
+        } else {
+            toggle(Modifier.fillMaxWidth())
+            inbox(Modifier.fillMaxWidth())
+        }
+    }
+    val receiveDetails: @Composable ColumnScope.(Boolean) -> Unit = { includeActive ->
+        TransferStoragePanel(manager.history)
+        if (includeActive) activeReceives()
         TrustedDevicesPanel(manager)
         TextButton(onClick = { details = !details }, modifier = Modifier.tvRemoteFocus()) {
             Text(if (details) "Скрыть сведения о безопасности" else "Сведения о безопасности")
@@ -119,6 +152,10 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
             )
             SelectionContainer { Text(state.fingerprint, style = MaterialTheme.typography.bodySmall) }
         }
+    }
+    val receive: @Composable ColumnScope.() -> Unit = {
+        receiveMain(false)
+        receiveDetails(true)
     }
     val send: @Composable ColumnScope.() -> Unit = {
         Button(
@@ -166,8 +203,10 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
     // Transfer owns its heading rather than using ScreenTopBar. Respect the same top
     // inset before either pane is measured; already consumed insets are not applied again.
     BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().testTag("transfer.screen")) {
-        val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val configuration = LocalConfiguration.current
+        val landscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val wide = (isTv || landscape) && maxWidth >= 640.dp
+        val compactPhone = !isTv && !wide && configuration.smallestScreenWidthDp < 600
         // Single scroll owner on narrow screens. A long peer list must not push the receiver
         // controls off the opposite pane on a tablet or TV.
         if (wide) {
@@ -182,6 +221,32 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
                     }
                     Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                         paneState.SaveableStateProvider("send") { TransferPane("Отправка файлов", "transfer.send", send) }
+                    }
+                }
+            }
+        } else if (compactPhone) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                // Use the ordinary settings top bar, with the same inset and padding.
+                io.personal.filemanager.ui.components.ScreenTopBar(
+                    title = "Передача", onBack = null,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TransferNotices(state.progress, state.message)
+                    paneState.SaveableStateProvider("receive") {
+                        TransferPane("Приём файлов", "transfer.receive") { receiveMain(true) }
+                    }
+                    paneState.SaveableStateProvider("send") {
+                        TransferPane("Отправка файлов", "transfer.send", send)
+                    }
+                    paneState.SaveableStateProvider("receive-details") {
+                        TransferPane("Папка и безопасность", "transfer.receive.details") { receiveDetails(false) }
                     }
                 }
             }
@@ -215,6 +280,11 @@ private fun TransferHeading(progress: String, message: String) {
         modifier = Modifier.semantics { heading() },
         style = MaterialTheme.typography.headlineSmall,
     )
+    TransferNotices(progress, message)
+}
+
+@Composable
+private fun TransferNotices(progress: String, message: String) {
     if (progress.isNotBlank()) Text(progress, style = MaterialTheme.typography.bodyMedium)
     if (message.isNotBlank() && message != progress) {
         Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -241,7 +311,7 @@ private fun TransferPane(
 }
 
 @Composable
-private fun TransferQr(address: String?, isTv: Boolean) {
+private fun TransferQr(address: String?, isTv: Boolean, compact: Boolean = false) {
     if (address == null) {
         Text("Нет локального адреса. Подключитесь к Wi-Fi или Ethernet и перезапустите передачу.")
         return
@@ -265,8 +335,11 @@ private fun TransferQr(address: String?, isTv: Boolean) {
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val sideBySide = maxWidth >= 292.dp
-            val qrSize = if (sideBySide) {
+            val sideBySide = if (compact) maxWidth >= 264.dp else maxWidth >= 292.dp
+            val qrSize = if (compact) {
+                if (sideBySide) (maxWidth * 0.38f).coerceIn(108.dp, 144.dp)
+                else minOf(maxWidth, 144.dp)
+            } else if (sideBySide) {
                 (maxWidth * 0.40f).coerceIn(116.dp, if (isTv) 220.dp else 180.dp)
             } else {
                 minOf(maxWidth, if (isTv) 204.dp else 168.dp)

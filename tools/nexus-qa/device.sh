@@ -19,6 +19,16 @@ if [[ "$role" == phone ]]; then
   adb push "$RUNNER_TEMP/nexus-vc67-fixture.txt" /sdcard/Download/nexus-vc67-fixture.txt
   NEXUS_SOURCE_SHA=53a4422a051fcf27ed41d26ff31402e3f59d24c3 NEXUS_APK_SHA="$oldsha" \
     python3 tools/nexus-qa/visual.py phone nexus-evidence/phone-vc67-before --seed-vc67 || failed=1
+  # A failed transfer fixture may still be compared after upgrade, but a failed
+  # saved-link/settings seed cannot prove persistence. Do not install candidate
+  # before validating that actual vc67 seed succeeded and survived restart.
+  python3 -c 'import hashlib,json,pathlib,sys
+m=json.load(open(sys.argv[1]))
+assert m["device"]=="phone-vc67-before" and m["apkSha256"]==sys.argv[2] and m["sourceSha"]=="53a4422a051fcf27ed41d26ff31402e3f59d24c3"
+assert any(c["check"]=="seed_vc67" and c["status"]=="pass" for c in m["checks"]),"vc67 seed failed: upgrade cannot establish persistence"
+rows=[x for x in m["screens"] if x["name"]=="vc67-seeded-link-persisted"]
+assert len(rows)==1 and (pathlib.Path(sys.argv[1]).parent/rows[0]["file"]).is_file(),"missing saved-link persistence proof BEFORE upgrade"
+assert hashlib.sha256((pathlib.Path(sys.argv[1]).parent/rows[0]["file"]).read_bytes()).hexdigest()==rows[0]["sha256"],"seed screenshot digest changed"' nexus-evidence/phone-vc67-before/manifest.json "$oldsha"
 fi
 adb install -g -r "$apk"
 # Only emulator-owned synthetic fixtures; no Google identity or personal files.

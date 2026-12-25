@@ -118,25 +118,34 @@ def recover(s,dimensions=None):
     if dimensions is not None and tuple(dimensions)!=expected_dimensions:
         checked("reassert-requested-rotation","settings","put","system","user_rotation",rotation)
     return True
+def configuration_applied(conf):
+    return ("Override size: 1000x1600" in conf["size"] and
+            "Override density: 180" in conf["density"] and
+            conf["rotation"]==rotation and conf["autoRotation"]=="0")
+def normal_state(s):
+    return (s["bootCompleted"] and s["userUnlocked"] is True and
+            s["interactive"] is True and s["keyguard"] is False)
 def await_ready(timeout=45):
     global last_state
     deadline=time.monotonic()+timeout
     configured=False
     while time.monotonic()<deadline:
         s=state();last_state=s
-        normal=s["bootCompleted"] and s["userUnlocked"] is True and s["interactive"] is True and s["keyguard"] is False
-        if normal and not configured:
-            # Install occurs only after this initial tablet resize and orientation settle.
-            configure();configured=True;time.sleep(1);continue
-        dims=geometry() if normal and configured else None
-        s["actualDimensions"]=dims
-        if dims==expected_dimensions:
+        if normal_state(s) and not configured:
+            configure();configured=True
+            time.sleep(1);continue
+        if normal_state(s) and configured:
             conf=configuration()
-            if "Override size: 1000x1600" in conf["size"] and "Override density: 180" in conf["density"] and conf["rotation"]==rotation and conf["autoRotation"]=="0":
+            s["configuration"]=conf
+            if configuration_applied(conf):
+                # Before the candidate launches, Android's foreground launcher can
+                # lock its own portrait orientation despite the requested user
+                # rotation. Validate configuration now; validate real app pixels
+                # only after the actual MainActivity is focused and resumed.
                 return s
-        recover(s,dims)
+        recover(s,None)
         time.sleep(.8)
-    raise AssertionError("AVD did not prove boot/user-unlocked/interactive/keyguard-free/requested geometry readiness")
+    raise AssertionError("AVD did not prove boot/user-unlocked/interactive/keyguard-free/requested wm size, density and rotation settings")
 def root_tree(data):
     if not data:return {"tags":[],"packages":[],"labels":[]}
     root=ET.fromstring(data)
@@ -159,19 +168,37 @@ def launch():
         global actual_start
         actual_start=brief(record("normal-MainActivity-intent",shell("am","start","-W","-n",pkg+"/.MainActivity",limit=35)))
     start()
-    deadline=time.monotonic()+30
+    deadline=time.monotonic()+45
+    wrong_geometry_since=None
     while time.monotonic()<deadline:
         s=state();last_state=s
         xx=capture("hierarchy");last_xml=xx or last_xml
         tree=root_tree(xx)
-        if actual_start["rc"]==0 and set(tree["tags"])==root_tags and app_foreground(s):
-            (a.out/"hub.xml").write_bytes(xx)
-            return {"actualHubTags":tree["tags"],"foreground":True,"activityStart":actual_start}
         dims=None
-        if s["interactive"] is True and s["keyguard"] is False and s["userUnlocked"] is True:dims=geometry()
-        if recover(s,dims):start()
+        if normal_state(s) and app_foreground(s):
+            dims=geometry()
+            s["actualDimensions"]=dims
+            conf=configuration()
+            s["configuration"]=conf
+            if actual_start["rc"]==0 and set(tree["tags"])==root_tags and configuration_applied(conf) and dims==expected_dimensions:
+                # A screenshot while another package is focused serves no
+                # purpose as proof. Verify foreground again after capture.
+                end=state()
+                if normal_state(end) and app_foreground(end):
+                    (a.out/"hub.xml").write_bytes(xx)
+                    return {"actualHubTags":tree["tags"],"foreground":True,"activityStart":actual_start,
+                            "actualDimensions":dims,"configuration":conf}
+            if dims is not None and dims!=expected_dimensions:
+                if wrong_geometry_since is None:wrong_geometry_since=time.monotonic()
+            else:wrong_geometry_since=None
+        else:wrong_geometry_since=None
+        # A foreign launcher's orientation cannot authorize recovery. Let a
+        # newly resumed app finish rotation, then allow one normal reassertion
+        # only if the app remains foreground with a wrong measured geometry.
+        confirmed_dims=dims if wrong_geometry_since is not None and time.monotonic()-wrong_geometry_since>=3 else None
+        if recover(s,confirmed_dims):start()
         time.sleep(.7)
-    raise AssertionError("Normal MainActivity launch did not reach actual package + all four visible hub tabs")
+    raise AssertionError("Normal MainActivity launch did not prove actual focused/resumed package, four visible hub tabs, requested wm configuration and expected screenshot dimensions")
 def save_failure():
     # Environment already verified disposable qemu; overlay image is diagnostic,
     # never entered in normal app screenshot/manifest list. Respect FLAG_SECURE.

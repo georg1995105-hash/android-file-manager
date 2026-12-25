@@ -164,11 +164,14 @@ def capture_png():
         time.sleep(.25)
     raise AssertionError(f"Unable to capture an original PNG after bounded retries: {last}")
 
-def snap(name):
-    v=ui()
+def snap(name, observed=None, png=None):
+    v=ui() if observed is None else observed
     if not any(n.get("package")==pkg for n in v.iter("node")):
         raise AssertionError("Expected app in foreground: "+name)
-    png=capture_png()
+    if png is None:
+        png=capture_png()
+    else:
+        validate_png(png)
     path=out/(name+".png");path.write_bytes(png)
     ET.ElementTree(v).write(out/(name+".xml"),encoding="utf-8",xml_declaration=True)
     images.append({"name":name,"file":path.name,"sha256":hashlib.sha256(png).hexdigest(),

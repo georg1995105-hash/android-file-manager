@@ -1,5 +1,6 @@
 package io.personal.filemanager.ui.personal
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -166,6 +167,32 @@ fun LinksScreen(showBack: Boolean = true) {
         if (launchSavedLink(context, link.url) && isTv) openedWithRemote = link.id
     }
     fun newLink() = Link(0, "", "", "", 0, 0)
+    fun dismissLinkEditor(link: Link) {
+        if (isTv) returnFromEditor = link.id
+        editing = null
+    }
+    fun saveLinkEditor(link: Link, title: String, url: String, note: String) {
+        val now = System.currentTimeMillis()
+        scope.launch {
+            container.personal.saveLink(link.copy(title = title, url = url, note = note,
+                created = if (link.id == 0L) now else link.created, updated = now))
+        }
+        dismissLinkEditor(link)
+    }
+
+    // TV uses the same component colors and storage actions, but a normal
+    // in-app editor rather than multiple simultaneous native input connections
+    // in a floating window. Android 9 can leave the URI editor focused after
+    // hiding the keyboard and navigating down in the old multi-editor dialog.
+    val tvEdit = editing
+    if (isTv && tvEdit != null) {
+        TvLinkEditor(
+            initial = tvEdit,
+            onDismiss = { dismissLinkEditor(tvEdit) },
+            onSave = { title, url, note -> saveLinkEditor(tvEdit, title, url, note) },
+        )
+        return
+    }
 
     Column(Modifier.fillMaxSize().imePadding()) {
         val list = links
@@ -301,15 +328,8 @@ fun LinksScreen(showBack: Boolean = true) {
         LinkDialog(
             initial = link,
             isTv = isTv,
-            onDismiss = { if (isTv) returnFromEditor = link.id; editing = null },
-            onSave = { title, url, note ->
-                val now = System.currentTimeMillis()
-                scope.launch {
-                    container.personal.saveLink(link.copy(title = title, url = url, note = note, created = if (link.id == 0L) now else link.created, updated = now))
-                }
-                if (isTv) returnFromEditor = link.id
-                editing = null
-            },
+            onDismiss = { dismissLinkEditor(link) },
+            onSave = { title, url, note -> saveLinkEditor(link, title, url, note) },
         )
     }
     deleting?.let { link ->
@@ -407,6 +427,185 @@ private fun launchSavedLink(context: android.content.Context, url: String): Bool
 /** A TV text field is focused by D-pad, but focus/Center alone does not request the
  * native keyboard on Android 9. Request the IME on the normal OK release inside
  * this dialog's own owner, without affecting touch or directional/navigation keys. */
+private enum class TvLinkEditField(val role: String, val label: String) {
+    ADDRESS("address", "Адрес (URL)"),
+    TITLE("title", "Название"),
+    NOTE("note", "Заметка (необязательно)"),
+}
+
+/** Explicit ordinary remote movement for the active in-app row or editor.
+ * Both key halves are consumed; only KeyUp requests the next focus target. */
+private fun Modifier.tvLinkMove(
+    up: FocusRequester? = null,
+    down: FocusRequester? = null,
+    left: FocusRequester? = null,
+    right: FocusRequester? = null,
+): Modifier = onPreviewKeyEvent { event ->
+    val target = when (event.key) {
+        Key.DirectionUp -> up
+        Key.DirectionDown -> down
+        Key.DirectionLeft -> left
+        Key.DirectionRight -> right
+        else -> null
+    }
+    if (target == null) false else when (event.type) {
+        KeyEventType.KeyDown -> true
+        KeyEventType.KeyUp -> { target.requestFocus(); true }
+        else -> false
+    }
+}
+
+@Composable
+private fun TvLinkEditor(
+    initial: Link,
+    onDismiss: () -> Unit,
+    onSave: (title: String, url: String, note: String) -> Unit,
+) {
+    var url by remember(initial.id) { mutableStateOf(initial.url) }
+    var title by remember(initial.id) { mutableStateOf(initial.title) }
+    var note by remember(initial.id) { mutableStateOf(initial.note) }
+    var active by remember(initial.id) { mutableStateOf<TvLinkEditField?>(null) }
+    var draft by remember(initial.id) { mutableStateOf("") }
+    var returnField by remember(initial.id) { mutableStateOf(TvLinkEditField.ADDRESS) }
+    val fields = remember { TvLinkEditField.values().toList() }
+    val rows = remember { fields.associateWith { FocusRequester() } }
+    val editorFocus = remember { FocusRequester() }
+    val doneFocus = remember { FocusRequester() }
+    val fieldCancel = remember { FocusRequester() }
+    val saveFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val normalized = LinkRules.normalize(url)
+    val shape = RoundedCornerShape(16.dp)
+
+    fun value(field: TvLinkEditField) = when (field) {
+        TvLinkEditField.ADDRESS -> url
+        TvLinkEditField.TITLE -> title
+        TvLinkEditField.NOTE -> note
+    }
+
+    fun open(field: TvLinkEditField) {
+        draft = value(field)
+        active = field
+    }
+
+    fun leaveField(accept: Boolean) {
+        val field = active ?: return
+        if (accept) when (field) {
+            TvLinkEditField.ADDRESS -> url = draft
+            TvLinkEditField.TITLE -> title = draft
+            TvLinkEditField.NOTE -> note = draft
+        }
+        keyboard?.hide()
+        returnField = field
+        active = null
+    }
+
+    // Native Back hides the system IME first; Back from the field editor
+    // retains the entered draft and returns focus to that exact row.
+    BackHandler {
+        if (active == null) onDismiss() else leaveField(accept = true)
+    }
+    LaunchedEffect(active, returnField) {
+        withFrameNanos { }
+        if (active == null) {
+            rows.getValue(returnField).requestFocus()
+        } else {
+            editorFocus.requestFocus()
+            withFrameNanos { }
+            keyboard?.show()
+        }
+    }
+
+    Column(Modifier.fillMaxSize().imePadding().testTag("nexus_tv_link_editor")) {
+        ScreenTopBar(title = if (initial.id == 0L) "Новая ссылка" else "Изменить ссылку")
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val field = active
+            if (field == null) {
+                fields.forEachIndexed { index, item ->
+                    val previous = fields.getOrNull(index - 1)?.let { rows.getValue(it) }
+                    val following = fields.getOrNull(index + 1)?.let { rows.getValue(it) }
+                        ?: if (normalized != null) saveFocus else cancelFocus
+                    Button(
+                        onClick = { open(item) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
+                            .focusRequester(rows.getValue(item))
+                            .tvLinkMove(up = previous, down = following)
+                            .tvRemoteFocus(shape).testTag("nexus_link_field_" + item.role),
+                        shape = shape,
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Card, contentColor = AppColors.TextPrimary),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(item.label, style = MaterialTheme.typography.titleMedium)
+                            Text(value(item).ifBlank { "Не указано" },
+                                color = AppColors.TextSecondary, maxLines = if (item == TvLinkEditField.NOTE) 2 else 1,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+                if (url.isNotBlank() && normalized == null) {
+                    Text("Нужен адрес http(s)://…", color = MaterialTheme.colorScheme.error)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.focusRequester(cancelFocus).tvLinkMove(up = rows.getValue(TvLinkEditField.NOTE),
+                            right = if (normalized != null) saveFocus else null)
+                            .tvRemoteFocus().testTag("nexus_link_cancel"),
+                    ) { Text("Отмена") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        enabled = normalized != null,
+                        onClick = { normalized?.let { onSave(title.trim(), it, note.trim()) } },
+                        modifier = Modifier.focusRequester(saveFocus).tvLinkMove(up = rows.getValue(TvLinkEditField.NOTE), left = cancelFocus)
+                            .tvRemoteFocus().testTag("nexus_link_save"),
+                    ) { Text("Сохранить") }
+                }
+            } else {
+                // A single real Android input connection exists here. D-pad OK
+                // opens the native keyboard; Done or a focused normal button
+                // commits this field and restores focus to its row.
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text(field.label) },
+                    singleLine = field != TvLinkEditField.NOTE,
+                    maxLines = if (field == TvLinkEditField.NOTE) 4 else 1,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (field == TvLinkEditField.ADDRESS) KeyboardType.Uri else KeyboardType.Text,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { leaveField(accept = true) }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(editorFocus)
+                        .tvLinkMove(down = doneFocus)
+                        .tvLinkKeyboardOnOk(true).tvRemoteFocus()
+                        .testTag("nexus_link_" + field.role),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = { leaveField(accept = false) },
+                        modifier = Modifier.focusRequester(fieldCancel)
+                            .tvLinkMove(up = editorFocus, right = doneFocus)
+                            .tvRemoteFocus().testTag("nexus_link_field_cancel"),
+                    ) { Text("Отмена") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { leaveField(accept = true) },
+                        modifier = Modifier.focusRequester(doneFocus)
+                            .tvLinkMove(up = editorFocus, left = fieldCancel)
+                            .tvRemoteFocus().testTag("nexus_link_field_done"),
+                    ) { Text("Готово") }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Modifier.tvLinkKeyboardOnOk(isTv: Boolean): Modifier {
     if (!isTv) return this

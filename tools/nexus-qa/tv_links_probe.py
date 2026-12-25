@@ -141,33 +141,70 @@ def close_keyboard(role):
     if not st["imeVisible"]:return
     capture("confirmed-native-keyboard-before-back")
     key(4)
-    # Back is only allowed while Android reports a real native keyboard owned
-    # by our active editor. Verify modal/editor is still active, no repeated Back.
     for _ in range(8):
         s=native_state()
-        if (s["editor"] and s["editor"]["role"]==role and (not s["imeVisible"] or (s["currentAppWindow"] and current_a11y(role)))) or (not s["imeVisible"] and dialog_owned(s)):
+        if (not s["imeVisible"] and s["currentAppWindow"] and s["editor"] and s["editor"]["role"]==role):
             capture("editor-after-native-back");return
         time.sleep(.4)
     raise AssertionError("Native keyboard Back did not restore actual "+role+" editor")
-def open_keyboard(role):
-    st=await_field(role)
-    if st["imeVisible"]:close_keyboard(role)
-    key(23) # ordinary remote Enter/Center to activate the focused real text field
-    st=await_field(role,keyboard=True)
+def form_tree(title,attempts=8):
+    for _ in range(attempts):
+        v=ui()
+        st=native_state()
+        if st["currentAppWindow"] and not st["imeVisible"] and matches(v,title) and matches(v,"@nexus_tv_link_editor") and matches(v,"@nexus_link_field_address") and matches(v,"@nexus_link_field_title") and matches(v,"@nexus_link_field_note"):
+            return v
+        time.sleep(.4)
+    raise AssertionError("Actual TV link field form not visible: "+title)
+def assert_field_row(v,role,expected):
+    nodes=matches(v,"@nexus_link_field_"+role)
+    assert len(nodes)==1,"Exact TV field row required: "+role
+    node=nodes[0]
+    value=[t for child in node.iter("node") for t in words(child)]
+    assert any(expected==t or expected in t for t in value),f"Actual {role} row does not display entered value"
+def open_field(role,title):
+    form_tree(title)
+    activate("@nexus_link_field_"+role)
+    capture("real-field-"+role+"-activated")
+    try:
+        st=await_field(role,keyboard=True,attempts=6)
+    except AssertionError:
+        # A regular OK on the only actual current app editor is supported,
+        # without sending text to an unknown/previous field.
+        st=await_field(role,attempts=4)
+        assert current_a11y(role),"Only actual active form field can request the keyboard"
+        key(23);st=await_field(role,keyboard=True)
     capture("native-keyboard-"+role+"-opened")
     return st
-def move_to(role,from_role):
-    close_keyboard(from_role)
-    key(20) # Source-defined D-pad down focus chain, no touch.
-    try:st=await_field(role,attempts=4)
-    except AssertionError:
-        # Some TV text fields establish an InputConnection only after OK.
-        # Only from the still-owned real dialog after one explicit D-pad move.
-        st=native_state()
-        assert dialog_owned(st) or current_a11y(role),"D-pad lost real dialog before field activation"
-        key(23);st=await_field(role)
-    capture("dpad-field-"+role)
-    return st
+def finish_field(role,title,expected):
+    close_keyboard(role)
+    activate("@nexus_link_field_done")
+    v=form_tree(title)
+    if expected is not None:assert_field_row(v,role,expected)
+    capture("real-field-"+role+"-confirmed")
+    return v
+def fill_field(role,title,value,append=False):
+    open_field(role,title)
+    if append:shell("input","keyevent","KEYCODE_MOVE_END")
+    shell("input","text",value);await_field(role,keyboard=True)
+    capture("hardware-"+role+"-entered")
+    return finish_field(role,title,None if append else value)
+def native_title_symbol():
+    tree=ui()
+    letters=[(n,t) for n in tree.iter("node") for t in words(n) if re.search(r"(?:inputmethod|keyboard)",n.get("package",""),re.I) and len(t)==1 and t.isalnum() and lib["visible"](n)]
+    expected_native=None
+    if letters:
+        current=focus(tree)
+        choice=next(((n,t) for n,t in letters if current is None or not lib["hit"](current,target_for(tree,n))),None)
+        if choice:
+            n,expected_native=choice
+            remote(expected_native,target_box=bounds(target_for(tree,n)))
+            capture("native-visible-key-focused")
+        else:key(22);capture("native-key-right")
+    else:
+        key(22);capture("native-key-right")
+    await_field("title",keyboard=True)
+    key(23);await_field("title",keyboard=True);capture("native-center-symbol")
+    return expected_native
 def saved_record(suffix,url):
     for _ in range(8):
         v=ui()
@@ -182,57 +219,35 @@ def saved_record(suffix,url):
 def proof_same_card(v,n):
     f=focus(v);return f is not None and lib["within_card"](f,target_for(v,n))
 
+def open_existing(v,n):
+    card=target_for(v,n)
+    nested=[target_for(v,x) for x in card.iter() if "Действия" in x.get("content-desc","")]
+    if nested:
+        remote("Действия",target_box=bounds(nested[0]));key(23)
+    else:activate("Действия")
+    capture("link-menu-open")
+    activate("Изменить")
+    return form_tree("Изменить ссылку")
+def save_form(title):
+    form_tree(title);activate("@nexus_link_save")
 def probe():
     global root_window
     suffix="NexusProbeTV"+uuid.uuid4().hex[:8]
     url="https://example.invalid/nexus-tv-"+suffix.lower()
+    note="NexusNote"+uuid.uuid4().hex[:8]
+    edit_suffix="Updated"+uuid.uuid4().hex[:4]
     launch();nav("Ссылки")
     capture("links-before-add")
     root_window=native_state()["windowToken"]
     v=ui();activate("@nexus_links_add" if matches(v,"@nexus_links_add") else "Добавить ссылку")
-    time.sleep(.4)
-    st=capture("real-add-open")
-    try:await_field("address",attempts=4)
-    except AssertionError:
-        # Source requests real URL focus on opening. If the modal is actually
-        # the focused app window but not editing yet, OK activates that field.
-        assert dialog_owned(st) or current_a11y("address"),"Add did not prove a focused native dialog"
-        key(23);await_field("address")
-    open_keyboard("address")
-    shell("input","text",url);await_field("address");capture("hardware-url-entered")
-    move_to("title","address")
-    open_keyboard("title")
-    # Prove at least one symbol entered using real arrows + Center, then append
-    # synthetic suffix with hardware text in the SAME editor. The saved row
-    # must contain exactly one additional non-space character from the native key.
-    tree=ui()
-    letters=[(n,t) for n in tree.iter("node") for t in words(n) if re.search(r"(?:inputmethod|keyboard)",n.get("package",""),re.I) and len(t)==1 and t.isalnum() and lib["visible"](n)]
-    expected_native=None
-    if letters:
-        current=focus(tree)
-        choice=next(((n,t) for n,t in letters if current is None or not lib["hit"](current,target_for(tree,n))),None)
-        if choice:
-            n,expected_native=choice
-            remote(expected_native,target_box=bounds(target_for(tree,n)))
-            capture("native-visible-key-focused")
-        else:key(22);capture("native-key-right")
-    else:
-        key(22);capture("native-key-right")
-    # Same native keyboard/current title owner must still be active before Center.
-    await_field("title",keyboard=True)
-    key(23);await_field("title",keyboard=True);capture("native-center-symbol")
-    shell("input","text",suffix);await_field("title");capture("hardware-title-suffix-entered")
-    move_to("note","title");close_keyboard("note")
-    key(20) # source noteFocus.down -> enabled saveFocus after valid URI
-    st=capture("dpad-save-focused")
-    try:
-        v=ui();nodes=matches(v,"@nexus_link_save") or matches(v,"Сохранить")
-        if matches(v,"Новая ссылка") and nodes:
-            remote("@nexus_link_save" if matches(v,"@nexus_link_save") else "Сохранить")
-        else:
-            assert (dialog_owned(st) or st["currentAppWindow"] and st["windowToken"]!=root_window) and not st["imeVisible"],"Save requires actual app modal, not active native keyboard"
-    except AssertionError:raise
-    key(23)
+    form_tree("Новая ссылка");capture("real-add-open")
+    fill_field("address","Новая ссылка",url)
+    open_field("title","Новая ссылка")
+    expected_native=native_title_symbol()
+    shell("input","text",suffix);await_field("title",keyboard=True);capture("hardware-title-suffix-entered")
+    finish_field("title","Новая ссылка",suffix)
+    fill_field("note","Новая ссылка",note)
+    save_form("Новая ссылка")
     v,n,title=saved_record(suffix,url)
     if expected_native is not None:assert title[0]==expected_native,"Saved native symbol differs from the focused visible keyboard key"
     event_log.append({"label":"native-symbol-proven-by-saved-record","symbol":title[0],"expectedVisibleNativeKey":expected_native,"title":title,"url":url})
@@ -241,36 +256,35 @@ def probe():
     v,n,restarted=saved_record(suffix,url)
     assert restarted==title,"Saved actual link title changed after restart"
     lib["snap"]("tv-link-after-restart")
-    root_window=native_state()["windowToken"]
-    # Edit existing (do not change anything), then ordinary Back. Navigate the
-    # exact nested menu of the saved row using its own D-pad focus target.
-    card=target_for(v,n)
-    nested=[target_for(v,x) for x in card.iter() if "Действия" in x.get("content-desc","")]
-    if nested:
-        remote("Действия",target_box=bounds(nested[0]));key(23)
-    else:activate("Действия")
-    capture("link-menu-open")
-    activate("Изменить")
-    st=capture("edit-existing-open")
-    try:await_field("address",attempts=4);close_keyboard("address")
-    except AssertionError:
-        assert dialog_owned(st) or matches(ui(),"Изменить ссылку"),"Edit dialog not actually open"
-    st=native_state()
-    assert dialog_owned(st) or matches(ui(),"Изменить ссылку"),"No real edit dialog for Back"
+    v=open_existing(v,n)
+    for role,expected in (("address",url),("title",title),("note",note)):assert_field_row(v,role,expected)
+    capture("edit-existing-persisted-fields")
+    v=fill_field("title","Изменить ссылку",edit_suffix,append=True)
+    assert_field_row(v,"title",title+edit_suffix)
+    save_form("Изменить ссылку")
+    wanted_title=title+edit_suffix
+    v,n,updated=saved_record(suffix+edit_suffix,url)
+    assert updated==wanted_title,"Actual edit did not save updated title"
+    lib["snap"]("tv-link-edited-saved")
+    launch();nav("Ссылки")
+    v,n,restarted=saved_record(suffix+edit_suffix,url)
+    assert restarted==wanted_title,"Edited record missing after restart"
+    v=open_existing(v,n)
+    for role,expected in (("address",url),("title",wanted_title),("note",note)):assert_field_row(v,role,expected)
+    capture("edited-persisted-fields-after-restart")
     key(4)
-    v,n,after_back=saved_record(suffix,url)
-    assert after_back==title and proof_same_card(v,n),"Ordinary Back did not retain the saved link and focus of its row"
+    v,n,after_back=saved_record(suffix+edit_suffix,url)
+    assert after_back==wanted_title and proof_same_card(v,n),"Ordinary Back did not retain the saved link and focus of its row"
     lib["snap"]("tv-link-edit-back")
-    # External browser is a separate capability: never install a fake handler.
-    remote(title);key(23);time.sleep(.7)
+    remote(wanted_title);key(23);time.sleep(.7)
     activity=shell("dumpsys","activity","activities")
     resumed=next((l for l in activity.splitlines() if re.search(r"(?:mResumedActivity|topResumedActivity|ResumedActivity)\s*[:=]",l)),"")
     if resumed and pkg not in resumed and not re.search(r"ResolverActivity|ChooserActivity",resumed):
-        key(4);v,n,again=saved_record(suffix,url)
-        assert again==title and proof_same_card(v,n),"External browser Back lost actual link focus"
+        key(4);v,n,again=saved_record(suffix+edit_suffix,url)
+        assert again==wanted_title and proof_same_card(v,n),"External browser Back lost actual link focus"
         lib["snap"]("tv-link-browser-back")
     else:
-        if re.search(r"ResolverActivity|ChooserActivity",resumed):key(4);saved_record(suffix,url)
+        if re.search(r"ResolverActivity|ChooserActivity",resumed):key(4);saved_record(suffix+edit_suffix,url)
         lib["issues"].append("External browser round-trip unverified on this TV image; no replacement handler installed")
 
 def run_tv_links(ctx):

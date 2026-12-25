@@ -9,6 +9,9 @@ import androidx.compose.ui.focus.focusProperties
 import io.personal.filemanager.ui.isTelevisionUi
 
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.heightIn
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.rememberScrollState
@@ -76,10 +79,12 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.snapshotFlow
 import io.personal.filemanager.data.ScrollPosition
@@ -102,6 +107,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.personal.filemanager.core.FileKind
 import io.personal.filemanager.core.gridStamp
 import io.personal.filemanager.core.formatFullDate
@@ -977,6 +984,37 @@ fun SelectionBar(
     }
 }
 
+// Android TV must not rely on a draggable partial-height sheet. Android 9 can
+// present only the dimmed browser and a handle, with no focusable actions.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FilePanel(
+    tvUi: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!tvUi) {
+        ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AppColors.Surface, content = content)
+    } else {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+        ) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Surface(
+                    modifier = Modifier.width(minOf(maxWidth, 620.dp)).heightIn(max = maxHeight),
+                    shape = RoundedCornerShape(24.dp),
+                    color = AppColors.Surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, AppColors.CardBorder),
+                ) {
+                    Column(content = content)
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FileActionsSheet(
@@ -990,7 +1028,15 @@ fun FileActionsSheet(
     val transferManager = io.personal.filemanager.ui.appContainer().transfer
     val transferNavigator = LocalNavigator.current
     val fileOps = LocalFileOps.current
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AppColors.Surface) {
+    val tvUi = isTelevisionUi()
+    val firstAction = if (tvUi) remember { FocusRequester() } else null
+    FilePanel(tvUi, onDismiss) {
+        if (firstAction != null) {
+            LaunchedEffect(firstAction) {
+                withFrameNanos { }
+                firstAction.requestFocus()
+            }
+        }
         Row(
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1000,8 +1046,12 @@ fun FileActionsSheet(
             Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         HorizontalDivider(color = AppColors.Divider)
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            SheetAction(Icons.AutoMirrored.Filled.OpenInNew, "Открыть") { onDismiss(); onOpen() }
+        val scrollModifier = if (tvUi) Modifier.weight(1f, fill = false) else Modifier
+        Column(scrollModifier.verticalScroll(rememberScrollState())) {
+            SheetAction(
+                Icons.AutoMirrored.Filled.OpenInNew, "Открыть",
+                modifier = if (firstAction != null) Modifier.focusRequester(firstAction) else Modifier,
+            ) { onDismiss(); onOpen() }
             SheetAction(Icons.Filled.SwapHoriz, "Передать") {
                 onDismiss(); transferManager.share(listOf(java.io.File(entry.path))); transferNavigator.openSection(io.personal.filemanager.core.SectionId.TRANSFER)
             }
@@ -1039,12 +1089,17 @@ fun FileActionsSheet(
 }
 
 @Composable
-private fun SheetAction(icon: ImageVector, text: String, onClick: () -> Unit) {
+private fun SheetAction(
+    icon: ImageVector,
+    text: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     ListItem(
         headlineContent = { Text(text) },
         leadingContent = { Icon(icon, contentDescription = null) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.tvRemoteFocus().clickable(onClick = onClick),
+        modifier = modifier.tvRemoteFocus().clickable(onClick = onClick),
     )
 }
 
@@ -1053,8 +1108,10 @@ private fun SheetAction(icon: ImageVector, text: String, onClick: () -> Unit) {
 fun FileDetailsSheet(entry: FileEntry, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val uri = remember(entry.path) { FileActions.contentUri(context, entry.path)?.toString() ?: "недоступен" }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AppColors.Surface) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+    val tvUi = isTelevisionUi()
+    FilePanel(tvUi, onDismiss) {
+        val contentModifier = if (tvUi) Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()) else Modifier
+        Column(contentModifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
             Text("Сведения", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.size(12.dp))
             SelectionContainer {
@@ -1072,6 +1129,18 @@ fun FileDetailsSheet(entry: FileEntry, onDismiss: () -> Unit) {
                     DetailLine("Изменён", formatFullDate(entry.lastModified))
                     entry.dateAdded?.let { DetailLine("Добавлен в медиатеку Android", formatFullDate(it)) }
                 }
+            }
+        }
+        if (tvUi) {
+            val closeFocus = remember { FocusRequester() }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.End).padding(end = 16.dp, bottom = 8.dp)
+                    .focusRequester(closeFocus).tvRemoteFocus(),
+            ) { Text("Закрыть") }
+            LaunchedEffect(closeFocus) {
+                withFrameNanos { }
+                closeFocus.requestFocus()
             }
         }
     }

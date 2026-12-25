@@ -3,6 +3,9 @@ package io.personal.filemanager.ui.components
 import androidx.compose.ui.platform.testTag
 
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import io.personal.filemanager.ui.isTelevisionUi
 
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -172,6 +175,12 @@ fun FileEntry.subtitle(mode: DateShown): String = if (isDirectory) {
 }
 
 @OptIn(ExperimentalFoundationApi::class)
+private class TvFileRowFocus {
+    val row = FocusRequester()
+    val delete = FocusRequester()
+    val menu = FocusRequester()
+}
+
 @Composable
 fun FileRow(
     entry: FileEntry,
@@ -186,12 +195,25 @@ fun FileRow(
 ) {
     val tvUi = isTelevisionUi()
     var focused by remember(entry.path) { mutableStateOf(false) }
+    val remote = if (tvUi && !selectionMode) {
+        remember(entry.path) { TvFileRowFocus() }
+    } else null
+    val hasDelete = onDelete != null && !selectionMode
+    // A wide, independently clickable row contains two independently clickable icons.
+    // On TV spatial focus alone can skip children whose bounds are inside the row.
+    // Supply a local, deterministic Right/Left path, leaving Up/Down and touch unchanged.
+    val rowRemoteOrder = remote?.let { targets ->
+        Modifier.focusRequester(targets.row).focusProperties {
+            right = if (hasDelete) targets.delete else targets.menu
+        }
+    } ?: Modifier
     Row(
         modifier = modifier
             .fillMaxWidth()
             .testTag("local-file-row-${entry.name}")
             .background(if (selected) AppColors.AccentContainer.copy(alpha = 0.55f) else Color.Transparent)
             .folderFocus(entry.path)
+            .then(rowRemoteOrder)
             .onFocusChanged { focused = it.isFocused }
             .tvFocusOutline(tvUi && focused, RoundedCornerShape(8.dp))
             .then(
@@ -231,18 +253,29 @@ fun FileRow(
             )
         }
         if (onDelete != null && !selectionMode) {
-            FileDeleteButton(entry.name, onDelete)
+            val deleteRemoteOrder = remote?.let { targets ->
+                Modifier.focusRequester(targets.delete).focusProperties {
+                    left = targets.row
+                    right = targets.menu
+                }
+            } ?: Modifier
+            FileDeleteButton(entry.name, modifier = deleteRemoteOrder, onClick = onDelete)
         }
-        IconButton(onClick = onMenu, enabled = !selectionMode, modifier = Modifier.tvRemoteFocus()) {
+        val menuRemoteOrder = remote?.let { targets ->
+            Modifier.focusRequester(targets.menu).focusProperties {
+                left = if (hasDelete) targets.delete else targets.row
+            }
+        } ?: Modifier
+        IconButton(onClick = onMenu, enabled = !selectionMode, modifier = menuRemoteOrder.tvRemoteFocus()) {
             Icon(Icons.Filled.MoreVert, contentDescription = "Действия с «${entry.name}»")
         }
     }
 }
 
 @Composable
-private fun FileDeleteButton(name: String, onClick: () -> Unit) {
+private fun FileDeleteButton(name: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember(name) { mutableStateOf(false) }
-    IconButton(onClick = onClick, modifier = Modifier.onFocusChanged { focused = it.isFocused }
+    IconButton(onClick = onClick, modifier = modifier.onFocusChanged { focused = it.isFocused }
         .tvFocusOutline(focused, RoundedCornerShape(10.dp))) {
         Icon(Icons.Filled.Delete, contentDescription = "Удалить «$name»")
     }

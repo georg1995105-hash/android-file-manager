@@ -1,5 +1,12 @@
 package io.personal.filemanager.ui.personal
 
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.runtime.withFrameNanos
@@ -397,6 +404,29 @@ private fun launchSavedLink(context: android.content.Context, url: String): Bool
     }
 }
 
+/** A TV text field is focused by D-pad, but focus/Center alone does not request the
+ * native keyboard on Android 9. Request the IME on the normal OK release inside
+ * this dialog's own owner, without affecting touch or directional/navigation keys. */
+@Composable
+private fun Modifier.tvLinkKeyboardOnOk(isTv: Boolean): Modifier {
+    if (!isTv) return this
+    val keyboard = LocalSoftwareKeyboardController.current ?: return this
+    return this.onPreviewKeyEvent { event ->
+        if (event.key != Key.DirectionCenter && event.key != Key.Enter) {
+            false
+        } else {
+            when (event.type) {
+                KeyEventType.KeyDown -> true
+                KeyEventType.KeyUp -> {
+                    keyboard.show()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+}
+
 @Composable
 private fun LinkDialog(initial: Link, isTv: Boolean, onDismiss: () -> Unit, onSave: (title: String, url: String, note: String) -> Unit) {
     var title by remember { mutableStateOf(initial.title) }
@@ -427,7 +457,7 @@ private fun LinkDialog(initial: Link, isTv: Boolean, onDismiss: () -> Unit, onSa
                     keyboardActions = KeyboardActions(onNext = { titleFocus.requestFocus() }),
                     isError = url.isNotBlank() && normalized == null,
                     supportingText = { if (url.isNotBlank() && normalized == null) Text("Нужен адрес http(s)://…") },
-                    modifier = Modifier.fillMaxWidth().focusRequester(addressFocus).tvRemoteFocus()
+                    modifier = Modifier.fillMaxWidth().tvLinkKeyboardOnOk(isTv).focusRequester(addressFocus).tvRemoteFocus()
                         .focusProperties { down = titleFocus }
                         .testTag("nexus_link_address")
                 )
@@ -435,13 +465,13 @@ private fun LinkDialog(initial: Link, isTv: Boolean, onDismiss: () -> Unit, onSa
                     value = title, onValueChange = { title = it }, singleLine = true, label = { Text("Название") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     keyboardActions = KeyboardActions(onNext = { noteFocus.requestFocus() }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus).tvRemoteFocus()
+                    modifier = Modifier.fillMaxWidth().tvLinkKeyboardOnOk(isTv).focusRequester(titleFocus).tvRemoteFocus()
                         .focusProperties { up = addressFocus; down = noteFocus }
                         .testTag("nexus_link_title")
                 )
                 OutlinedTextField(
                     value = note, onValueChange = { note = it }, label = { Text("Заметка (необязательно)") }, maxLines = 4,
-                    modifier = Modifier.fillMaxWidth().focusRequester(noteFocus).tvRemoteFocus()
+                    modifier = Modifier.fillMaxWidth().tvLinkKeyboardOnOk(isTv).focusRequester(noteFocus).tvRemoteFocus()
                         .focusProperties { up = titleFocus; down = if (normalized != null) saveFocus else cancelFocus }
                         .testTag("nexus_link_note")
                 )

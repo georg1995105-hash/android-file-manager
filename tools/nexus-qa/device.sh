@@ -5,6 +5,10 @@ case "$role" in phone|tablet|tv) ;; *) exit 2;; esac
 pkg=io.personal.filemanager
 apk="$RUNNER_TEMP/nexus-signed.apk"
 printf '%s  %s\n' "$NEXUS_APK_SHA" "$apk" | sha256sum -c -
+mkdir -p nexus-evidence
+if [[ "$role" == tablet ]]; then
+  python3 tools/nexus-qa/avd_startup.py prepare landscape nexus-evidence/tablet-startup-diagnostics/before-install
+fi
 if [[ "$role" == phone ]]; then
   old="$RUNNER_TEMP/nexus-old-vc67.apk"
   oldsha=0aebc5bdc6ea3cc6a788d3e5d30188a432ebdb380b8712efebd52b9bcae15e1e
@@ -35,17 +39,26 @@ adb install -g -r "$apk"
 if [[ $(adb shell getprop ro.build.version.sdk | tr -d '\r') -ge 30 ]]; then
   adb shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE allow
 fi
-adb shell input keyevent KEYCODE_WAKEUP
-adb shell wm dismiss-keyguard || true
-mkdir -p nexus-evidence
+if [[ "$role" != tablet ]]; then
+  adb shell input keyevent KEYCODE_WAKEUP
+  adb shell wm dismiss-keyguard || true
+fi
 for orientation in $(case "$role" in tablet) echo 'landscape portrait';; *) echo native;; esac); do
   case "$role:$orientation" in
     phone:*) layout=phone; adb shell wm size 1080x2400; adb shell wm density 420; adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 0;;
     tv:*) layout=tv; adb shell wm size 1920x1080; adb shell wm density 240;;
-    tablet:landscape) layout=tablet-landscape; adb shell wm size 1000x1600; adb shell wm density 180; adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1;;
-    tablet:portrait) layout=tablet-portrait; adb shell wm size 1000x1600; adb shell wm density 180; adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 0;;
+    tablet:landscape) layout=tablet-landscape;;
+    tablet:portrait) layout=tablet-portrait;;
   esac
-  sleep 1
+  if [[ "$role" == tablet ]]; then
+    if ! python3 tools/nexus-qa/avd_startup.py launch "$orientation" "nexus-evidence/tablet-startup-diagnostics/$layout"; then
+      failed=1
+      echo "::error::Actual tablet startup failed for $layout; dependent routes not run, diagnostic evidence retained"
+      continue
+    fi
+  else
+    sleep 1
+  fi
   python3 tools/nexus-qa/visual.py "$layout" "nexus-evidence/$layout" || failed=1
 done
 exit "${failed:-0}"

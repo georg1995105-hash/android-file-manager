@@ -404,6 +404,9 @@ def create_link(url,title):
     v,link=wait(title);snap("links-saved-"+title)
 
 def links_view():
+    if tv:
+        from tv_links_probe import run_tv_links
+        return run_tv_links(globals())
     launch();nav("Ссылки");wait("Добавить ссылку")
     if a.role=="tablet-portrait":
         wait("NexusQA-tablet-landscape");snap("links-preserved-after-rotation")
@@ -412,32 +415,6 @@ def links_view():
     else:snap("links-empty")
     title="NexusQA-"+a.role
     create_link("https://example.invalid/nexus-qa",title)
-    if tv:
-        before=remote(title);key(23);time.sleep(1)
-        fg=shell("dumpsys","activity","activities")
-        external=next((l for l in fg.splitlines() if re.search(r'(?:mResumedActivity|topResumedActivity|ResumedActivity)\s*[:=]',l)), "")
-        # Do not mistake resolver or no browser for a successful external round trip.
-        if pkg in external or not external or re.search(r'ResolverActivity|ChooserActivity',external):
-            if re.search(r'ResolverActivity|ChooserActivity',external):key(4);wait(title)
-            issues.append("TV external browser round-trip unverified (no confirmed launched browser); no replacement APK was installed")
-        else:
-            key(4);v,n=wait(title);f=focus(v)
-            assert f is not None and hit(f,target_for(v,n)), "Back lost saved-link focus"
-            snap("links-tv-back")
-        activate("Действия");wait("Изменить");snap("links-menu")
-        activate("Изменить");wait_link_editor(edit=True);snap("links-edit-existing")
-        key(4)
-        # If Back closed only a genuinely active IME, the exact editor is
-        # still present; a second Back is permitted only from that real state.
-        v=ui()
-        if matches(v,"Изменить ссылку"):
-            v,_=wait_link_editor(edit=True)
-            assert matches(v,"Изменить ссылку")
-            key(4)
-        v,n=wait(title)
-        assert not matches(v,"Изменить ссылку"),"Back did not close link editor"
-        f=focus(v);assert f is not None and within_card(f,target_for(v,n)),"Back lost focus of edited link"
-        snap("links-edit-back")
     launch();nav("Ссылки");wait(title);snap("links-after-restart")
 def read_device_binary(path,expected):
     """Check device bytes and use ADB's file transport (not remote command stdout)."""
@@ -585,18 +562,25 @@ def shell_forward(port):
     b=cmd(["adb","forward","tcp:0","tcp:"+str(port)]).decode().strip()
     if not b.isdecimal():raise AssertionError("AVD port allocation failed")
     return b
-if a.seed_vc67:
-    check(seed_vc67)
-    check(transfer_view)
-else:
-    for fn in (home_view,nested_storage,settings_view,links_view,transfer_view):check(fn)
-    if a.role=="phone":check(verify_upgrade)
-    def extra_route_suite():
-        from extra_routes import run_extra_routes
-        run_extra_routes(globals())
-    check(extra_route_suite)
-manifest={"device":("phone-vc67-before" if a.seed_vc67 else a.role),"deviceType":"Android emulator","sourceSha":os.environ["NEXUS_SOURCE_SHA"],"apkSha256":os.environ["NEXUS_APK_SHA"],"api":shell("getprop","ro.build.version.sdk"),"model":shell("getprop","ro.product.model"),"density":shell("wm","density"),"size":shell("wm","size"),"checks":events,"screens":images,"limitations":issues}
-(out/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
-for e in events: print(e)
-for e in issues: print("LIMITATION:",e)
-if any(r["status"]!="pass" for r in events):sys.exit(1)
+def finish_manifest(diagnostic_only=False):
+    manifest={"device":("phone-vc67-before" if a.seed_vc67 else a.role),"deviceType":"Android emulator","sourceSha":os.environ["NEXUS_SOURCE_SHA"],"apkSha256":os.environ["NEXUS_APK_SHA"],"api":shell("getprop","ro.build.version.sdk"),"model":shell("getprop","ro.product.model"),"density":shell("wm","density"),"size":shell("wm","size"),"checks":events,"screens":images,"limitations":issues}
+    if diagnostic_only:manifest["diagnosticOnly"]=True
+    (out/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
+    for e in events: print(e)
+    for e in issues: print("LIMITATION:",e)
+    return 1 if any(r["status"]!="pass" for r in events) else 0
+
+def run_all():
+    if a.seed_vc67:
+        check(seed_vc67)
+        check(transfer_view)
+    else:
+        for fn in (home_view,nested_storage,settings_view,links_view,transfer_view):check(fn)
+        if a.role=="phone":check(verify_upgrade)
+        def extra_route_suite():
+            from extra_routes import run_extra_routes
+            run_extra_routes(globals())
+        check(extra_route_suite)
+    return finish_manifest()
+
+if __name__=="__main__":sys.exit(run_all())

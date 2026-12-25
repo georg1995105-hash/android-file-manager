@@ -1,0 +1,48 @@
+name: Transfer v71 signed QR-only recheck (not OTA)
+on:
+  push:
+    tags: ['transfer-v71-qrdiag-*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: transfer-v71-signed-qr-only
+  cancel-in-progress: false
+jobs:
+  signed-qr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin already delivered exact signed APK (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/transfer-v71-qa/qr_pin.py tools/transfer-v71-qa/qr_smoke.py
+          python3 tools/transfer-v71-qa/qr_pin.py
+      - name: Enable KVM for the isolated AVD
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-nexus-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Only unresolved signed QR camera smoke
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back virtualscene
+          script: python3 tools/transfer-v71-qa/qr_smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Transfer-v71-signed-qr-${{ github.sha }}
+          path: transfer-v71-qr-evidence/
+          if-no-files-found: warn
+          retention-days: 7

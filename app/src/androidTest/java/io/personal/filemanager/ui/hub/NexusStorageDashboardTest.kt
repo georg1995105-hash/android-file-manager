@@ -23,9 +23,9 @@ class NexusStorageDashboardTest {
         compose.setContent {
             MaterialTheme {
                 StorageDashboard(false, 1024L to 256L, "2 · 32 КБ",
-                    onFiles = { route = "files" }, onSend = { route = "transfer" },
+                    onFiles = { route = "files" }, onSend = { route = "transfer" }, onStartReceive = { route = "receive-start" },
                     onReceive = { route = "received" }, onCloud = { route = "drive" }, onSearch = { route = "search" },
-                    recent = { Text("Документ.txt") }, extra = {})
+                    recent = { Text("Документ.txt") })
             }
         }
         compose.onNodeWithContentDescription("Заполнено: 75%", useUnmergedTree = true).assertExists()
@@ -33,6 +33,8 @@ class NexusStorageDashboardTest {
         compose.runOnIdle { assertEquals("files", route) }
         compose.onNodeWithTag("nexus-storage-send").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("transfer", route) }
+        compose.onNodeWithTag("nexus-storage-receive").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("receive-start", route) }
         compose.onNode(hasText("Полученные файлы") and hasClickAction()).performScrollTo().performClick()
         compose.runOnIdle { assertEquals("received", route) }
         compose.onNode(hasText("Личное облако") and hasClickAction()).performScrollTo().performClick()
@@ -45,8 +47,8 @@ class NexusStorageDashboardTest {
             MaterialTheme {
                 Box(Modifier.width(360.dp)) {
                     StorageDashboard(false, 1024L to 256L, "Пока нет полученных файлов",
-                        onFiles = {}, onSend = {}, onReceive = {}, onCloud = {}, onSearch = {},
-                        recent = { Text("Документ.txt") }, extra = {})
+                        onFiles = {}, onSend = {}, onStartReceive = {}, onReceive = {}, onCloud = {}, onSearch = {},
+                        recent = { Text("Документ.txt") })
                 }
             }
         }
@@ -62,8 +64,8 @@ class NexusStorageDashboardTest {
         compose.setContent {
             MaterialTheme {
                 StorageDashboard(false, null, "Открыть папку приёма",
-                    onFiles = {}, onSend = {}, onReceive = {}, onCloud = {}, onSearch = {},
-                    recent = { Text("Нет доступа к файлам устройства") }, extra = {})
+                    onFiles = {}, onSend = {}, onStartReceive = {}, onReceive = {}, onCloud = {}, onSearch = {},
+                    recent = { Text("Нет доступа к файлам устройства") })
             }
         }
         compose.onNodeWithText("Объём недоступен", useUnmergedTree = true).assertExists()

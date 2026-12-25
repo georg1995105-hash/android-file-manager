@@ -1,0 +1,76 @@
+name: Nexus isolated phone rename/photo diagnostic (NOT acceptance)
+on:
+  push:
+    tags: ['nexus-diagnostic-phone-rename-photo-6e80afa4-20261225-a']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Pin previous verified exact signed candidate (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          app_sha=6e80afa4392260672f62c7fb58a49fe31c484142
+          run_id=51699939372
+          artifact_id=17813614619
+          apk_sha=24483c0b1ba00eb49f0fb4ec7b74fa25a18c587fd54923162207639765c870ba
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-run.json"
+          jq -e --arg sha "$app_sha" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/android.yml" and .head_branch=="ui/nexus-fluid-20261225"' "$RUNNER_TEMP/nexus-run.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/nexus-artifact.json"
+          jq -e --argjson run "$run_id" --arg sha "$app_sha" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .expired==false' "$RUNNER_TEMP/nexus-artifact.json" > /dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/nexus-candidate.zip"
+          artifact_digest=$(jq -er '.digest' "$RUNNER_TEMP/nexus-artifact.json")
+          [[ "$artifact_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          zip_sha=$(printf '%s' "$artifact_digest" | cut -d: -f2)
+          printf '%s  %s\n' "$zip_sha" "$RUNNER_TEMP/nexus-candidate.zip" | sha256sum -c -
+          export NEXUS_APK_SHA="$apk_sha"
+          # Exact original signature verifier in its original path; no overrides.
+          python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-candidate.zip" "$RUNNER_TEMP/nexus-signed.apk"
+          echo "NEXUS_APK_SHA=$apk_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_SOURCE_SHA=$app_sha" >> "$GITHUB_ENV"
+          echo "NEXUS_DIAGNOSTIC_HARNESS_SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
+      - name: Enable KVM for the isolated AVD
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-nexus-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Prepare same Android17 command-line tools
+        run: |
+          set -euo pipefail
+          tool_root="$ANDROID_HOME/cmdline-tools"
+          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
+          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
+            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-diagnostic"
+            ln -s 22.0 "$tool_root/latest"
+          fi
+          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
+      - name: One Android17 disposable phone (two diagnostic routes only)
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: '37.0'
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/nexus-diagnostic/device.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nexus-Diagnostic-phone-${{ github.sha }}
+          path: nexus-diagnostic-evidence/
+          if-no-files-found: warn
+          retention-days: 7

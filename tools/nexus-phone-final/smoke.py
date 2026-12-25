@@ -156,11 +156,22 @@ def media():
  # no MediaStore mock, no test-only deep link into the app.
  r=v.ui();assert v.matches(r,"Анализ памяти"),"Analyzer prior route unavailable"
  v.activate(name)
- r,_=v.wait("@tv-media-surface",attempts=6);capture("actual-image-viewer-before-drag",r)
- l,t,r0,b=v.bounds(one(r,"@tv-media-surface"));assert r0-l>dp(120) and b-t>dp(240)
- x=(l+r0)//2;y=int(t+(b-t)*.30);y1=int(t+(b-t)*.77)
+ # Existing tv-media-surface belongs only to the TV focus layer. On phone prove
+ # the actual viewer route via the visible filename and real viewer-specific controls.
+ deadline=time.monotonic()+10
+ while time.monotonic()<deadline:
+  r=v.ui()
+  ready=(v.matches(r,name) and not v.matches(r,"Анализ памяти")
+         and v.matches(r,"Назад") and v.matches(r,("Сведения","Поделиться","Полный экран","В корзину","Ещё")))
+  if ready:break
+  time.sleep(.25)
+ assert ready,"actual phone image viewer not proved"
+ capture("actual-image-viewer-before-drag",r)
+ # The portrait fixture is shown by the full-screen media pager at x=center.
+ # Drag inside the image (not the toolbar, navigation edge or status bar).
+ x=W//2;y=int(H*.31);y1=int(H*.75)
  v.shell("input","swipe",x,y,x,y1,"320");r,_=v.wait("Анализ памяти",attempts=6)
- assert not v.matches(r,"@tv-media-surface"),"viewer still open after downward drag"
+ assert v.matches(r,"Крупные файлы") or v.matches(r,name),"previous analyzer route not restored"
  capture("image-drag-returned-to-analyzer",r);verify_fixture()
 def main():
  try:

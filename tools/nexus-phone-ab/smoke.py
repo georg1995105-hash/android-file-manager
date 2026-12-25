@@ -246,13 +246,128 @@ def nested_guard():
  y=blank_y(r);swipe(int(W*.78),y,int(W*.24),y,260)
  r=v.ui();assert root_selected(r) is None and v.matches(r,"~Недавние"),"nested Recent escaped to root swipe"
  snap("nested-recent-swipe-stays-in-recent",r)
+
+volume_file="NexusAbVolumeProof.txt"
+volume_payload=b"Disposable real removable-volume read proof.\n"
+volume_link="NexusAbSavedLink-Persisted"
+volume_path=out.parent/"volume-proof.json"
+def mounted_volumes():
+ lines=v.shell("sm","list-volumes","public").splitlines()
+ return sorted(set(m.group(1) for l in lines for m in [re.match(r"^public:[0-9,]+ mounted ([A-Za-z0-9-]+)\s*$",l)] if m))
+def seed_volume_and_link():
+ # Existing real Android volume or exactly one new shell/StorageManager virtual disk.
+ # Never partition a disk which existed before this test.
+ vv=mounted_volumes();note=None
+ if not vv:
+  old=set(re.findall(r"(?m)^disk:[0-9,]+",v.shell("sm","list-disks")))
+  try:
+   v.shell("sm","set-virtual-disk","true")
+   new=set()
+   for _ in range(8):
+    new=set(re.findall(r"(?m)^disk:[0-9,]+",v.shell("sm","list-disks")))-old
+    if new:break
+    time.sleep(.5)
+   assert len(new)==1,"no new unique virtual disk"
+   disk=next(iter(new));assert disk not in old
+   v.shell("sm","partition",disk,"public")
+   for _ in range(12):
+    vv=mounted_volumes()
+    if vv:break
+    time.sleep(.5)
+  except (sp.SubprocessError,AssertionError) as e:note=str(e)[-180:]
+ proof={"supported":bool(vv),"mounted":bool(vv),"volumes":vv,"note":note}
+ if vv:
+  u=vv[0];assert re.fullmatch(r"[A-Za-z0-9-]+",u)
+  path="/storage/"+u+"/"+volume_file
+  # The fixture occupies the actual mounted filesystem and is never an invented UI label.
+  try:
+   with tempfile.TemporaryDirectory(prefix="phone-ab-sd-file-") as tmp:
+    f=Path(tmp)/volume_file;f.write_bytes(volume_payload)
+    v.cmd(["adb","push",str(f),path],limit=20)
+   actual=v.cmd(["adb","exec-out","cat",path],limit=20);assert actual==volume_payload
+   proof.update(path=path,uuid=u,sha256=sha(actual),size=len(actual))
+  except (sp.SubprocessError,AssertionError) as e:
+   proof.update(supported=False,note="Actual mounted volume but test marker could not be written/read: "+str(e)[-140:])
+ (out.parent/"volume-proof.json").write_text(json.dumps(proof,indent=2))
+ v.launch();v.nav("Ссылки")
+ v.create_link_touch("https://example.invalid/nexus-ab-persisted",volume_link)
+ v.wait(volume_link)
+ v.nav("Хранилище")
+def volume_bytes():
+ p=json.loads(volume_path.read_text())
+ if p["supported"]:
+  assert p["uuid"] in mounted_volumes(),"actual mounted volume disappeared"
+  b=v.cmd(["adb","exec-out","cat",p["path"]],limit=20)
+  assert len(b)==p["size"] and sha(b)==p["sha256"]
+ return p
+def dashboard_labels():
+ # Review actual first and bottom screenshots, plus every traversed viewport.
+ v.launch();r=wait_tab("STORAGE")
+ hit={"savedLinks":False,"savedLinkItem":False,"sdCard":False};rows=[]
+ seen=None;bottom=False
+ for i in range(6):
+  r=v.ui();assert root_selected(r)=="STORAGE"
+  labels=[s for n in r.iter("node") for s in v.words(n)]
+  now={"savedLinks":bool(v.matches(r,"Сохранённые ссылки")),"savedLinkItem":bool(v.matches(r,volume_link)),
+       "sdCard":bool(v.matches(r,("Внешний накопитель","Только чтение","Virtual SD card","Карта памяти","SD-карта")))}
+  for key,val in now.items():hit[key]|=val
+  rows.append(now)
+  if i==0:snap("volume-dashboard-first",r)
+  if (now["savedLinks"] or now["sdCard"]) and not (any(e.get("name")=="volume-dashboard-existing-groups" for e in v.images)):snap("volume-dashboard-existing-groups",r)
+  sig=[(s,v.bounds(n)) for n in r.iter("node") for s in v.words(n)]
+  if sig==seen:bottom=True;break
+  seen=sig
+  area=next((n for n in r.iter("node") if n.get("scrollable")=="true" and v.visible(n)),None)
+  if area is None:bottom=True;break
+  l,t,r0,b=v.bounds(area)
+  assert b>t+dp(80)
+  x=(l+r0)//2;y=int(t+(b-t)*.78);y1=int(t+(b-t)*.23)
+  swipe(x,y,x,y1,280)
+ assert bottom,"dashboard end not reached with actual vertical scrolling; cannot prove absence"
+ snap("volume-dashboard-end",r)
+ (out/"volume-dashboard-presence.json").write_text(json.dumps({"seen":hit,"testedViewports":rows,"endReached":bottom},indent=2))
+ return hit
+def volume_route():
+ p=volume_bytes()
+ hit=dashboard_labels()
+ if phase=="old":
+  assert hit["savedLinks"] and hit["savedLinkItem"],("old dashboard did not show real saved-link group",hit)
+  if p["mounted"]:assert hit["sdCard"],("old dashboard did not show existing real SD",hit)
+  else:v.issues.append("Disposable emulator had no real mounted SD; old/new volume scenario NOT tested.")
+  return
+ assert not any(hit.values()),("removed home groups are still visible",hit)
+ # Removing the home preview must not delete the user's actual saved link.
+ v.nav("Ссылки");r,_=v.wait(volume_link);snap("saved-link-preserved-in-links",r)
+ v.nav("Хранилище")
+ if not p["supported"]:
+  v.issues.append("Disposable emulator could not create/mount real virtual SD; actual volume navigation NOT tested.")
+  return
+ v.activate("@nexus-storage-memory");v.wait("@nexus-browser-volumes",attempts=8)
+ v.activate("@nexus-browser-volumes");r,_=v.wait("Накопители")
+ snap("volume-real-selector",r)
+ path="/storage/"+p["uuid"]
+ # Real selector explicitly contains the mounted absolute path. Its unique
+ # actionable row is matched by tag, not a guessed visual position.
+ targets=[n for n in r.iter("node") if n.get("resource-id","").split("/")[-1].startswith("nexus-browser-mounted-volume-") and any(path in s for q in n.iter("node") for s in v.words(q))]
+ assert len(targets)==1,("missing exact mounted path in chooser",path)
+ tag="@"+targets[0].get("resource-id","").split("/")[-1]
+ v.activate(tag)
+ r,_=v.wait(volume_file,attempts=8);snap("volume-real-file-in-browser",r)
+ # The UI opened our real removable filesystem (not the same filename on primary).
+ assert not root_selected(r), "volume browser unexpectedly navigated to root tabs"
+ assert any(("/storage/"+p["uuid"]) in s for n in r.iter("node") for s in v.words(n)), "Browser doesn't show exact mounted root path"
+ volume_bytes()
+ v.key(4);r,_=v.wait("@nexus-browser-volumes",attempts=8);snap("volume-return",r)
+ assert not v.matches(r,volume_file),"Back did not leave SD root"
+ volume_bytes()
+
 def main():
- if phase=="fixtures":fixtures();return 0
+ if phase=="fixtures":fixtures();seed_volume_and_link();return 0
  proof=verify_fixtures()
- for fn in (selected_test,short_swipe,slow_and_reverse,clickable_swipe,guard_gestures,nested_guard):v.check(fn)
+ for fn in (selected_test,short_swipe,slow_and_reverse,clickable_swipe,guard_gestures,nested_guard,volume_route):v.check(fn)
  # An old failure is a result, not a reason to clear/reinstall. Driver preserves
  # the same fixture bytes and the same installation, and installs the new APK -r.
- verify_fixtures()
- (out/"diagnostic-phase.json").write_text(json.dumps({"phase":phase,"diagnosticOnly":True,"source":os.environ["NEXUS_SOURCE_SHA"],"apk":os.environ["NEXUS_APK_SHA"],"sameFixtureSHA":{k:x["sha256"] for k,x in proof.items()}},indent=2))
+ verify_fixtures();vp=volume_bytes()
+ (out/"diagnostic-phase.json").write_text(json.dumps({"phase":phase,"diagnosticOnly":True,"source":os.environ["NEXUS_SOURCE_SHA"],"apk":os.environ["NEXUS_APK_SHA"],"sameFixtureSHA":{k:x["sha256"] for k,x in proof.items()},"actualVolume":vp},indent=2))
  return v.finish_manifest(diagnostic_only=True)
 if __name__=="__main__":raise SystemExit(main())

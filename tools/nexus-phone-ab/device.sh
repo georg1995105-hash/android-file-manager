@@ -55,9 +55,9 @@ a=json.loads((out/"old/diagnostic-phase.json").read_text())
 b=json.loads((out/"new/diagnostic-phase.json").read_text())
 assert a["source"]==os.environ["OLD_SOURCE_SHA"] and a["apk"]==os.environ["OLD_APK_SHA"]
 assert b["source"]==os.environ["NEXUS_SOURCE_SHA"] and b["apk"]==os.environ["NEXUS_APK_SHA"]
-assert a["sameFixtureSHA"]==b["sameFixtureSHA"]
+assert a["sameFixtureSHA"]==b["sameFixtureSHA"] and a["actualVolume"]==b["actualVolume"]
 ma,mb=(json.loads((out/p/"manifest.json").read_text()) for p in ("old","new"))
-required={"selected_test","short_swipe","slow_and_reverse","clickable_swipe","guard_gestures","nested_guard"}
+required={"selected_test","short_swipe","slow_and_reverse","clickable_swipe","guard_gestures","nested_guard","volume_route"}
 for m in (ma,mb):
  assert m["diagnosticOnly"] and required=={x["check"] for x in m["checks"]}
  assert m["screens"] and m["api"]=="35"

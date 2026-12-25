@@ -1,5 +1,14 @@
 package io.personal.filemanager.ui.sections
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import android.webkit.MimeTypeMap
 import io.personal.filemanager.data.MediaRepository
 import io.personal.filemanager.data.mergeReceivedSearch
@@ -139,7 +148,13 @@ fun SearchScreen() {
     // The remote's center/Enter explicitly enters editing; typing still uses
     // the same Android IME and the same indexed search.
     var tvEditing by remember { mutableStateOf(false) }
+    var tvImeSeen by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
+    val tvImeVisible = tvUi && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val resultsFocus = remember { FocusRequester() }
+    val clearFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val hasResults = hasAccess && !state.results.isNullOrEmpty()
     LaunchedEffect(tvEditing) {
         if (tvUi && tvEditing) {
             withFrameNanos { }
@@ -149,27 +164,66 @@ fun SearchScreen() {
         }
     }
 
+    LaunchedEffect(tvUi, tvEditing, tvImeVisible) {
+        if (!tvUi || !tvEditing) {
+            tvImeSeen = false
+        } else if (tvImeVisible) {
+            tvImeSeen = true
+        } else if (tvImeSeen) {
+            // Native IME Back ends editing, while keeping the entered query.
+            tvEditing = false
+            tvImeSeen = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (text.isNotBlank() && state.results == null) vm.search(text)
         runCatching { focus.requestFocus() }
     }
 
-    val searchField: @Composable () -> Unit = {
+    // Only an explicit D-pad navigation request moves focus to the result.
+    // A native field may consume arrows as cursor moves even when read-only.
+    val focusResults: () -> Unit = {
+        tvEditing = false
+        keyboard?.hide()
+        val accepted: Any? = runCatching { resultsFocus.requestFocus() }.getOrNull()
+        if (accepted == null || accepted == false) focusManager.moveFocus(FocusDirection.Down)
+    }
+
+    val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
         OutlinedTextField(
             value = text,
             onValueChange = {
                 text = it
                 vm.search(it)
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+            modifier = fieldModifier
                 .focusRequester(focus)
                 .then(if (tvUi) {
                     Modifier.testTag("nexus-search-field")
+                        .focusProperties {
+                            if (!tvImeVisible && hasResults) down = resultsFocus
+                            if (!tvEditing && !tvImeVisible && text.isNotEmpty()) right = clearFocus
+                        }
                         .tvRemoteFocus(RoundedCornerShape(18.dp))
                         .onFocusChanged { if (!it.hasFocus) tvEditing = false }
                         .onPreviewKeyEvent { event ->
+                            // In a single-line TV field, explicit Down after the
+                            // keyboard closes exits editing and reaches the real
+                            // visible result. Keep native cursor/IME keys intact.
+                            val goDown = !tvImeVisible && hasResults && event.key == Key.DirectionDown
+                            val goRight = !tvImeVisible && !tvEditing && text.isNotEmpty() &&
+                                event.key == Key.DirectionRight
+                            if (goDown || goRight) {
+                                return@onPreviewKeyEvent when (event.type) {
+                                    KeyEventType.KeyDown -> true
+                                    KeyEventType.KeyUp -> {
+                                        if (goDown) focusResults() else clearFocus.requestFocus()
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
                             // Center can reopen the native keyboard after an IME Back.
                             // While editing, hardware Enter remains the IME Search action.
                             val ok = event.key == Key.DirectionCenter || (!tvEditing && event.key == Key.Enter)
@@ -187,7 +241,7 @@ fun SearchScreen() {
             placeholder = { Text("Имя файла") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
-                if (text.isNotEmpty()) {
+                if (!tvUi && text.isNotEmpty()) {
                     IconButton(onClick = { text = ""; vm.search("") }) {
                         Icon(Icons.Filled.Close, contentDescription = "Очистить")
                     }
@@ -224,16 +278,43 @@ fun SearchScreen() {
             onBack = { navigator.back() },
             actions = { ViewModeButton(view) },
         )
-        if (tvUi) searchField()
+        if (tvUi) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                searchField(Modifier.weight(1f))
+                if (text.isNotEmpty()) {
+                    // Independent remote focus target, not a nested cursor icon.
+                    IconButton(
+                        modifier = Modifier.focusRequester(clearFocus)
+                            .focusProperties {
+                                left = focus
+                                if (hasResults) down = resultsFocus
+                            }
+                            .tvRemoteFocus().testTag("nexus-search-clear"),
+                        onClick = {
+                            tvEditing = false
+                            keyboard?.hide()
+                            runCatching { focus.requestFocus() }
+                            text = ""
+                            vm.search("")
+                        },
+                    ) { Icon(Icons.Filled.Close, contentDescription = "Очистить") }
+                }
+            }
+        }
         Box(Modifier.weight(1f)) {
             when {
                 !hasAccess -> AllFilesAccessRequired()
                 state.loading && results == null -> LoadingBox()
                 results == null -> EmptyState(Icons.Filled.Search, "Что найти?", if (tvUi) "Введите часть имени файла." else "Введите часть имени файла внизу экрана.")
                 results.isEmpty() -> EmptyState(Icons.Filled.SearchOff, "Ничего не найдено", "Проверьте написание или введите другую часть имени.")
-                else -> FilesPane(entries = results, view = view, dateShown = DateShown.MODIFIED, selection = selection)
+                else -> FilesPane(entries = results, view = view, dateShown = DateShown.MODIFIED,
+                    selection = selection, firstVisibleFocus = if (tvUi) resultsFocus else null)
             }
         }
-        if (!tvUi) searchField()
+        if (!tvUi) searchField(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp))
     }
 }

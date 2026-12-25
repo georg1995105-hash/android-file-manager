@@ -1,5 +1,6 @@
 package io.personal.filemanager.ui.components
 
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.LazyListScope
 import android.content.res.Configuration
@@ -156,6 +157,7 @@ fun FilesPane(
     contentPadding: PaddingValues = PaddingValues(bottom = 16.dp),
     scrollKey: String? = null,
     selection: SelectionState = remember { SelectionState() },
+    firstVisibleFocus: FocusRequester? = null,
 ) {
     val context = LocalContext.current
     val history = remember(context.applicationContext) { BrowserHistory(context.applicationContext) }
@@ -197,6 +199,7 @@ fun FilesPane(
                 selection = selection,
                 initialPosition = position,
                 onScrollPosition = persist,
+                firstVisibleFocus = firstVisibleFocus,
             )
         } else {
             val listHeader: (LazyListScope.() -> Unit)? = if (headerText == null) {
@@ -218,6 +221,7 @@ fun FilesPane(
                 selection = selection,
                 initialPosition = position,
                 onScrollPosition = persist,
+                firstVisibleFocus = firstVisibleFocus,
             )
         }
     }

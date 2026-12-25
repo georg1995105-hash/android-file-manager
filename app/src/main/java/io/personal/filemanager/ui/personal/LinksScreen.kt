@@ -2,6 +2,7 @@ package io.personal.filemanager.ui.personal
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
@@ -389,10 +390,11 @@ fun LinksScreen(showBack: Boolean = true) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(filtered, key = { it.id }) { link ->
+                        val focus = rememberLinkTvFocus(link.id, isTv, rowFocus)
                         val shape = RoundedCornerShape(16.dp)
                         Column(
                             modifier = Modifier.fillMaxWidth()
-                                .then(linkFocusTarget(link.id, isTv, rowFocus))
+                                .then(focus?.cardModifier() ?: Modifier)
                                 .tvRemoteFocus(shape)
                                 .card(shape).clip(shape)
                                 .clickable(onClickLabel = "Открыть ссылку") { openLink(link) }
@@ -402,7 +404,7 @@ fun LinksScreen(showBack: Boolean = true) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween) {
                                 SiteIcon(link.url, enabled = iconsOn)
-                                LinkMenu(link, onOpen = { openLink(link) }, onEdit = { editing = link }, onDelete = { deleting = link })
+                                LinkMenu(link, onOpen = { openLink(link) }, onEdit = { editing = link }, onDelete = { deleting = link }, tvFocus = focus)
                             }
                             Text(link.displayTitle(), style = MaterialTheme.typography.titleSmall,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -414,7 +416,8 @@ fun LinksScreen(showBack: Boolean = true) {
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(filtered, key = { it.id }) { link ->
-                        Row(Modifier.fillMaxWidth().then(linkFocusTarget(link.id, isTv, rowFocus)).tvRemoteFocus(RoundedCornerShape(14.dp))
+                        val focus = rememberLinkTvFocus(link.id, isTv, rowFocus)
+                        Row(Modifier.fillMaxWidth().then(focus?.cardModifier() ?: Modifier).tvRemoteFocus(RoundedCornerShape(14.dp))
                             .card(RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
                             .clickable(onClickLabel = "Открыть ссылку") { openLink(link) }.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
@@ -425,7 +428,7 @@ fun LinksScreen(showBack: Boolean = true) {
                                 Text(link.url, style = MaterialTheme.typography.bodySmall, color = AppColors.TextSecondary,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            LinkMenu(link, onOpen = { openLink(link) }, onEdit = { editing = link }, onDelete = { deleting = link })
+                            LinkMenu(link, onOpen = { openLink(link) }, onEdit = { editing = link }, onDelete = { deleting = link }, tvFocus = focus)
                         }
                     }
                 }
@@ -479,39 +482,102 @@ private fun LinksAddAction(withText: Boolean, modifier: Modifier = Modifier, onC
     }
 }
 
-@Composable
-private fun linkFocusTarget(id: Long, enabled: Boolean, registry: MutableMap<Long, FocusRequester>): Modifier {
-    if (!enabled) return Modifier
-    val requester = remember(id) { FocusRequester() }
-    DisposableEffect(registry, id, requester) {
-        registry[id] = requester
-        onDispose { if (registry[id] === requester) registry.remove(id) }
+/**
+ * A saved card and its overflow are both real focus targets. On TV the spatial
+ * focus search cannot reliably discover an action inside the card's rectangle.
+ * Give each composed item two direct local edges without intercepting the rest
+ * of the grid/list navigation, or a nested control's own OK.
+ */
+private class LinkTvFocus {
+    val card = FocusRequester()
+    val actions = FocusRequester()
+    private var cardFocused = false
+    private var actionsFocused = false
+
+    fun cardModifier(): Modifier = Modifier
+        .focusRequester(card)
+        .onFocusChanged { cardFocused = it.isFocused }
+        .onPreviewKeyEvent {
+            cardFocused && moveFocus(it, Key.DirectionRight, actions)
+        }
+
+    fun actionsModifier(): Modifier = Modifier
+        .focusRequester(actions)
+        .onFocusChanged { actionsFocused = it.isFocused }
+        .onPreviewKeyEvent {
+            actionsFocused && moveFocus(it, Key.DirectionLeft, card)
+        }
+
+    private fun moveFocus(event: KeyEvent, direction: Key, target: FocusRequester): Boolean {
+        if (event.key != direction) return false
+        return when (event.type) {
+            KeyEventType.KeyDown -> true
+            KeyEventType.KeyUp -> {
+                target.requestFocus()
+                true
+            }
+            else -> false
+        }
     }
-    return Modifier.focusRequester(requester)
 }
 
 @Composable
-private fun LinkMenu(link: Link, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun rememberLinkTvFocus(id: Long, enabled: Boolean, registry: MutableMap<Long, FocusRequester>): LinkTvFocus? {
+    if (!enabled) return null
+    val focus = remember(id) { LinkTvFocus() }
+    DisposableEffect(registry, id, focus) {
+        // Returning from the editor or browser still focuses the saved card.
+        registry[id] = focus.card
+        onDispose { if (registry[id] === focus.card) registry.remove(id) }
+    }
+    return focus
+}
+
+@Composable
+private fun LinkMenu(
+    link: Link,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    tvFocus: LinkTvFocus? = null,
+) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
+    val popupFocus = remember(tvFocus) { if (tvFocus == null) emptyList() else List(5) { FocusRequester() } }
+    fun itemFocus(index: Int): Modifier = if (popupFocus.isEmpty()) Modifier else Modifier
+        .focusRequester(popupFocus[index])
+        .focusProperties {
+            if (index > 0) up = popupFocus[index - 1]
+            if (index < popupFocus.lastIndex) down = popupFocus[index + 1]
+        }
     Box {
-        IconButton(onClick = { open = true }, modifier = Modifier.tvRemoteFocus()) { Icon(Icons.Filled.MoreVert, contentDescription = "Действия") }
+        IconButton(
+            onClick = { open = true },
+            modifier = (tvFocus?.actionsModifier() ?: Modifier).tvRemoteFocus(),
+        ) { Icon(Icons.Filled.MoreVert, contentDescription = "Действия") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Открыть в браузере") }, onClick = { open = false; onOpen() })
-            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Копировать адрес") }, onClick = {
+            if (open && popupFocus.isNotEmpty()) {
+                LaunchedEffect(Unit) {
+                    // Start native remote navigation on the first real popup item.
+                    withFrameNanos { }
+                    runCatching { popupFocus.first().requestFocus() }
+                }
+            }
+            DropdownMenuItem(modifier = itemFocus(0).tvRemoteFocus(), text = { Text("Открыть в браузере") }, onClick = { open = false; onOpen() })
+            DropdownMenuItem(modifier = itemFocus(1).tvRemoteFocus(), text = { Text("Копировать адрес") }, onClick = {
                 open = false
                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(link.title, link.url))
                 FileActions.toast(context, "Адрес скопирован")
             })
-            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Поделиться") }, onClick = {
+            DropdownMenuItem(modifier = itemFocus(2).tvRemoteFocus(), text = { Text("Поделиться") }, onClick = {
                 open = false
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_SUBJECT, link.title)
                     .putExtra(Intent.EXTRA_TEXT, link.url)
                 context.startActivity(Intent.createChooser(send, "Поделиться ссылкой").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             })
-            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Изменить") }, onClick = { open = false; onEdit() })
-            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Удалить", color = MaterialTheme.colorScheme.error) }, onClick = { open = false; onDelete() })
+            DropdownMenuItem(modifier = itemFocus(3).tvRemoteFocus(), text = { Text("Изменить") }, onClick = { open = false; onEdit() })
+            DropdownMenuItem(modifier = itemFocus(4).tvRemoteFocus(), text = { Text("Удалить", color = MaterialTheme.colorScheme.error) }, onClick = { open = false; onDelete() })
         }
     }
 }

@@ -466,6 +466,7 @@ fun FileListPane(
     selection: SelectionState = remember { SelectionState() },
     initialPosition: ScrollPosition = ScrollPosition(),
     onScrollPosition: ((Int, Int) -> Unit)? = null,
+    firstVisibleFocus: FocusRequester? = null,
 ) {
     val navigator = LocalNavigator.current
     val tvUi = isTelevisionUi()
@@ -486,6 +487,9 @@ fun FileListPane(
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
     var detailsFor by remember { mutableStateOf<FileEntry?>(null) }
     val listState = rememberLazyListState(initialPosition.index.coerceAtMost(entries.lastIndex.coerceAtLeast(0)), initialPosition.offset)
+    val navigationPath = if (tvUi && firstVisibleFocus != null && header == null) {
+        (entries.getOrNull(listState.firstVisibleItemIndex) ?: entries.firstOrNull())?.path
+    } else null
     if (onScrollPosition != null) {
         DisposableEffect(listState) { onDispose { onScrollPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) } }
         LaunchedEffect(listState) { snapshotFlow { if (listState.isScrollInProgress) null else listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.filterNotNull().distinctUntilChanged().collect { onScrollPosition(it.first, it.second) } }
@@ -511,6 +515,8 @@ fun FileListPane(
                     onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) menuFor = entry } } else null,
                     onMenu = { menuFor = entry },
                     onDelete = if (tvUi) ({ fileOps.delete(listOf(entry)) }) else null,
+                    modifier = if (firstVisibleFocus != null && entry.path == navigationPath)
+                        Modifier.focusRequester(firstVisibleFocus) else Modifier,
                 )
                 // Ненавязчивая граница вместо отдельных тяжёлых карточек для каждой строки.
                 HorizontalDivider(
@@ -558,6 +564,7 @@ fun FileGridPane(
     selection: SelectionState = remember { SelectionState() },
     initialPosition: ScrollPosition = ScrollPosition(),
     onScrollPosition: ((Int, Int) -> Unit)? = null,
+    firstVisibleFocus: FocusRequester? = null,
 ) {
     val navigator = LocalNavigator.current
     val tvUi = isTelevisionUi()
@@ -576,6 +583,9 @@ fun FileGridPane(
     var detailsFor by remember { mutableStateOf<FileEntry?>(null) }
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
     val gridState = rememberLazyGridState(initialPosition.index.coerceAtMost(entries.lastIndex.coerceAtLeast(0)), initialPosition.offset)
+    val navigationPath = if (tvUi && firstVisibleFocus != null && header == null && !galleryMode) {
+        (entries.getOrNull(gridState.firstVisibleItemIndex) ?: entries.firstOrNull())?.path
+    } else null
     if (onScrollPosition != null) {
         DisposableEffect(gridState) { onDispose { onScrollPosition(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) } }
         LaunchedEffect(gridState) { snapshotFlow { if (gridState.isScrollInProgress) null else gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }.filterNotNull().distinctUntilChanged().collect { onScrollPosition(it.first, it.second) } }
@@ -647,6 +657,8 @@ fun FileGridPane(
                             dateShown = dateShown,
                             onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
                             onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) menuFor = entry } } else null,
+                            modifier = if (firstVisibleFocus != null && entry.path == navigationPath)
+                                Modifier.focusRequester(firstVisibleFocus) else Modifier,
                         )
                         if (tvUi && !selectionMode) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
                     }
@@ -738,11 +750,12 @@ private fun GalleryMediaCell(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
     uniformFooter: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val tvUi = isTelevisionUi()
     var focused by remember(entry.path) { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .folderFocus(entry.path)
             .onFocusChanged { focused = it.isFocused }
             .clip(GRID_TILE_SHAPE)
@@ -792,6 +805,7 @@ private fun GridCell(
     dateShown: DateShown,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     if (entry.kind == FileKind.IMAGE || entry.kind == FileKind.VIDEO) {
         GalleryMediaCell(
@@ -802,6 +816,7 @@ private fun GridCell(
             onClick = onClick,
             onLongClick = onLongClick,
             uniformFooter = true,
+            modifier = modifier,
         )
         return
     }
@@ -810,7 +825,7 @@ private fun GridCell(
     val tvUi = isTelevisionUi()
     var focused by remember(entry.path) { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .folderFocus(entry.path)
             .onFocusChanged { focused = it.isFocused }
             .clip(shape)

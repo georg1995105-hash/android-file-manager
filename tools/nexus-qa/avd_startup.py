@@ -99,24 +99,42 @@ def configuration():
     return {"size":output(shell("wm","size")),"density":output(shell("wm","density")),
             "rotation":output(shell("settings","get","system","user_rotation")),
             "autoRotation":output(shell("settings","get","system","accelerometer_rotation"))}
+rotation_reapply_used=False
 def configure():
     before=configuration()
     if "Override size: 1000x1600" not in before["size"]:checked("tablet-size","wm","size","1000x1600")
     if "Override density: 180" not in before["density"]:checked("tablet-density","wm","density","180")
-    if before["autoRotation"]!="0":checked("tablet-auto-rotation","settings","put","system","accelerometer_rotation","0")
-    if before["rotation"]!=rotation:checked("tablet-user-rotation","settings","put","system","user_rotation",rotation)
+    # Display reconfiguration can invalidate the earlier rotation snapshot.
+    # Always explicitly lock auto-rotation off before setting user_rotation.
+    checked("tablet-auto-rotation","settings","put","system","accelerometer_rotation","0")
+    checked("tablet-user-rotation","settings","put","system","user_rotation",rotation)
+def reapply_rotation(conf,dimensions=None):
+    global rotation_reapply_used
+    mismatched=(conf["rotation"]!=rotation or conf["autoRotation"]!="0" or
+        (dimensions is not None and tuple(dimensions)!=expected_dimensions))
+    if rotation_reapply_used or not mismatched:return False
+    rotation_reapply_used=True
+    journal.append({"operation":"single-observed-rotation-reapply","configuration":conf,"dimensions":dimensions})
+    checked("reassert-auto-rotation","settings","put","system","accelerometer_rotation","0")
+    checked("reassert-requested-rotation","settings","put","system","user_rotation",rotation)
+    return True
 def confirmed_problem(s,dimensions=None):
     if not s["bootCompleted"]:return False
     return s["interactive"] is False or s["keyguard"] is True or (dimensions is not None and tuple(dimensions)!=expected_dimensions)
 def recover(s,dimensions=None):
     global recovery_used
     if recovery_used or not confirmed_problem(s,dimensions):return False
+    wrong_dimensions=dimensions is not None and tuple(dimensions)!=expected_dimensions
+    # The existing confirmed wrong-pixel-geometry recovery and a settings
+    # mismatch share one bounded rotation reapply, not two recovery loops.
+    if wrong_dimensions and rotation_reapply_used and s["interactive"] is not False and s["keyguard"] is not True:
+        return False
     recovery_used=True
     journal.append({"operation":"single-confirmed-standard-recovery","state":{"interactive":s["interactive"],"keyguard":s["keyguard"],"dimensions":dimensions}})
     if s["interactive"] is False:checked("normal-wakeup","input","keyevent","KEYCODE_WAKEUP")
     if s["keyguard"] is True:record("normal-dismiss-keyguard",shell("wm","dismiss-keyguard"))
-    if dimensions is not None and tuple(dimensions)!=expected_dimensions:
-        checked("reassert-requested-rotation","settings","put","system","user_rotation",rotation)
+    if wrong_dimensions:
+        reapply_rotation(configuration(),dimensions)
     return True
 def configuration_applied(conf):
     return ("Override size: 1000x1600" in conf["size"] and
@@ -143,6 +161,10 @@ def await_ready(timeout=45):
                 # rotation. Validate configuration now; validate real app pixels
                 # only after the actual MainActivity is focused and resumed.
                 return s
+            # A real post-write mismatch was observed. Reapply once, then
+            # require a fresh actual size/density/auto/user-rotation read.
+            if reapply_rotation(conf):
+                time.sleep(1);continue
         recover(s,None)
         time.sleep(.8)
     raise AssertionError("AVD did not prove boot/user-unlocked/interactive/keyguard-free/requested wm size, density and rotation settings")
@@ -180,6 +202,8 @@ def launch():
             s["actualDimensions"]=dims
             conf=configuration()
             s["configuration"]=conf
+            if reapply_rotation(conf):
+                time.sleep(1);continue
             if actual_start["rc"]==0 and set(tree["tags"])==root_tags and configuration_applied(conf) and dims==expected_dimensions:
                 # A screenshot while another package is focused serves no
                 # purpose as proof. Verify foreground again after capture.

@@ -308,12 +308,19 @@ fun MediaViewerScreen(path: String) {
             userScrollEnabled = !tv,
         ) { page ->
             val pagePath = items[page]
+            // Current settled touch media only: a horizontal pager, modal,
+            // seek-bar drag or TV remote never acquires the dismiss gesture.
+            val dismissEnabled = !tv && page == pagerState.currentPage &&
+                page == pagerState.settledPage && !pagerState.isScrollInProgress && !holdControls
+            val dismissAction: (() -> Unit)? = if (tv) null else { { navigator.back() } }
             if (MediaViewerViewModel.isVideo(pagePath)) {
                 VideoPage(
                     path = pagePath,
                     active = video.path == pagePath && page == pagerState.settledPage,
                     vm = vm,
                     video = video,
+                    dismissEnabled = dismissEnabled,
+                    onDismiss = dismissAction,
                     onTap = { controlsVisible = !controlsVisible; touch() },
                     onDoubleTap = { left ->
                         vm.seekBy(if (left) -SEEK_STEP_MS else SEEK_STEP_MS)
@@ -326,6 +333,8 @@ fun MediaViewerScreen(path: String) {
                 ZoomableImage(
                     path = pagePath,
                     isCurrent = page == pagerState.currentPage,
+                    dismissEnabled = dismissEnabled,
+                    onDismiss = dismissAction,
                     onTap = { controlsVisible = !controlsVisible; touch() },
                 )
             }
@@ -648,70 +657,74 @@ private fun VideoPage(
     video: VideoState,
     onTap: () -> Unit,
     onDoubleTap: (left: Boolean) -> Unit,
+    dismissEnabled: Boolean = false,
+    onDismiss: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val tap by rememberUpdatedState(onTap)
     val doubleTap by rememberUpdatedState(onDoubleTap)
     val isActive by rememberUpdatedState(active)
-    Box(Modifier.fillMaxSize()) {
-        if (active) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        isFocusable = false
-                        descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        setShutterBackgroundColor(AndroidColor.BLACK)
-                        player = vm.player
-                    }
-                },
-                onRelease = { it.player = null },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        if (!active || !video.firstFrameShown) {
-            // Обложка до первого кадра: перелистывание не мигает чёрным.
-            AsyncImage(
-                model = MediaThumb.of(FileEntry.from(File(path))),
-                contentDescription = File(path).name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-            if (!active) {
-                Icon(
-                    Icons.Filled.PlayCircle,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(72.dp),
+    MediaDismissSurface(enabled = dismissEnabled, onDismiss = onDismiss) {
+        Box(Modifier.fillMaxSize()) {
+            if (active) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            useController = false
+                            isFocusable = false
+                            descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            setShutterBackgroundColor(AndroidColor.BLACK)
+                            player = vm.player
+                        }
+                    },
+                    onRelease = { it.player = null },
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
-        }
-        // Слой жестов поверх видео; горизонтальные свайпы не перехватываются — ими листаются файлы.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { tap() },
-                        onDoubleTap = { offset -> if (isActive) doubleTap(offset.x < size.width / 2f) },
+            if (!active || !video.firstFrameShown) {
+                // Обложка до первого кадра: перелистывание не мигает чёрным.
+                AsyncImage(
+                    model = MediaThumb.of(FileEntry.from(File(path))),
+                    contentDescription = File(path).name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (!active) {
+                    Icon(
+                        Icons.Filled.PlayCircle,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(72.dp),
                     )
-                },
-        )
-        if (active) {
-            video.error?.let { message ->
-                Column(
-                    Modifier
-                        .align(Alignment.Center)
-                        .padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(message, color = Color.White, style = MaterialTheme.typography.bodyLarge)
-                    Spacer(Modifier.height(16.dp))
-                    Button(onClick = { FileActions.openExternally(context, FileEntry.from(File(path))) }) {
-                        Text("Открыть в другом приложении")
+                }
+            }
+            // Слой жестов поверх видео; горизонтальные свайпы не перехватываются — ими листаются файлы.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { tap() },
+                            onDoubleTap = { offset -> if (isActive) doubleTap(offset.x < size.width / 2f) },
+                        )
+                    },
+            )
+            if (active) {
+                video.error?.let { message ->
+                    Column(
+                        Modifier
+                            .align(Alignment.Center)
+                            .padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(message, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(16.dp))
+                        Button(onClick = { FileActions.openExternally(context, FileEntry.from(File(path))) }) {
+                            Text("Открыть в другом приложении")
+                        }
                     }
                 }
             }

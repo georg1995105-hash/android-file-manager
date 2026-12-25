@@ -204,8 +204,10 @@ internal fun HubHome() {
             }.getOrNull()
         }
     }
-    val receivedLabel = receivedSummary?.let { if (it.first == 0) "Пока нет полученных файлов" else "${it.first} · ${formatSize(it.second)}" }
-        ?: "Открыть папку приёма"
+    // The title/icon is already the receive-folder action. An empty or
+    // not-yet-loaded count is not useful extra copy and should not stretch tiles.
+    val receivedLabel = receivedSummary?.takeIf { it.first > 0 }
+        ?.let { "${it.first} · ${formatSize(it.second)}" }.orEmpty()
     val scope = rememberCoroutineScope()
     val openReceived: () -> Unit = {
         scope.launch {

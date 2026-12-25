@@ -23,6 +23,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -110,13 +116,17 @@ fun HomeContent(state: HomeState, config: UiConfig?) {
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
     var detailsFor by remember { mutableStateOf<FileEntry?>(null) }
     val selection = remember { SelectionState() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var selectionBarHeightPx by remember { mutableStateOf(0) }
+    val selectionClearance = if (selection.active) with(density) { selectionBarHeightPx.toDp() } else 0.dp
     BackHandler(enabled = selection.active) { selection.clear() }
     LaunchedEffect(state.recent) {
         val present = state.recent.mapTo(HashSet()) { it.path }
         if (selection.paths.any { it !in present }) selection.set(selection.paths.filter { it in present })
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()
+        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
     val tiles = config?.tiles?.filter { it.visible && (!tvUi || SectionId.fromKey(it.id) != SectionId.LINKS) }.orEmpty()
     // Колонки по ширине (телефон/планшет, вертикально/горизонтально) и настройке «Плиток в ряду».
     val columns = TileLayout.columns(config?.tilesPerRow ?: 0, maxWidth.value.toInt(), tiles.size)
@@ -217,12 +227,12 @@ fun HomeContent(state: HomeState, config: UiConfig?) {
                 onDelete = if (tvUi) ({ fileOps.delete(listOf(entry)) }) else null,
             )
         }
-        if (selection.active) item { Spacer(Modifier.height(140.dp)) }
+        if (selectionClearance > 0.dp) item { Spacer(Modifier.height(selectionClearance)) }
     }
     SelectionBar(
         selection = selection,
         entries = state.recent,
-        modifier = Modifier.align(Alignment.BottomCenter),
+        modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { selectionBarHeightPx = it.height },
         onAllActions = { menuFor = it },
     )
     }

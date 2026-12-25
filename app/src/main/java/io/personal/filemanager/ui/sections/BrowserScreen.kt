@@ -12,6 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -214,7 +219,9 @@ fun BrowserScreen(title: String, rootPath: String, viewKey: String = "FILES") {
 
     val relative = File(path).absolutePath.removePrefix(File(rootPath).absolutePath).trim('/')
 
-    Column(Modifier.fillMaxSize()) {
+    // This nested route owns the remaining bottom navigation inset. Insets
+    // consumed by a parent hub bar stay consumed; inner actions add no duplicate.
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
         ScreenTopBar(
             title = if (relative.isEmpty() && title == "Внутренняя память") "Память" else if (relative.isEmpty()) title else File(path).name,
             subtitle = if (relative.isEmpty() && title == "Полученные файлы") "Файлы с ваших устройств" else if (relative.isEmpty()) path else "$title/$relative",

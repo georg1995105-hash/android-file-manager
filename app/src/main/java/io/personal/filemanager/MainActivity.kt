@@ -19,7 +19,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import io.personal.filemanager.ui.AppRoot
 import io.personal.filemanager.ui.theme.FileManagerTheme
-import io.personal.filemanager.data.settings.NexusTheme
+import io.personal.filemanager.ui.theme.AppColors
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
@@ -70,11 +73,22 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         val settings = (application as FileManagerApp).container.settings
-        setContent {
-            val theme by settings.nexusTheme.collectAsStateWithLifecycle(initialValue = NexusTheme.NEXUS_FLUID)
-            FileManagerTheme(theme) {
-                AppRoot(incomingPath = incomingPath, onIncomingConsumed = { incomingPath = null },
-                    incomingShared = incomingShared, onSharedConsumed = { incomingShared = emptyList() })
+        lifecycleScope.launch {
+            // Resolve the real persisted preference before the first app
+            // composition. In particular, do not flash the new default
+            // on an update or recreation with another explicit palette.
+            val initialTheme = (try {
+                withTimeoutOrNull(400L) { settings.nexusTheme.first() }
+            } catch (_: IOException) {
+                null
+            }) ?: AppColors.theme
+            AppColors.applyTheme(initialTheme)
+            setContent {
+                val theme by settings.nexusTheme.collectAsStateWithLifecycle(initialValue = initialTheme)
+                FileManagerTheme(theme) {
+                    AppRoot(incomingPath = incomingPath, onIncomingConsumed = { incomingPath = null },
+                        incomingShared = incomingShared, onSharedConsumed = { incomingShared = emptyList() })
+                }
             }
         }
         openIncoming(intent)

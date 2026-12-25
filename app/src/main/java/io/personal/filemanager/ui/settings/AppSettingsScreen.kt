@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,7 +59,7 @@ fun AppSettingsScreen(showBack: Boolean = true) {
     val category = NexusSettingsCategory.valueOf(categoryName)
     val system = LocalConfiguration.current
     val tv = io.personal.filemanager.ui.isTelevisionUi()
-    val theme by settings.nexusTheme.collectAsStateWithLifecycle(initialValue = NexusTheme.NEXUS_FLUID)
+    val theme by settings.nexusTheme.collectAsStateWithLifecycle(initialValue = AppColors.theme)
     val tvLinksVisible by settings.tvLinksVisible.collectAsStateWithLifecycle(initialValue = false)
     var themePicker by rememberSaveable { mutableStateOf(false) }
 
@@ -70,6 +71,7 @@ fun AppSettingsScreen(showBack: Boolean = true) {
                 category = category,
                 select = { categoryName = it.name },
                 sideBySide = sideBySide,
+                phoneBottomCategories = !tv && system.smallestScreenWidthDp < 600,
                 modifier = Modifier.fillMaxSize(),
                 categoryWidth = (maxWidth * 0.31f).coerceIn(144.dp, 246.dp)
             ) {
@@ -156,6 +158,7 @@ internal fun NexusSettingsContent(
     sideBySide: Boolean,
     modifier: Modifier = Modifier,
     categoryWidth: androidx.compose.ui.unit.Dp = 190.dp,
+    phoneBottomCategories: Boolean = false,
     parameters: @Composable ColumnScope.() -> Unit
 ) {
     val group = RoundedCornerShape(20.dp)
@@ -182,24 +185,66 @@ internal fun NexusSettingsContent(
                 }
             }
         }
+    } else if (phoneBottomCategories) {
+        // AppRoot already consumes the measured floating navigation inset.
+        // The remaining IME inset is local to this screen; no fixed nav height.
+        BoxWithConstraints(modifier.imePadding().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)) {
+            val crampedHeight = maxHeight < 280.dp
+            val largeText = LocalDensity.current.fontScale >= 1.4f
+            val categoryMaxHeight = (maxHeight * (if (crampedHeight || largeText) .46f else .42f))
+                .coerceAtLeast(1.dp)
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                key(category) {
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        NexusSettingsPanel(parameters)
+                    }
+                }
+                // Independent scroll only matters when landscape, a short
+                // window, large text or a keyboard makes both rows too tall.
+                SettingsCategoryGrid(
+                    category, select, Modifier.fillMaxWidth().heightIn(max = categoryMaxHeight),
+                    group, bottomGrid = true, compactRow = crampedHeight && maxWidth >= 330.dp, scrollable = true
+                )
+            }
+        }
     } else {
+        // Narrow tablet split-screen: the already approved compact tablet
+        // arrangement stays exactly as before.
         Column(
             modifier.verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                Modifier.fillMaxWidth().selectableGroup().nexusMaterial(group, NexusLayer.Recess).padding(5.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                NexusSettingsCategory.values().asList().chunked(2).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        pair.forEach { item ->
-                            SettingsCategoryButton(item, category == item, { select(item) }, Modifier.weight(1f), compactGrid = true)
-                        }
-                    }
+            SettingsCategoryGrid(category, select, Modifier.fillMaxWidth(), group)
+            NexusSettingsPanel(parameters)
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryGrid(
+    category: NexusSettingsCategory,
+    select: (NexusSettingsCategory) -> Unit,
+    modifier: Modifier,
+    group: RoundedCornerShape,
+    bottomGrid: Boolean = false,
+    compactRow: Boolean = false,
+    scrollable: Boolean = false,
+) {
+    val panel = modifier.selectableGroup().nexusMaterial(group, NexusLayer.Recess)
+    Column(
+        panel.then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            .padding(if (bottomGrid) 4.dp else 5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        NexusSettingsCategory.values().asList().chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                pair.forEach { item ->
+                    SettingsCategoryButton(
+                        item, category == item, { select(item) }, Modifier.weight(1f), compactGrid = true,
+                        bottomGrid = bottomGrid, compactRow = compactRow
+                    )
                 }
             }
-            NexusSettingsPanel(parameters)
         }
     }
 }
@@ -215,7 +260,9 @@ internal fun NexusSettingsPanel(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun SettingsCategoryButton(
     item: NexusSettingsCategory, selected: Boolean, onSelect: () -> Unit,
-    modifier: Modifier, compactGrid: Boolean
+    modifier: Modifier, compactGrid: Boolean,
+    bottomGrid: Boolean = false,
+    compactRow: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(15.dp)
@@ -234,9 +281,18 @@ private fun SettingsCategoryButton(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = if (selected) colors.onSurface else colors.onSurfaceVariant)
     }
-    if (compactGrid) {
+    if (compactGrid && compactRow) {
+        Row(
+            m.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Accent)
+            label()
+        }
+    } else if (compactGrid) {
         Column(
-            m.heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 7.dp),
+            m.heightIn(min = if (bottomGrid) 54.dp else 60.dp)
+                .padding(horizontal = if (bottomGrid) 10.dp else 12.dp, vertical = if (bottomGrid) 6.dp else 7.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
         ) {
             Icon(item.icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = AppColors.Accent)

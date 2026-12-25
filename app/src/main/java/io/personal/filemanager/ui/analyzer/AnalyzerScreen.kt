@@ -8,6 +8,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -160,7 +165,11 @@ fun AnalyzerScreen() {
         if (file.isFile) nav.openFile(FileEntry.from(file))
     }
 
-    Column(Modifier.fillMaxSize().background(AppColors.Background)) {
+    // AppRoot owns horizontal insets only. This nested route has no hub bottom
+    // bar; reserve the remaining system navigation area once for the measured
+    // list and its real (non-overlay) selection actions.
+    Column(Modifier.fillMaxSize().background(AppColors.Background)
+        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
         ScreenTopBar(
             title = "Анализ памяти",
             onBack = { nav.back() },

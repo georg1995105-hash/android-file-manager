@@ -104,6 +104,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -474,6 +475,11 @@ fun FileListPane(
     val visiblePaths = remember(pathKeys) { pathKeys.toSet() }
     val visibleSelection = selection.paths.intersect(visiblePaths)
     val selectionMode = visibleSelection.isNotEmpty()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var selectionBarHeightPx by remember { mutableStateOf(0) }
+    // Measure the actual outer overlay (its margin, card and remaining navigation
+    // padding). A long/accessible toolbar must never conceal the last item.
+    val selectionClearance = if (selectionMode) with(density) { selectionBarHeightPx.toDp() } else 0.dp
     val open: (FileEntry) -> Unit = onOpen ?: { navigator.openFile(it, files) }
     // «Назад» в режиме выбора снимает выбор, а не уходит с экрана.
     BackHandler(enabled = selectionMode) { selection.clear() }
@@ -492,7 +498,7 @@ fun FileListPane(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().dragSelectFilesInList(pathKeys, listState, selection),
-            contentPadding = PaddingValues(start = contentPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), end = contentPadding.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding() + if (selectionMode) 140.dp else 0.dp),
+            contentPadding = PaddingValues(start = contentPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), end = contentPadding.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding() + selectionClearance),
         ) {
             header?.invoke(this)
             items(entries, key = { it.path }) { entry ->
@@ -517,7 +523,7 @@ fun FileListPane(
         SelectionBar(
             selection = selection,
             entries = entries,
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { selectionBarHeightPx = it.height },
             onAllActions = { menuFor = it },
         )
     }
@@ -561,6 +567,11 @@ fun FileGridPane(
     val visiblePaths = remember(pathKeys) { pathKeys.toSet() }
     val visibleSelection = selection.paths.intersect(visiblePaths)
     val selectionMode = visibleSelection.isNotEmpty()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var selectionBarHeightPx by remember { mutableStateOf(0) }
+    // Measure the actual outer overlay (its margin, card and remaining navigation
+    // padding). A long/accessible toolbar must never conceal the last item.
+    val selectionClearance = if (selectionMode) with(density) { selectionBarHeightPx.toDp() } else 0.dp
     val open: (FileEntry) -> Unit = onOpen ?: { navigator.openFile(it, files) }
     var detailsFor by remember { mutableStateOf<FileEntry?>(null) }
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
@@ -597,7 +608,7 @@ fun FileGridPane(
                 start = if (galleryMode) 2.dp else GRID_SIDE,
                 end = if (galleryMode) 2.dp else GRID_SIDE,
                 top = 4.dp,
-                bottom = contentPadding.calculateBottomPadding() + if (selectionMode) 140.dp else 0.dp,
+                bottom = contentPadding.calculateBottomPadding() + selectionClearance,
             ),
             horizontalArrangement = Arrangement.spacedBy(if (galleryMode) 3.dp else GRID_GAP),
             verticalArrangement = Arrangement.spacedBy(if (galleryMode) 3.dp else GRID_GAP),
@@ -642,7 +653,9 @@ fun FileGridPane(
                 }
             }
         }
-        SelectionBar(selection, entries, Modifier.align(Alignment.BottomCenter), onAllActions = { menuFor = it })
+        SelectionBar(selection, entries,
+            Modifier.align(Alignment.BottomCenter).onSizeChanged { selectionBarHeightPx = it.height },
+            onAllActions = { menuFor = it })
     }
     menuFor?.let { entry ->
         FileActionsSheet(

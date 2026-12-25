@@ -13,6 +13,11 @@ import io.personal.filemanager.ui.components.SelectionState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -151,7 +156,9 @@ fun MediaListScreen(section: SectionId, category: MediaCategory) {
             if (state.entries.size >= (if (category == MediaCategory.AUDIO) MediaRepository.AUDIO_LIMIT else MediaRepository.DEFAULT_LIMIT)) " (первые)" else ""
     }
 
-    Column(Modifier.fillMaxSize()) {
+    // This nested route owns the remaining bottom navigation inset. Insets
+    // consumed by a parent hub bar stay consumed; inner actions add no duplicate.
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
         ScreenTopBar(
             title = section.title,
             subtitle = subtitle,

@@ -20,13 +20,15 @@ data class BrowserPrefs(
     val showHidden: Boolean = false,
 )
 
-/** Stable persisted identifiers; the approved blue graphite remains the default. */
+/** Stable persisted identifiers. Deep Ocean is the default when no valid explicit choice exists. */
 enum class NexusTheme(val title: String) {
     NEXUS_FLUID("Nexus Fluid"),
     OBSIDIAN("Obsidian · графит"),
     DEEP_OCEAN("Deep Ocean · тёмный петроль");
 
     companion object {
-        fun fromKey(key: String?): NexusTheme = entries.firstOrNull { it.name == key } ?: NEXUS_FLUID
+        val DEFAULT: NexusTheme = DEEP_OCEAN
+
+        fun fromKey(key: String?): NexusTheme = entries.firstOrNull { it.name == key } ?: DEFAULT
     }
 }

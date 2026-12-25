@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -259,18 +260,21 @@ private fun ActionPanel(title:String, subtitle:String, icon:ImageVector, modifie
     val label: @Composable ()->Unit = {
         Text(title, color=AppColors.TextPrimary, style=if (wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
             fontWeight=FontWeight.SemiBold)
-        Text(subtitle, color=AppColors.TextSecondary, style=MaterialTheme.typography.bodyMedium)
+        if (subtitle.isNotBlank()) {
+            Text(subtitle, color=AppColors.TextSecondary, style=MaterialTheme.typography.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
     if (compactRow) {
-        Row(area.heightIn(min=64.dp).padding(horizontal=14.dp,vertical=10.dp),
-            horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
-            Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(28.dp));Column(Modifier.weight(1f)){label()}
+        Row(area.heightIn(min=56.dp).padding(horizontal=12.dp,vertical=8.dp),
+            horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+            Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(24.dp));Column(Modifier.weight(1f)){label()}
         }
     } else {
-        Column(area.heightIn(min = if (dense) 94.dp else if (wide) 112.dp else 102.dp)
-            .padding(horizontal=if (dense) 13.dp else 15.dp,vertical=if (dense) 10.dp else 13.dp)) {
-            Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(if (wide && !dense) 33.dp else 28.dp))
-            Spacer(Modifier.height(if (wide && !dense) 12.dp else 8.dp));label()
+        Column(area.heightIn(min = if (dense) 84.dp else if (wide) 100.dp else 88.dp)
+            .padding(horizontal=if (dense) 12.dp else 14.dp,vertical=10.dp)) {
+            Icon(icon,null,tint=AppColors.Accent,modifier=Modifier.size(if (wide && !dense) 30.dp else 24.dp))
+            Spacer(Modifier.height(if (wide && !dense) 8.dp else 5.dp));label()
         }
     }
 }

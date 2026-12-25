@@ -49,10 +49,16 @@ fun Context.findActivity(): Activity? {
 
 /**
  * Фото с жестами: щипок — масштаб, двойное касание — ×2,5/обратно, перетаскивание при увеличении.
- * Без увеличения одиночный палец не перехватывается — им листаются соседние файлы.
+ * Без увеличения горизонталь листает соседние файлы; явный drag вниз закрывает текущий просмотр.
  */
 @Composable
-internal fun ZoomableImage(path: String, isCurrent: Boolean, onTap: () -> Unit) {
+internal fun ZoomableImage(
+    path: String,
+    isCurrent: Boolean,
+    dismissEnabled: Boolean = false,
+    onDismiss: (() -> Unit)? = null,
+    onTap: () -> Unit,
+) {
     val context = LocalContext.current
     val tap by rememberUpdatedState(onTap)
     var scale by remember { mutableFloatStateOf(1f) }
@@ -79,64 +85,72 @@ internal fun ZoomableImage(path: String, isCurrent: Boolean, onTap: () -> Unit) 
             .build()
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .onSizeChanged { size = it }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { tap() },
-                    onDoubleTap = { point ->
-                        if (scale > 1.05f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            val target = 2.5f
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            offset = clamp((center - point) * (target - 1f), target)
-                            scale = target
-                        }
-                    },
-                )
-            }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.count { it.pressed }
-                        // Один палец без увеличения — жест отдаётся перелистыванию.
-                        if (pressed >= 2 || scale > 1f) {
-                            val newScale = (scale * event.calculateZoom()).coerceIn(1f, 6f)
-                            offset = if (newScale <= 1f) Offset.Zero else clamp(offset + event.calculatePan(), newScale)
-                            scale = newScale
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
-            },
-        contentAlignment = Alignment.Center,
+    // Only the ordinary scale owns drag-down. Keep both existing photo
+    // gesture recognizers first in Main (pinch/pan and tap/double tap).
+    MediaDismissSurface(
+        enabled = dismissEnabled && isCurrent && scale <= 1.001f &&
+            kotlin.math.abs(offset.x) <= 0.5f && kotlin.math.abs(offset.y) <= 0.5f,
+        onDismiss = onDismiss,
     ) {
-        SubcomposeAsyncImage(
-            model = request,
-            contentDescription = File(path).name,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
+        Box(
+            Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                },
-            loading = {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            },
-            error = {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Не удалось открыть изображение", color = Color.White)
+                .onSizeChanged { size = it }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { tap() },
+                        onDoubleTap = { point ->
+                            if (scale > 1.05f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                val target = 2.5f
+                                val center = Offset(size.width / 2f, size.height / 2f)
+                                offset = clamp((center - point) * (target - 1f), target)
+                                scale = target
+                            }
+                        },
+                    )
                 }
-            },
-        )
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.count { it.pressed }
+                            // Один палец без увеличения — жест отдаётся перелистыванию.
+                            if (pressed >= 2 || scale > 1f) {
+                                val newScale = (scale * event.calculateZoom()).coerceIn(1f, 6f)
+                                offset = if (newScale <= 1f) Offset.Zero else clamp(offset + event.calculatePan(), newScale)
+                                scale = newScale
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            SubcomposeAsyncImage(
+                model = request,
+                contentDescription = File(path).name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    },
+                loading = {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                },
+                error = {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Не удалось открыть изображение", color = Color.White)
+                    }
+                },
+            )
+        }
     }
 }

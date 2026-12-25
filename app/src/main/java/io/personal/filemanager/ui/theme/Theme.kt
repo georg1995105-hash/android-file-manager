@@ -49,15 +49,15 @@ private val nexusSurfaces = mapOf(
         Color(0xFF40434C),
     ),
     NexusTheme.DEEP_OCEAN to NexusSurfaces(
-        Color(0xFF173A40), Color(0xFF091A1C), Color(0xFF254A50), Color(0xFF152F34),
-        Color(0xFF1D3D42), Color(0xFF214047), Color(0xFF477077), Color(0xFF365B60),
+        Color(0xFF16383E), Color(0xFF09191B), Color(0xFF24484E), Color(0xFF142E32),
+        Color(0xFF1C3B40), Color(0xFF203E45), Color(0xFF477077), Color(0xFF365B60),
         Color(0xFF31565F),
     ),
 )
 
 /** Direct draw/composition consumers observe the same palette as MaterialTheme. */
 object AppColors {
-    private var selectedTheme by mutableStateOf(NexusTheme.NEXUS_FLUID)
+    private var selectedTheme by mutableStateOf(NexusTheme.DEFAULT)
     internal val theme: NexusTheme get() = selectedTheme
     internal fun applyTheme(theme: NexusTheme) { selectedTheme = theme }
     private val colors get() = nexusSurfaces.getValue(selectedTheme)
@@ -161,7 +161,7 @@ private val typography = Typography(
 
 @Composable
 fun FileManagerTheme(content: @Composable () -> Unit) =
-    FileManagerTheme(NexusTheme.NEXUS_FLUID, content)
+    FileManagerTheme(NexusTheme.DEFAULT, content)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

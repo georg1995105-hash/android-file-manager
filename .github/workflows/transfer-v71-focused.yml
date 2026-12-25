@@ -1,0 +1,55 @@
+name: Transfer v71 focused exact signed manual QA (not OTA)
+on:
+  push:
+    tags: ['transfer-v71-manualqa-*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: transfer-v71-focused-manual-qa
+  cancel-in-progress: false
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Pin exact official signed old/new and same-build instrumentation (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: "28babb7b2459c969cf93e526ca1d61759c6d38c4"
+          CANDIDATE_RUN: "51840562117"
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/transfer-v71-qa/pin.py tools/transfer-v71-qa/upgrade.py
+          bash -n tools/transfer-v71-qa/device.sh
+          python3 tools/transfer-v71-qa/pin.py
+      - name: Enable KVM for the isolated AVD
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-nexus-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: One disposable API35 phone; real URI transfer, compact QR and signed in-place upgrade
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back virtualscene
+          script: bash tools/transfer-v71-qa/device.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Transfer-v71-focused-${{ github.sha }}
+          path: transfer-v71-evidence/
+          if-no-files-found: warn
+          retention-days: 7

@@ -7,6 +7,7 @@ import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.runtime.CompositionLocalProvider
 import io.personal.filemanager.ui.isTelevisionUi
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes
 import androidx.compose.ui.unit.dp
@@ -120,13 +121,18 @@ private val typography = Typography(
 @Composable
 fun FileManagerTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes) {
-        if (isTelevisionUi()) {
-            // Also cover standard Material controls and dialogs without bespoke TV outlines.
-            CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration(
-                color = Color.White,
-                rippleAlpha = RippleAlpha(draggedAlpha = 0.16f, focusedAlpha = 0.36f,
-                    hoveredAlpha = 0.08f, pressedAlpha = 0.16f),
-            ), content = content)
-        } else content()
+        // The root draws the background gradient rather than a Material Surface.
+        // Match its content color to the active scheme; nested Material surfaces/CTAs
+        // still supply their own content colors and television ripple behavior is unchanged.
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+            if (isTelevisionUi()) {
+                // Also cover standard Material controls and dialogs without bespoke TV outlines.
+                CompositionLocalProvider(LocalRippleConfiguration provides RippleConfiguration(
+                    color = Color.White,
+                    rippleAlpha = RippleAlpha(draggedAlpha = 0.16f, focusedAlpha = 0.36f,
+                        hoveredAlpha = 0.08f, pressedAlpha = 0.16f),
+                ), content = content)
+            } else content()
+        }
     }
 }

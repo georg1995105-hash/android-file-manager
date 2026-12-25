@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Black-box acceptance on a disposable Android emulator. All captures come from the installed APK."""
-import argparse, collections, hashlib, json, os, re, subprocess as sp, sys, time, urllib.request, xml.etree.ElementTree as ET
+import argparse, collections, hashlib, json, os, re, shlex, struct, tempfile, uuid, zlib, subprocess as sp, sys, time, urllib.request, xml.etree.ElementTree as ET
 from pathlib import Path
 P = argparse.ArgumentParser()
 P.add_argument("role", choices=["phone", "tablet-landscape", "tablet-portrait", "tv"])
@@ -111,17 +111,69 @@ def activate(opts):
     if tv:remote(opts);key(23)
     else:shell("input","tap",*center(target_for(v,n)))
     time.sleep(.25)
+def validate_png(png):
+    assert png[:8]==b"\x89PNG\r\n\x1a\n", "Non-PNG frame"
+    cursor=8;ihdr=False
+    while cursor+12<=len(png):
+        size=int.from_bytes(png[cursor:cursor+4],"big")
+        end=cursor+12+size
+        assert end<=len(png), "Truncated PNG chunk"
+        kind=png[cursor+4:cursor+8];payload=png[cursor+8:end-4]
+        assert zlib.crc32(kind+payload)&0xffffffff==int.from_bytes(png[end-4:end],"big"),"PNG CRC mismatch"
+        if not ihdr:
+            assert kind==b"IHDR" and size==13,"Missing PNG IHDR"
+            assert all(struct.unpack(">II",payload[:8])),"Invalid PNG dimensions"
+            ihdr=True
+        if kind==b"IEND":
+            assert size==0 and end==len(png),"Incomplete PNG termination"
+            return
+        cursor=end
+    raise AssertionError("Missing complete PNG IEND")
+
+def capture_png():
+    # Use the same reliable ADB Sync/file path as byte-transfer acceptance,
+    # not command stdout. Retry only transient capture errors, never bypass
+    # Android FLAG_SECURE on protected windows.
+    last=None
+    for _ in range(3):
+        device="/sdcard/Download/.nexus-shot-"+uuid.uuid4().hex+".png"
+        try:
+            with tempfile.TemporaryDirectory(prefix="nexus-capture-") as tmp:
+                path=Path(tmp)/"screenshot.png"
+                shell("screencap","-p",device)
+                sha=shell("sha256sum",device).split()[0].lower()
+                cmd(["adb","pull",device,str(path)],limit=45)
+                png=path.read_bytes()
+                assert hashlib.sha256(png).hexdigest()==sha,"Device screenshot file SHA mismatch"
+                validate_png(png)
+                return png
+        except (sp.SubprocessError,OSError,AssertionError,IndexError) as e:
+            last=e
+        finally:cmd(["adb","shell","rm","-f",device],check=False)
+        time.sleep(.25)
+    raise AssertionError(f"Unable to capture an original PNG after bounded retries: {last}")
+
 def snap(name):
     v=ui()
     if not any(n.get("package")==pkg for n in v.iter("node")):
         raise AssertionError("Expected app in foreground: "+name)
-    png=cmd(["adb","exec-out","screencap","-p"])
-    if png[:8]!=b"\x89PNG\r\n\x1a\n":raise AssertionError("Non-PNG frame")
+    png=capture_png()
     path=out/(name+".png");path.write_bytes(png)
     ET.ElementTree(v).write(out/(name+".xml"),encoding="utf-8",xml_declaration=True)
     images.append({"name":name,"file":path.name,"sha256":hashlib.sha256(png).hexdigest(),
                    "width":int.from_bytes(png[16:20],"big"),"height":int.from_bytes(png[20:24],"big")})
     return v
+
+def secure_vault_entry():
+    # VaultScreen intentionally sets WindowManager.FLAG_SECURE. Keep that
+    # protection, do not enter any secret, screenshot protected contents or
+    # substitute an invented screen. Prove the locked entry and Back by UI.
+    v,_=wait("PIN · 4 цифры")
+    assert matches(v,"Личный сейф")
+    assert matches(v,("Продолжить","Открыть")),"Missing actual vault entry action"
+    # Record only the non-secret, locked initial hierarchy; never a PIN/value.
+    ET.ElementTree(v).write(out/"vault-locked-entry.xml",encoding="utf-8",xml_declaration=True)
+
 def check(fn):
     try:fn();events.append({"check":fn.__name__,"status":"pass"})
     except Exception as exc:
@@ -224,7 +276,7 @@ def settings_view():
     v,_=wait(anchors[0]);points=[]
     for label in cats:
         points.append(center(category_control(v,label)))
-    w=int.from_bytes(cmd(["adb","exec-out","screencap","-p"])[16:20],"big")
+    w=int.from_bytes(capture_png()[16:20],"big")
     x=[t[0] for t in points];y=[t[1] for t in points]
     if a.role=="phone":
         assert x[1]>x[0] and x[3]>x[2] and max(abs(y[1]-y[0]),abs(y[3]-y[2]))<35 and y[2]>y[0],("phone 2x2",points)
@@ -242,23 +294,63 @@ def settings_view():
             for label,id in [("Анализ памяти","analysis"),("Корзина","trash")]:
                 activate(label);snap("storage-"+id);key(4);wait(anchors[i])
         if i==2:
-            activate(anchors[i]);snap("vault-entry");key(4);wait(anchors[i])
+            activate(anchors[i]);secure_vault_entry();key(4);wait(anchors[i])
+            issues.append("Vault locked entry and Back verified by UI; screenshot intentionally unavailable under app FLAG_SECURE, no device PIN entered")
+            events.append({"check":"vault-secure-locked-entry","status":"pass","evidence":"vault-locked-entry.xml","visualProof":"FLAG_SECURE; no PNG"})
 def back_to_links():
     key(4);wait("Ссылки")
+def ime_visible():
+    # InputMethodManagerService is authoritative when TV's native IME is the
+    # active window; UIAutomator on API 28 may dump the behind-IME hierarchy.
+    service=shell("dumpsys","input_method")
+    if re.search(r"\b(?:mInputShown|mIsInputViewShown)\s*=\s*true\b",service):return True
+    windows=shell("dumpsys","window","windows")
+    if re.search(r"mCurrentFocus=.*(?:InputMethod|inputmethod\.(?:tv|latin)|com\.google\.android\.inputmethod\.tv)",windows,re.I):return True
+    for block in re.split(r"(?m)^\s*Window #\d+",windows):
+        if not re.search(r"(?:\bty=INPUT_METHOD\b|\btype=2011\b|Window\{[^\n]* InputMethod\})",block):continue
+        if re.search(r"\bmHasSurface=true\b",block) and re.search(r"\b(?:isOnScreen|isVisible)=true\b",block):return True
+    return False
+
+def dismiss_ime_if_visible():
+    if not ime_visible():return False
+    key(4)
+    for _ in range(8):
+        if not ime_visible():return True
+        time.sleep(.25)
+    raise AssertionError("Native input method did not close after Back")
+
+def wait_link_editor(edit=False):
+    title="Изменить ссылку" if edit else "Новая ссылка"
+    for _ in range(6):
+        # Do not back out of dialog unless Android reports a shown IME.
+        if tv:dismiss_ime_if_visible()
+        v=ui()
+        fields=[n for n in v.iter("node") if n.get("class")=="android.widget.EditText" and visible(n)]
+        if matches(v,title) and len(fields)>=2:return v,fields
+        if not tv and matches(v,title) and matches(v,"Адрес (URL)") and len(fields)>=2:return v,fields
+        time.sleep(.35)
+    raise AssertionError("Link editor title or editable fields not accessible after confirmed IME handling: "+title)
+
 def create_link(url,title):
-    activate("Добавить ссылку");wait("Адрес (URL)");snap("links-dialog-"+title)
+    activate("Добавить ссылку")
+    v,fields=wait_link_editor()
+    snap("links-dialog-"+title)
     for idx,value in enumerate((url,title)):
-        v=ui();fields=[n for n in v.iter("node") if n.get("class")=="android.widget.EditText" and visible(n)]
-        assert len(fields)>=2,"No real link editor"
+        v,fields=wait_link_editor()
         if tv:
             label=("Адрес (URL)","Название")[idx]
-            # Form focus/link creation use real D-pad; actual text input is the AVD hardware keyboard.
             current=focus(v)
             if current is None or not hit(current,fields[idx]):
-                remote(label)
-        else:shell("input","tap",*center(fields[idx]))
+                # Navigate the actual D-pad focus graph to the editable field.
+                remote(label,target_box=bounds(fields[idx]))
+            if not ime_visible():key(23)
+        else:
+            shell("input","tap",*center(fields[idx]))
         shell("input","text",value);time.sleep(.35)
-        if "mInputShown=true" in shell("dumpsys","input_method") or "mIsInputViewShown=true" in shell("dumpsys","input_method"):key(4)
+        dismiss_ime_if_visible()
+        v,fields=wait_link_editor()
+        assert value in fields[idx].get("text",""),"Typed value not present in the real link editor: "+("URL" if idx==0 else "Title")
+    snap("links-edited-"+title)
     activate("Сохранить");v,link=wait(title);snap("links-saved-"+title)
 
 def links_view():
@@ -273,29 +365,69 @@ def links_view():
     if tv:
         before=remote(title);key(23);time.sleep(1)
         fg=shell("dumpsys","activity","activities")
-        external=next((l for l in fg.splitlines() if re.search(r'(?:mResumedActivity|topResumedActivity|ResumedActivity):?=',l)), "")
+        external=next((l for l in fg.splitlines() if re.search(r'(?:mResumedActivity|topResumedActivity|ResumedActivity)\s*[:=]',l)), "")
         # Do not mistake resolver or no browser for a successful external round trip.
         if pkg in external or not external or re.search(r'ResolverActivity|ChooserActivity',external):
+            if re.search(r'ResolverActivity|ChooserActivity',external):key(4);wait(title)
             issues.append("TV external browser round-trip unverified (no confirmed launched browser); no replacement APK was installed")
         else:
             key(4);v,n=wait(title);f=focus(v)
             assert f is not None and hit(f,target_for(v,n)), "Back lost saved-link focus"
             snap("links-tv-back")
-        activate("Действия");wait("Изменить");snap("links-menu");activate("Изменить");wait("Адрес (URL)");key(4);wait(title)
+        activate("Действия");wait("Изменить");snap("links-menu")
+        activate("Изменить");wait_link_editor(edit=True);snap("links-edit-existing")
+        dismiss_ime_if_visible()
+        key(4);v,n=wait(title)
+        assert not matches(v,"Изменить ссылку"),"Back did not close link editor"
+        f=focus(v);assert f is not None and hit(f,target_for(v,n)),"Back lost focus of edited link"
+        snap("links-edit-back")
     launch();nav("Ссылки");wait(title);snap("links-after-restart")
+def read_device_binary(path,expected):
+    """Check device bytes and use ADB's file transport (not remote command stdout)."""
+    quoted=shlex.quote(path)
+    reported_hash=shell("sha256sum",quoted).split()[0].lower()
+    reported_size=int(shell("stat","-c","%s",quoted))
+    with tempfile.TemporaryDirectory(prefix="nexus-received-") as tmp:
+        target=Path(tmp)/"pulled.bin"
+        cmd(["adb","pull",path,str(target)],limit=45)
+        actual=target.read_bytes()
+    expected_hash=hashlib.sha256(expected).hexdigest()
+    pulled_hash=hashlib.sha256(actual).hexdigest()
+    assert reported_size==len(expected) and reported_hash==expected_hash and actual==expected, (
+        f"Device file byte mismatch: expected(size={len(expected)},sha256={expected_hash}); "
+        f"device(size={reported_size},sha256={reported_hash}); "
+        f"ADB pull(size={len(actual)},sha256={pulled_hash})"
+    )
+    return actual
+def check_adb_binary_transport(payload):
+    """Independent disposable fixture: distinguish ADB stdout corruption from file transfer."""
+    device_path="/sdcard/Download/.nexus-binary-channel-"+a.role+".bin"
+    with tempfile.TemporaryDirectory(prefix="nexus-adb-reference-") as tmp:
+        src=Path(tmp)/"fixture.bin"
+        src.write_bytes(payload)
+        cmd(["adb","push",str(src),device_path])
+        try:
+            read_device_binary(device_path,payload)
+            legacy=cmd(["adb","exec-out","cat",device_path],check=False)
+            events.append({"check":"adb-binary-reference","status":"pass",
+                "size":len(payload),"sha256":hashlib.sha256(payload).hexdigest(),
+                "execOutByteMatch":legacy==payload,"execOutSize":len(legacy),
+                "execOutSha256":hashlib.sha256(legacy).hexdigest()})
+        finally:shell("rm","-f",device_path)
 def transfer_view():
-    launch();nav("Передача");v,_=wait("Приём файлов")
+    launch();nav("Передача");v,_=wait(("Включить передачу","Остановить передачу") if a.seed_vc67 else "Приём файлов")
     snap("transfer-initial")
     if matches(v,"Включить передачу"):activate("Включить передачу")
     for i in range(12):
         v=ui()
         if matches(v,"QR подключения"):break
         time.sleep(.5)
-    assert matches(v,"Приём включён") and matches(v,"QR подключения"),"No active receiver/QR"
+    assert matches(v,"Остановить передачу" if a.seed_vc67 else "Приём включён") and matches(v,"QR подключения"),"No active receiver/QR"
     links=[z for n in v.iter("node") for z in words(n) if re.search(r'https?://',z)]
     urls=[z for l in links for z in re.findall(r'https?://[^\s;,]+',l)]
     assert urls, "Visible transfer URL absent"
     from urllib.parse import urlparse
+    fixture_name="nexus-fixture-"+("phone-vc67-before" if a.seed_vc67 else a.role)+".bin"
     p=urlparse(urls[0]);assert p.hostname and p.port and p.scheme in ("http","https")
     v=snap("transfer-enabled")
     b=bounds(matches(v,"QR подключения")[0]);t=os.environ["RUNNER_TEMP"]
@@ -329,7 +461,8 @@ def transfer_view():
             assert token, "Receiver did not approve browser"
             batch=request("POST","/batch")["id"]
             payload=bytes(i%251 for i in range(32017))
-            filename="nexus-fixture-"+a.role+".bin"
+            check_adb_binary_transport(payload)
+            filename=fixture_name
             fid=request("POST","/offer",{"name":filename,"size":len(payload),"batch":batch})["id"]
             assert request("PUT","/upload/"+fid,payload,{"X-Offset":"0"})["offset"]==len(payload)
             request("POST","/upload/"+fid)
@@ -337,24 +470,58 @@ def transfer_view():
             hits=cmd(["adb","shell","find","/sdcard/","-type","f","-name",filename],check=False).decode().splitlines()
             hits=[h.strip() for h in hits if h.strip().startswith("/sdcard/") and h.strip().endswith("/"+filename)]
             assert len(hits)==1, "Exactly one received fixture required: "+filename
-            import shlex
-            actual=cmd(["adb","exec-out","cat",shlex.quote(hits[0])])
-            assert payload==actual, "Received bytes differ from sent disposable file"
+            received_path=hits[0]
+            actual=read_device_binary(received_path,payload)
             events.append({"check":"receiver-approved-exact-bytes","status":"pass","bytes":len(actual),"sha256":hashlib.sha256(actual).hexdigest()})
         finally:cmd(["adb","forward","--remove","tcp:"+fwd])
 
+    # A real committed receipt must be present in actual transfer history.
+    activate("~История (")
+    v,_=wait("История передачи")
+    for _ in range(4):
+        if any(s.endswith("/"+fixture_name) for n in v.iter("node") for s in words(n)):break
+        v=ui()
+    assert any(s.endswith("/"+fixture_name) for n in v.iter("node") for s in words(n)), "Received fixture absent from transfer history"
+    snap("transfer-history")
+    key(4);v,n=wait("~История (")
+    assert not matches(v,"История передачи"),"Back did not close transfer history"
+    if tv:
+        f=focus(v);assert f is not None and hit(f,target_for(v,n)),"Back lost focus of transfer history action"
     for title,suffix in [("Полученные файлы","received")]:
-        activate(title);wait("nexus-fixture-"+a.role+".bin");snap("transfer-"+suffix);key(4)
-    wait("Остановить передачу");activate("Остановить передачу");wait("Приём выключен");snap("transfer-disabled")
+        activate(title);wait(fixture_name);snap("transfer-"+suffix);key(4)
+    if tv:
+        # Navigate to lower receive controls and back, actual remote-only.
+        activate("Сменить папку");wait("Папка приёма");snap("transfer-folder-dialog")
+        activate("Отмена")
+        activate("Сведения о безопасности");wait("Скрыть сведения о безопасности");snap("transfer-security-details")
+        activate("Скрыть сведения о безопасности")
+        # Cross-pane D-pad: select the exact disposable file from local storage.
+        activate("Выбрать файлы");wait("Файлы для отправки");snap("transfer-file-picker")
+        activate("Встроенная память")
+        relative=Path(received_path).relative_to("/sdcard")
+        for part in relative.parts[:-1]:activate("Папка · "+part)
+        activate(fixture_name);wait("✓ "+fixture_name);snap("transfer-file-selected")
+        activate("Выбрать (1)");wait("Выбрано: 1");snap("transfer-ready-to-send")
+        activate("Очистить")
+        activate("Ввести адрес")
+        dismiss_ime_if_visible()
+        wait("Адрес с экрана другого устройства");snap("transfer-manual-address")
+        activate("Скрыть ввод адреса")
+    activate("Остановить передачу");wait("Включить передачу" if a.seed_vc67 else "Приём выключен");snap("transfer-disabled")
 def shell_forward(port):
     b=cmd(["adb","forward","tcp:0","tcp:"+str(port)]).decode().strip()
     if not b.isdecimal():raise AssertionError("AVD port allocation failed")
     return b
 if a.seed_vc67:
     check(seed_vc67)
+    check(transfer_view)
 else:
     for fn in (home_view,nested_storage,settings_view,links_view,transfer_view):check(fn)
     if a.role=="phone":check(verify_upgrade)
+    def extra_route_suite():
+        from extra_routes import run_extra_routes
+        run_extra_routes(globals())
+    check(extra_route_suite)
 manifest={"device":("phone-vc67-before" if a.seed_vc67 else a.role),"deviceType":"Android emulator","sourceSha":os.environ["NEXUS_SOURCE_SHA"],"apkSha256":os.environ["NEXUS_APK_SHA"],"api":shell("getprop","ro.build.version.sdk"),"model":shell("getprop","ro.product.model"),"density":shell("wm","density"),"size":shell("wm","size"),"checks":events,"screens":images,"limitations":issues}
 (out/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
 for e in events: print(e)

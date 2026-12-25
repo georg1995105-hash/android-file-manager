@@ -18,7 +18,7 @@ if [[ "$role" == phone ]]; then
   printf 'Nexus vc67 disposable, preserve these bytes.\n' > "$RUNNER_TEMP/nexus-vc67-fixture.txt"
   adb push "$RUNNER_TEMP/nexus-vc67-fixture.txt" /sdcard/Download/nexus-vc67-fixture.txt
   NEXUS_SOURCE_SHA=53a4422a051fcf27ed41d26ff31402e3f59d24c3 NEXUS_APK_SHA="$oldsha" \
-    python3 tools/nexus-qa/visual.py phone nexus-evidence/phone-vc67-before --seed-vc67
+    python3 tools/nexus-qa/visual.py phone nexus-evidence/phone-vc67-before --seed-vc67 || failed=1
 fi
 adb install -g -r "$apk"
 # Only emulator-owned synthetic fixtures; no Google identity or personal files.

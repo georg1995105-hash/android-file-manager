@@ -163,7 +163,9 @@ fun TransferScreen(incomingShared:List<Uri> = emptyList(), onSharedConsumed:()->
     }
 
     val paneState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    BoxWithConstraints(Modifier.fillMaxSize().testTag("transfer.screen")) {
+    // Transfer owns its heading rather than using ScreenTopBar. Respect the same top
+    // inset before either pane is measured; already consumed insets are not applied again.
+    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().testTag("transfer.screen")) {
         val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val wide = (isTv || landscape) && maxWidth >= 640.dp
         // Single scroll owner on narrow screens. A long peer list must not push the receiver
@@ -229,7 +231,7 @@ private fun TransferPane(
     Column(
         Modifier.fillMaxWidth().testTag(tag).clip(shape)
             .background(AppColors.MatteCard)
-            .border(1.dp, AppColors.CardBorder, shape)
+            .border(1.dp, AppColors.CardBorder.copy(alpha = 0.58f), shape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

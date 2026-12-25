@@ -303,7 +303,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                     ) { entry ->
                         val id = entry.arguments?.getString("id")?.let(SectionId::fromKey) ?: SectionId.FILES
                         if (id == SectionId.TRANSFER) io.personal.filemanager.ui.transfer.TransferScreen(incomingShared, onSharedConsumed)
-                        else SectionScreen(id)
+                        else SectionScreen(id, showBack = id != SectionId.LINKS || nav.previousBackStackEntry?.destination?.route != Routes.HOME)
                     }
                     composable(Routes.SEARCH) { SearchScreen() }
                     composable(
@@ -384,7 +384,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
 }
 
 @Composable
-private fun SectionScreen(id: SectionId) {
+private fun SectionScreen(id: SectionId, showBack: Boolean = true) {
     val storage = appContainer().storage
     when (id) {
         SectionId.TRANSFER -> io.personal.filemanager.ui.transfer.TransferScreen()
@@ -398,7 +398,7 @@ private fun SectionScreen(id: SectionId) {
         SectionId.ARCHIVES -> MediaListScreen(id, MediaCategory.ARCHIVES)
         SectionId.APPS -> AppsScreen()
         SectionId.NOTES -> NotesScreen()
-        SectionId.LINKS -> LinksScreen()
+        SectionId.LINKS -> LinksScreen(showBack = showBack)
         SectionId.FAVORITES -> FavoritesScreen()
     }
 }

@@ -1,5 +1,6 @@
 package io.personal.filemanager.ui.settings
 
+import androidx.compose.ui.platform.testTag
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,10 +36,10 @@ import io.personal.filemanager.ui.components.tvRemoteFocus
 import kotlinx.coroutines.launch
 
 internal enum class NexusSettingsCategory(val label: String, val icon: ImageVector) {
-    APP("Приложение", Icons.Outlined.Apps),
-    STORAGE("Хранилище", Icons.Outlined.Storage),
-    SECURITY("Безопасность", Icons.Outlined.Lock),
-    APPEARANCE("Внешний вид", Icons.Outlined.Palette)
+    APP("Приложение", Icons.Outlined.Widgets),
+    STORAGE("Хранилище", Icons.Outlined.FolderOpen),
+    SECURITY("Безопасность", Icons.Outlined.Shield),
+    APPEARANCE("Внешний вид", Icons.Outlined.Tune)
 }
 
 /** The routes, preferences and repositories are shared. Only the arrangement changes. */
@@ -153,7 +154,7 @@ private fun SettingsCategoryButton(item: NexusSettingsCategory, selected: Boolea
     val shape = RoundedCornerShape(14.dp)
     Row(modifier.clip(shape).background(if (selected) colors.secondaryContainer else colors.surfaceVariant)
         .border(1.dp, if (selected) colors.primary.copy(alpha = .60f) else colors.outlineVariant.copy(alpha = .65f), shape)
-        .tvRemoteFocus(shape).selectable(selected = selected, role = Role.Tab, onClick = onSelect)
+        .tvRemoteFocus(shape).testTag("nexus_settings_" + item.name.lowercase()).selectable(selected = selected, role = Role.Tab, onClick = onSelect)
         .heightIn(min = 50.dp).padding(horizontal = 10.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(item.icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = colors.primary)

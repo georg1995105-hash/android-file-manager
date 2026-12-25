@@ -1,5 +1,15 @@
 package io.personal.filemanager.ui.personal
 
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.widthIn
 import android.content.res.Configuration
 import android.view.ViewTreeObserver
 import io.personal.filemanager.ui.components.card
@@ -104,7 +114,7 @@ import java.io.File
 
 /** Ссылки: название, URL, заметка; поиск, открытие в браузере, копирование, отправка, экспорт. */
 @Composable
-fun LinksScreen() {
+fun LinksScreen(showBack: Boolean = true) {
     val navigator = LocalNavigator.current
     val context = LocalContext.current
     val container = appContainer()
@@ -123,6 +133,15 @@ fun LinksScreen() {
     val wide = isTv || configuration.screenWidthDp >= 720
     // Only keep requesters for composed items, never the entire personal collection.
     val rowFocus = remember { mutableMapOf<Long, FocusRequester>() }
+    val addFocus = remember { FocusRequester() }
+    var returnFromEditor by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(returnFromEditor, editing) {
+        val id = returnFromEditor ?: return@LaunchedEffect
+        if (!isTv || editing != null) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { (rowFocus[id] ?: addFocus).requestFocus() }
+        returnFromEditor = null
+    }
     var openedWithRemote by rememberSaveable { mutableStateOf<Long?>(null) }
     val view = LocalView.current
     if (isTv) DisposableEffect(view) {
@@ -146,10 +165,10 @@ fun LinksScreen() {
         ScreenTopBar(
             title = "Ссылки",
             subtitle = list?.let { "Всего: ${it.size}" },
-            onBack = { navigator.back() },
+            onBack = if (showBack) ({ navigator.back() }) else null,
             actions = {
                 if (!list.isNullOrEmpty()) {
-                    TextButton(onClick = {
+                    TextButton(modifier = Modifier.tvRemoteFocus(), onClick = {
                         scope.launch {
                             runCatching { exportLinks(container, list) }
                                 .onSuccess { FileActions.toast(context, "Экспортировано: Загрузки/${it.name}") }
@@ -167,6 +186,7 @@ fun LinksScreen() {
                     IconButton(onClick = { topMenu = true }, modifier = Modifier.tvRemoteFocus()) { Icon(Icons.Filled.MoreVert, contentDescription = "Меню") }
                     DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
                         DropdownMenuItem(
+                            modifier = Modifier.tvRemoteFocus(),
                             text = { Text(if (iconsOn) "Не загружать значки сайтов" else "Загружать значки сайтов") },
                             onClick = { topMenu = false; scope.launch { container.settings.setLinkIcons(!iconsOn) } },
                         )
@@ -191,16 +211,18 @@ fun LinksScreen() {
                     placeholder = { Text("Поиск ссылок") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     trailingIcon = {
-                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, contentDescription = "Очистить") }
+                        if (query.isNotEmpty()) IconButton(modifier = Modifier.tvRemoteFocus(), onClick = { query = "" }) { Icon(Icons.Filled.Close, contentDescription = "Очистить") }
                     },
                     shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = AppColors.Card, unfocusedContainerColor = AppColors.Card),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).tvRemoteFocus(RoundedCornerShape(18.dp)),
                 )
                 Spacer(Modifier.width(8.dp))
-                IconButton(onClick = { editing = newLink() }, modifier = Modifier.tvRemoteFocus()) {
-                    Icon(Icons.Filled.Add, contentDescription = "Добавить ссылку", tint = AppColors.Accent)
-                }
+                LinksAddAction(
+                    withText = wide,
+                    modifier = Modifier.focusRequester(addFocus),
+                    onClick = { editing = newLink() }
+                )
             }
         }
         Column(Modifier.fillMaxWidth().weight(1f)) {
@@ -211,7 +233,8 @@ fun LinksScreen() {
                     "Ссылок пока нет",
                     "Ссылки хранятся только на этом устройстве и открываются в установленном браузере. Приложение обращается к сайту " +
                         "ссылки только за его значком (по HTTPS, без передачи других данных); это можно выключить в меню.",
-                    action = { Button(onClick = { editing = newLink() }) { Text("Добавить ссылку") } },
+                    action = { LinksAddAction(withText = true, modifier = Modifier.focusRequester(addFocus),
+                        onClick = { editing = newLink() }) },
                 )
                 filtered.isEmpty() -> EmptyState(Icons.Filled.Search, "Ничего не найдено", "Измените запрос.")
                 grid -> LazyVerticalGrid(
@@ -270,12 +293,14 @@ fun LinksScreen() {
     editing?.let { link ->
         LinkDialog(
             initial = link,
-            onDismiss = { editing = null },
+            isTv = isTv,
+            onDismiss = { if (isTv) returnFromEditor = link.id; editing = null },
             onSave = { title, url, note ->
                 val now = System.currentTimeMillis()
                 scope.launch {
                     container.personal.saveLink(link.copy(title = title, url = url, note = note, created = if (link.id == 0L) now else link.created, updated = now))
                 }
+                if (isTv) returnFromEditor = link.id
                 editing = null
             },
         )
@@ -286,14 +311,34 @@ fun LinksScreen() {
             title = { Text("Удалить ссылку?") },
             text = { Text(link.title.ifBlank { link.url }) },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.tvRemoteFocus(), onClick = {
                     scope.launch { container.personal.deleteLink(link.id) }
                     deleting = null
                 }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Отмена") } },
+            dismissButton = { TextButton(modifier = Modifier.tvRemoteFocus(), onClick = { deleting = null }) { Text("Отмена") } },
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         )
+    }
+}
+
+/** One CTA, identical in the empty and populated collection. Keep the compact phone row. */
+@Composable
+private fun LinksAddAction(withText: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 56.dp).widthIn(min = 56.dp)
+            .testTag("nexus_links_add").tvRemoteFocus(shape).background(AppColors.IceAction, shape),
+        shape = shape,
+        contentPadding = PaddingValues(horizontal = if (withText) 14.dp else 12.dp, vertical = 10.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onPrimary),
+    ) {
+        Icon(Icons.Outlined.Add, contentDescription = if (withText) null else "Добавить ссылку", modifier = Modifier.size(24.dp))
+        if (withText) {
+            Spacer(Modifier.width(6.dp))
+            Text("Добавить ссылку", style = MaterialTheme.typography.labelLarge)
+        }
     }
 }
 
@@ -315,21 +360,21 @@ private fun LinkMenu(link: Link, onOpen: () -> Unit, onEdit: () -> Unit, onDelet
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.tvRemoteFocus()) { Icon(Icons.Filled.MoreVert, contentDescription = "Действия") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text("Открыть в браузере") }, onClick = { open = false; onOpen() })
-            DropdownMenuItem(text = { Text("Копировать адрес") }, onClick = {
+            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Открыть в браузере") }, onClick = { open = false; onOpen() })
+            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Копировать адрес") }, onClick = {
                 open = false
                 context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(link.title, link.url))
                 FileActions.toast(context, "Адрес скопирован")
             })
-            DropdownMenuItem(text = { Text("Поделиться") }, onClick = {
+            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Поделиться") }, onClick = {
                 open = false
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_SUBJECT, link.title)
                     .putExtra(Intent.EXTRA_TEXT, link.url)
                 context.startActivity(Intent.createChooser(send, "Поделиться ссылкой").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             })
-            DropdownMenuItem(text = { Text("Изменить") }, onClick = { open = false; onEdit() })
-            DropdownMenuItem(text = { Text("Удалить", color = MaterialTheme.colorScheme.error) }, onClick = { open = false; onDelete() })
+            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Изменить") }, onClick = { open = false; onEdit() })
+            DropdownMenuItem(modifier = Modifier.tvRemoteFocus(), text = { Text("Удалить", color = MaterialTheme.colorScheme.error) }, onClick = { open = false; onDelete() })
         }
     }
 }
@@ -353,30 +398,72 @@ private fun launchSavedLink(context: android.content.Context, url: String): Bool
 }
 
 @Composable
-private fun LinkDialog(initial: Link, onDismiss: () -> Unit, onSave: (title: String, url: String, note: String) -> Unit) {
+private fun LinkDialog(initial: Link, isTv: Boolean, onDismiss: () -> Unit, onSave: (title: String, url: String, note: String) -> Unit) {
     var title by remember { mutableStateOf(initial.title) }
     var url by remember { mutableStateOf(initial.url) }
     var note by remember { mutableStateOf(initial.note) }
     val normalized = LinkRules.normalize(url)
+    val addressFocus = remember { FocusRequester() }
+    val titleFocus = remember { FocusRequester() }
+    val noteFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    val saveFocus = remember { FocusRequester() }
+    // The IME remains Android's native keyboard. On TV, move between genuine text fields and
+    // both dialog actions, rather than relying on touch or an overlay focus target.
+    LaunchedEffect(initial.id, isTv) {
+        if (isTv) {
+            withFrameNanos { }
+            runCatching { addressFocus.requestFocus() }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial.id == 0L) "Новая ссылка" else "Изменить ссылку") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = url, onValueChange = { url = it }, singleLine = true, label = { Text("Адрес (URL)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { titleFocus.requestFocus() }),
                     isError = url.isNotBlank() && normalized == null,
                     supportingText = { if (url.isNotBlank() && normalized == null) Text("Нужен адрес http(s)://…") },
+                    modifier = Modifier.fillMaxWidth().focusRequester(addressFocus).tvRemoteFocus()
+                        .focusProperties { down = titleFocus }
+                        .testTag("nexus_link_address")
                 )
-                OutlinedTextField(value = title, onValueChange = { title = it }, singleLine = true, label = { Text("Название") })
-                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Заметка (необязательно)") }, maxLines = 4)
+                OutlinedTextField(
+                    value = title, onValueChange = { title = it }, singleLine = true, label = { Text("Название") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { noteFocus.requestFocus() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(titleFocus).tvRemoteFocus()
+                        .focusProperties { up = addressFocus; down = noteFocus }
+                        .testTag("nexus_link_title")
+                )
+                OutlinedTextField(
+                    value = note, onValueChange = { note = it }, label = { Text("Заметка (необязательно)") }, maxLines = 4,
+                    modifier = Modifier.fillMaxWidth().focusRequester(noteFocus).tvRemoteFocus()
+                        .focusProperties { up = titleFocus; down = if (normalized != null) saveFocus else cancelFocus }
+                        .testTag("nexus_link_note")
+                )
             }
         },
         confirmButton = {
-            TextButton(enabled = normalized != null, onClick = { normalized?.let { onSave(title.trim(), it, note.trim()) } }) { Text("Сохранить") }
+            TextButton(
+                enabled = normalized != null,
+                modifier = Modifier.focusRequester(saveFocus).tvRemoteFocus()
+                    .focusProperties { up = noteFocus; left = cancelFocus }
+                    .testTag("nexus_link_save"),
+                onClick = { normalized?.let { onSave(title.trim(), it, note.trim()) } }
+            ) { Text("Сохранить") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+        dismissButton = {
+            TextButton(
+                modifier = Modifier.focusRequester(cancelFocus).tvRemoteFocus()
+                    .focusProperties { up = noteFocus; if (normalized != null) right = saveFocus }
+                    .testTag("nexus_link_cancel"),
+                onClick = onDismiss
+            ) { Text("Отмена") }
+        },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     )
 }

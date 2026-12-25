@@ -13,6 +13,8 @@ import io.personal.filemanager.ui.components.tvRemoteFocus
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -66,10 +68,10 @@ private val Blue = Color(0xFF4D9DFF)
 private val Panel = Color(0xFF242D3D)
 
 internal enum class HubTab(val label: String, val icon: ImageVector, val route: String) {
-    STORAGE("Хранилище", Icons.Filled.Storage, Routes.HOME),
-    TRANSFER("Передача", Icons.Filled.SwapHoriz, Routes.section(SectionId.TRANSFER)),
-    LINKS("Ссылки", Icons.Filled.Link, Routes.section(SectionId.LINKS)),
-    SETTINGS("Настройки", Icons.Filled.Settings, Routes.HUB_SETTINGS),
+    STORAGE("Хранилище", Icons.Outlined.Storage, Routes.HOME),
+    TRANSFER("Передача", Icons.Outlined.SwapHoriz, Routes.section(SectionId.TRANSFER)),
+    LINKS("Ссылки", Icons.Outlined.Link, Routes.section(SectionId.LINKS)),
+    SETTINGS("Настройки", Icons.Outlined.Settings, Routes.HUB_SETTINGS),
 }
 
 @Composable
@@ -77,7 +79,7 @@ internal fun HubNavigation(current: HubTab?, side: Boolean, onSelect: (HubTab) -
     val tv = isTelevisionUi()
     val shell = RoundedCornerShape(if (side) 22.dp else 28.dp)
     val panel = Modifier.clip(shell).background(AppColors.Navigation)
-        .border(1.dp, AppColors.Accent.copy(alpha = 0.21f), shell)
+        .border(1.dp, AppColors.Accent.copy(alpha = 0.14f), shell)
     when {
         tv -> Box(
             Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 24.dp, vertical = 6.dp),
@@ -89,7 +91,7 @@ internal fun HubNavigation(current: HubTab?, side: Boolean, onSelect: (HubTab) -
             }
         }
         side -> Column(
-            Modifier.width(112.dp).fillMaxHeight().statusBarsPadding().navigationBarsPadding()
+            Modifier.width(112.dp).statusBarsPadding().navigationBarsPadding()
                 .padding(start = 8.dp, top = 8.dp, end = 4.dp, bottom = 8.dp).then(panel)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -112,13 +114,14 @@ private fun HubNavItem(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(if (horizontal) 20.dp else 16.dp)
-    val bg = when { focused -> AppColors.ActionStart; selected -> AppColors.AccentContainer; else -> Color.Transparent }
-    val fg = when { focused -> AppColors.Background; selected -> AppColors.TextPrimary; else -> AppColors.TextSecondary }
+    val bg = if (focused || selected) AppColors.AccentContainer else Color.Transparent
+    val fg = if (focused || selected) AppColors.TextPrimary else AppColors.TextSecondary
+    val navInteraction = remember { MutableInteractionSource() }
     val font = if (tv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium
     Box(modifier.heightIn(min = if (tv) 52.dp else 54.dp).testTag("hub-tab-${tab.name}")
         .onFocusChanged { focused = it.isFocused }.clip(shape).background(bg)
-        .tvFocusOutline(focused, shape, AppColors.TextPrimary)
-        .clickable(role = Role.Tab) { onSelect(tab) }.semantics { this.selected = selected }
+        .tvFocusOutline(focused, shape, AppColors.ActionStart)
+        .clickable(interactionSource = navInteraction, indication = if (tv) null else LocalIndication.current, role = Role.Tab) { onSelect(tab) }.semantics { this.selected = selected }
         .padding(horizontal = 2.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center) {
         if (horizontal) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -148,7 +151,9 @@ internal fun HubHome() {
     val storagePath = container.storage.rootPath
     val storageStats by produceState<Pair<Long, Long>?>(null, storagePath, revision, opsVersion) {
         value = withContext(Dispatchers.IO) {
-            runCatching { android.os.StatFs(storagePath).let { it.totalBytes to it.availableBytes } }.getOrNull()
+            // Report the same Android internal volume as HomeViewModel / device settings.
+            // Transfer capacity is separate and still uses the actual receive directory.
+            runCatching { container.storage.internalStorage().let { it.totalBytes to it.freeBytes } }.getOrNull()
         }
     }
     val receivedSummary by produceState<Pair<Int, Long>?>(null, transfer.message, opsVersion, revision) {
@@ -216,7 +221,7 @@ internal fun HubHome() {
                                 .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SiteIcon(link.url, iconsOn, true)
-                                Text(link.title.ifBlank { link.url }, maxLines = 2,
+                                Text(link.title.ifBlank { link.url }, color = AppColors.TextPrimary, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
@@ -308,7 +313,7 @@ private fun HubDeleteButton(name:String,onClick:()->Unit) {
     var focused by remember { mutableStateOf(false) }
     IconButton(onClick=onClick,modifier=Modifier.onFocusChanged { focused=it.isFocused }
         .tvFocusOutline(focused, RoundedCornerShape(10.dp), Blue)) {
-        Icon(Icons.Filled.Delete,"Удалить «$name»")
+        Icon(Icons.Filled.Delete,"Удалить «$name»", tint = AppColors.Accent)
     }
 }
 

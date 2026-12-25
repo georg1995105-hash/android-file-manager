@@ -1,5 +1,9 @@
 package io.personal.filemanager.ui.hub
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.*
@@ -34,6 +38,24 @@ class NexusStorageDashboardTest {
         compose.onNode(hasText("Личное облако") and hasClickAction()).performScrollTo().performClick()
         compose.runOnIdle { assertEquals("drive", route) }
         compose.onNodeWithText("Документ.txt").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun phoneCardsHaveEqualHeightWhenOneWraps() {
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.width(360.dp)) {
+                    StorageDashboard(false, 1024L to 256L, "Пока нет полученных файлов",
+                        onFiles = {}, onSend = {}, onReceive = {}, onCloud = {}, onSearch = {},
+                        recent = { Text("Документ.txt") }, extra = {})
+                }
+            }
+        }
+        val received = compose.onNodeWithTag("nexus-storage-received")
+        received.performScrollTo()
+        val r = received.fetchSemanticsNode().boundsInRoot
+        val c = compose.onNodeWithTag("nexus-storage-cloud").fetchSemanticsNode().boundsInRoot
+        assertEquals(r.top, c.top, 1f)
+        assertEquals(r.bottom, c.bottom, 1f)
     }
 
     @Test fun unknownStorageIsNotRenderedAsZero() {

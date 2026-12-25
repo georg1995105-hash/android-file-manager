@@ -1,6 +1,7 @@
 package io.personal.filemanager.ui.home
 
 import io.personal.filemanager.ui.components.tvFocusOutline
+import io.personal.filemanager.ui.components.tvRemoteFocus
 
 import androidx.compose.material3.LocalContentColor
 import io.personal.filemanager.core.TileLayout
@@ -34,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
@@ -250,13 +252,17 @@ private fun HomeHeader() {
             .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Мои файлы", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-        IconButton(onClick = { navigator.openSearch() }) {
-            Icon(Icons.Filled.Search, contentDescription = "Поиск")
+        IconButton(onClick = { navigator.back() }, modifier = Modifier.tvRemoteFocus()) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = AppColors.Accent)
+        }
+        Text("Мои файлы", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f),
+            color = AppColors.TextPrimary)
+        IconButton(onClick = { navigator.openSearch() }, modifier = Modifier.tvRemoteFocus()) {
+            Icon(Icons.Filled.Search, contentDescription = "Поиск", tint = AppColors.Accent)
         }
         Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Меню")
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.tvRemoteFocus()) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "Меню", tint = AppColors.Accent)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
@@ -386,6 +392,7 @@ private fun ConfigureButton(onClick: () -> Unit) {
         Icon(
             Icons.Filled.Edit,
             contentDescription = "Настроить разделы",
+            tint = AppColors.Accent,
             modifier = Modifier.size(20.dp),
         )
     }

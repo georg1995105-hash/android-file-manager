@@ -168,10 +168,13 @@ internal fun dragSelectionResult(
 }
 
 /** Какая дата показывается в строке файла. */
-enum class DateShown { MODIFIED, ADDED }
+enum class DateShown { MODIFIED, ADDED, RECENT }
 
-fun FileEntry.shownDate(mode: DateShown): Long =
-    if (mode == DateShown.ADDED) dateAdded ?: lastModified else lastModified
+fun FileEntry.shownDate(mode: DateShown): Long = when (mode) {
+    DateShown.MODIFIED -> lastModified
+    DateShown.ADDED -> dateAdded ?: lastModified
+    DateShown.RECENT -> recentAt ?: 0L
+}
 
 fun FileEntry.subtitle(mode: DateShown): String = if (isDirectory) {
     val count = childCount
@@ -828,9 +831,10 @@ private fun GalleryMediaCell(
     }
 }
 
-/** Время для подписи: в «Новых» по дате появления — дата добавления; если она неизвестна — честно «изм.». */
+/** Время для подписи; недавние файлы используют отдельное подтверждённое событие файла. */
 private fun FileEntry.stampTime(mode: DateShown): Pair<Long?, Boolean> =
-    if (mode == DateShown.ADDED && dateAdded != null) dateAdded to false
+    if (mode == DateShown.RECENT) recentAt to false
+    else if (mode == DateShown.ADDED && dateAdded != null) dateAdded to false
     else if (mode == DateShown.ADDED) lastModified.takeIf { it > 0 } to true
     else lastModified.takeIf { it > 0 } to false
 

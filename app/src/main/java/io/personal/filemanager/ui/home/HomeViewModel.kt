@@ -51,13 +51,12 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                 _state.update { it.copy(stats = emptyMap(), recent = emptyList(), recentLoaded = true) }
                 return@launch
             }
-            val recent = runCatching { container.media.listCancellable(MediaCategory.RECENT, MediaSort.ADDED, limit = 16).take(4) }
+            val recent = runCatching { container.media.listCancellable(MediaCategory.RECENT, MediaSort.MODIFIED, limit = 16).take(4) }
                 .getOrDefault(emptyList())
             ensureActive()
             _state.update { it.copy(recent = recent, recentLoaded = true) }
 
-            val weekAgo = System.currentTimeMillis() / 1000 - 7 * 24 * 3600
-            val stats = coroutineScope {
+                 val stats = coroutineScope {
                 val media = listOf(
                     SectionId.DOWNLOADS to MediaCategory.DOWNLOADS,
                     SectionId.PHOTOS to MediaCategory.PHOTOS,
@@ -66,7 +65,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                     SectionId.DOCUMENTS to MediaCategory.DOCUMENTS,
                     SectionId.ARCHIVES to MediaCategory.ARCHIVES,
                 ).map { (id, cat) -> async { id to runCatching { container.media.statsCancellable(cat) }.getOrNull() } }
-                val recentStats = async { SectionId.RECENT to runCatching { container.media.statsCancellable(MediaCategory.RECENT, weekAgo) }.getOrNull() }
+                val recentStats = async { SectionId.RECENT to runCatching { container.media.statsCancellable(MediaCategory.RECENT) }.getOrNull() }
                 val appsStats = async(Dispatchers.IO) {
                     SectionId.APPS to runCatching { container.apps.launchableStats() }.getOrNull()
                 }

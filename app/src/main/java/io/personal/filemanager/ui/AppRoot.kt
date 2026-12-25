@@ -73,6 +73,7 @@ import android.net.Uri
 import io.personal.filemanager.ui.hub.HubSettings
 import io.personal.filemanager.ui.hub.HubNavigation
 import io.personal.filemanager.ui.hub.HubTab
+import io.personal.filemanager.ui.hub.hubRootSwipe
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -317,7 +318,10 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                     if (showBar && !wide) HubNavigation(visibleCurrentTab, top = false, onSelect = selectHub, tabs = hubTabs)
                 },
             ) { inner ->
-                Row(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
+                Row(
+                    Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)
+                        .hubRootSwipe(currentTab, tvUi, selectHub)
+                ) {
                     NavHost(
                     navController = nav,
                     startDestination = Routes.HOME,

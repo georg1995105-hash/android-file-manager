@@ -43,6 +43,7 @@ import io.personal.filemanager.data.FileEntry
 import io.personal.filemanager.data.MediaCategory
 import io.personal.filemanager.data.MediaRepository
 import io.personal.filemanager.data.MediaSort
+import io.personal.filemanager.data.RecentFilePolicy
 import io.personal.filemanager.data.settings.RecentSort
 import io.personal.filemanager.ui.LocalNavigator
 import io.personal.filemanager.ui.LocalCreateDialog
@@ -124,7 +125,11 @@ class MediaListViewModel(private val container: AppContainer, private val catego
     }
 }
 
-/** Экран раздела из индекса Android: Новые, Фото, Видео, Документы, Архивы. */
+private fun visibleSortTitle(category: MediaCategory, sort: RecentSort): String =
+    if (category == MediaCategory.RECENT && (sort == RecentSort.ADDED || sort == RecentSort.MODIFIED)) "По дате файла"
+    else sort.title
+
+/** Экран раздела из индекса Android: Недавние файлы, Фото, Видео, Документы, Архивы. */
 @Composable
 fun MediaListScreen(section: SectionId, category: MediaCategory) {
     val navigator = LocalNavigator.current
@@ -140,7 +145,8 @@ fun MediaListScreen(section: SectionId, category: MediaCategory) {
 
     val subtitle = when {
         !hasAccess || state.loading -> null
-        else -> "${sort.title} • ${pluralRu(state.entries.size, "файл", "файла", "файлов")}" +
+        else -> (if (category == MediaCategory.RECENT) "${RecentFilePolicy.WINDOW_DAYS} дней • " else "") +
+            "${visibleSortTitle(category, sort)} • ${pluralRu(state.entries.size, "файл", "файла", "файлов")}" +
             if (state.entries.size >= (if (category == MediaCategory.AUDIO) MediaRepository.AUDIO_LIMIT else MediaRepository.DEFAULT_LIMIT)) " (первые)" else ""
     }
 
@@ -158,9 +164,11 @@ fun MediaListScreen(section: SectionId, category: MediaCategory) {
                         Icon(Icons.Filled.Sort, contentDescription = "Сортировка")
                     }
                     DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        RecentSort.entries.forEach { s ->
+                        val options = if (category == MediaCategory.RECENT) RecentSort.entries.filter { it != RecentSort.MODIFIED } else RecentSort.entries
+                        val activeSort = if (category == MediaCategory.RECENT && sort == RecentSort.MODIFIED) RecentSort.ADDED else sort
+                        options.forEach { s ->
                             DropdownMenuItem(
-                                text = { Text((if (s == sort) "✓ " else "") + s.title) },
+                                text = { Text((if (s == activeSort) "✓ " else "") + visibleSortTitle(category, s)) },
                                 onClick = { sortMenu = false; vm.setSort(s) },
                             )
                         }
@@ -213,8 +221,10 @@ fun MediaListBody(
             entries = shown,
             view = view,
             galleryMode = category == MediaCategory.PHOTOS || category == MediaCategory.VIDEOS,
-            // При сортировке по появлению под файлом дата добавления в память; иначе — дата изменения.
-            dateShown = if (sort == RecentSort.ADDED) DateShown.ADDED else DateShown.MODIFIED,
+            // Recent membership and displayed date both use the same actual file event.
+            // Other media sections keep their original sort/date behavior.
+            dateShown = if (category == MediaCategory.RECENT) DateShown.RECENT
+                else if (sort == RecentSort.ADDED) DateShown.ADDED else DateShown.MODIFIED,
             // Date mode is already visible in the subtitle. Keep the grid clean and readable.
             headerText = null,
         )
@@ -222,7 +232,7 @@ fun MediaListBody(
 }
 
 private fun emptyText(category: MediaCategory) = when (category) {
-    MediaCategory.RECENT -> "Новых файлов не найдено."
+    MediaCategory.RECENT -> "Нет недавних файлов за ${RecentFilePolicy.WINDOW_DAYS} дней."
     MediaCategory.PHOTOS -> "Фотографии не найдены."
     MediaCategory.VIDEOS -> "Видео не найдены."
     MediaCategory.AUDIO -> "Аудиофайлы не найдены."

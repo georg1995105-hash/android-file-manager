@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.database.ContentObserver
 import android.database.Cursor
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
@@ -17,6 +18,10 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.MediaStore.Files.FileColumns
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.PriorityQueue
 import io.personal.filemanager.core.FileTypes
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -128,7 +133,124 @@ class MediaRepository(context: Context) {
         return result
     }
 
+    /**
+     * Recent candidates may have been re-indexed today. DATE_ADDED makes a row
+     * worth inspecting but never supplies membership/order/display date.
+     * File metadata is read only after inexpensive path filtering. No full disk
+     * traversal and no MediaStore writes.
+     */
+    private fun recentCursor(minMs: Long, signal: CancellationSignal?): Cursor? {
+        val takenColumn = MediaStore.Images.ImageColumns.DATE_TAKEN
+        fun openCursor(withTaken: Boolean): Cursor? {
+            val seconds = (minMs / 1000L).toString()
+            val terms = mutableListOf("${FileColumns.DATE_MODIFIED} >= ?", "${FileColumns.DATE_ADDED} >= ?")
+            val args = mutableListOf(seconds, seconds)
+            if (withTaken) {
+                terms += "$takenColumn >= ?"
+                args += minMs.toString()
+            }
+            val base = selectionFor(MediaCategory.RECENT)
+            val filter = Selection("${base.sql} AND (${terms.joinToString(" OR ")})", base.args + args)
+            val columns = if (withTaken) projection + takenColumn else projection
+            return query(filter, "${FileColumns.DATE_MODIFIED} DESC", 0, columns, signal)
+        }
+        // Some Android providers (including older TV builds) do not expose
+        // DATE_TAKEN in Files. Fall back only to the same existing base columns.
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                openCursor(true)?.let { return it }
+            } catch (_: IllegalArgumentException) {
+                signal?.throwIfCanceled()
+            } catch (_: SQLiteException) {
+                signal?.throwIfCanceled()
+            }
+        }
+        return openCursor(false)
+    }
+
+    private data class ActualFileTimes(val modified: Long, val created: Long?)
+
+    private fun actualFileTimes(path: String): ActualFileTimes? {
+        val file = File(path)
+        val attrs = try {
+            Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } catch (_: UnsupportedOperationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        if (attrs != null) {
+            if (!attrs.isRegularFile) return null
+            return ActualFileTimes(attrs.lastModifiedTime().toMillis(), attrs.creationTime().toMillis())
+        }
+        // Existing File APIs on filesystems/providers with no basic attributes.
+        if (!file.isFile) return null
+        return ActualFileTimes(file.lastModified(), null)
+    }
+
+    /** One predicate and one effective file timestamp for the dashboard, full list and tile counts. */
+    private fun forEachRecent(nowMs: Long, minMs: Long, signal: CancellationSignal?, accept: (FileEntry) -> Unit) {
+        recentCursor(minMs, signal)?.use { c ->
+            val iData = c.getColumnIndexOrThrow(dataColumn)
+            val iName = c.getColumnIndexOrThrow(FileColumns.DISPLAY_NAME)
+            val iSize = c.getColumnIndexOrThrow(FileColumns.SIZE)
+            val iAdded = c.getColumnIndexOrThrow(FileColumns.DATE_ADDED)
+            val iModified = c.getColumnIndexOrThrow(FileColumns.DATE_MODIFIED)
+            val iTaken = c.getColumnIndex(MediaStore.Images.ImageColumns.DATE_TAKEN)
+            val iMime = c.getColumnIndexOrThrow(FileColumns.MIME_TYPE)
+            val iId = c.getColumnIndexOrThrow(FileColumns._ID)
+            while (c.moveToNext()) {
+                signal?.throwIfCanceled()
+                val path = c.getString(iData) ?: continue
+                if (!RecentFilePolicy.allowsPath(path)) continue
+                val actual = actualFileTimes(path) ?: continue
+                val indexedModified = RecentFilePolicy.millisFromSeconds(c.getLong(iModified))
+                val taken = if (iTaken >= 0 && !c.isNull(iTaken)) c.getLong(iTaken) else null
+                val event = RecentFilePolicy.recentAt(nowMs, minMs, actual.modified, actual.created,
+                    indexedModified, taken) ?: continue
+                accept(FileEntry(
+                    path = path,
+                    name = c.getString(iName) ?: path.substringAfterLast('/'),
+                    isDirectory = false,
+                    size = c.getLong(iSize),
+                    lastModified = actual.modified.takeIf { it > 0L } ?: indexedModified ?: 0L,
+                    dateAdded = RecentFilePolicy.millisFromSeconds(c.getLong(iAdded)),
+                    mimeType = c.getString(iMime),
+                    mediaId = c.getLong(iId),
+                    recentAt = event,
+                ))
+            }
+        }
+    }
+
+    private fun listRecent(sort: MediaSort, limit: Int, signal: CancellationSignal?): List<FileEntry> {
+        if (limit <= 0) return emptyList()
+        val byDate = compareByDescending<FileEntry> { it.recentAt ?: 0L }.thenBy { it.path }
+        val ordering = when (sort) {
+            MediaSort.ADDED, MediaSort.MODIFIED -> byDate  // existing saved date preferences remain valid
+            MediaSort.SIZE -> compareByDescending<FileEntry> { it.size }.then(byDate)
+            MediaSort.NAME -> compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.then(byDate)
+        }
+        // Filter before limiting and retain only the best N eligible records.
+        // This is correct even when a re-index supplied thousands of stale candidates.
+        val best = PriorityQueue<FileEntry>(limit.coerceIn(1, 512), ordering.reversed())
+        val nowMs = System.currentTimeMillis()
+        forEachRecent(nowMs, RecentFilePolicy.windowStart(nowMs), signal) { entry ->
+            if (best.size < limit) best.add(entry)
+            else if (ordering.compare(entry, best.peek()) < 0) {
+                best.poll()
+                best.add(entry)
+            }
+        }
+        return best.sortedWith(ordering)
+    }
+
     fun list(category: MediaCategory, sort: MediaSort = MediaSort.ADDED, limit: Int = DEFAULT_LIMIT, signal: CancellationSignal? = null): List<FileEntry> {
+        if (category == MediaCategory.RECENT) return listRecent(sort, limit, signal)
         val sortOrder = when (sort) {
             MediaSort.ADDED -> "${FileColumns.DATE_ADDED} DESC"
             MediaSort.MODIFIED -> "${FileColumns.DATE_MODIFIED} DESC"
@@ -154,6 +276,18 @@ class MediaRepository(context: Context) {
 
     /** Размер и количество файлов категории (для плиток главной). */
     fun stats(category: MediaCategory, addedAfterSeconds: Long? = null, signal: CancellationSignal? = null): CategoryStats {
+        if (category == MediaCategory.RECENT) {
+            val nowMs = System.currentTimeMillis()
+            val minMs = maxOf(RecentFilePolicy.windowStart(nowMs),
+                addedAfterSeconds?.let { RecentFilePolicy.millisFromSeconds(it) } ?: 0L)
+            var total = 0L
+            var count = 0
+            forEachRecent(nowMs, minMs, signal) { entry ->
+                total += entry.size
+                count++
+            }
+            return CategoryStats(total, count)
+        }
         var selection = selectionFor(category)
         if (addedAfterSeconds != null) {
             selection = Selection(

@@ -13,7 +13,7 @@ enum class SectionId(
 ) {
     TRANSFER("Передача", "public", "blue", listOf("public", "link", "language", "cloud", "inbox")),
     DOWNLOADS("Загрузки", "download", "blue", listOf("download", "cloud_download", "file_download", "save_alt", "arrow_downward")),
-    RECENT("Новые", "schedule", "green", listOf("schedule", "event", "access_time", "history", "star")),
+    RECENT("Недавние файлы", "schedule", "green", listOf("schedule", "event", "access_time", "history", "star")),
     PHOTOS("Фото", "image", "purple", listOf("image", "photo", "landscape", "photo_camera", "camera")),
     VIDEOS("Видео", "movie", "red", listOf("movie", "play_arrow", "videocam", "movie_creation", "play_circle")),
     AUDIO("Аудио", "music_note", "teal", listOf("music_note", "play_circle", "play_arrow", "folder", "audio_file")),

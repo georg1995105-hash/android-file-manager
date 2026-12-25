@@ -228,7 +228,7 @@ internal fun HubHome() {
         value = withContext(Dispatchers.IO) {
             if (!container.storage.hasAllFilesAccess()) HubRecentFeed(message = "Нет доступа к файлам устройства")
             else try {
-                HubRecentFeed(container.media.listCancellable(MediaCategory.RECENT, MediaSort.ADDED, limit = 16),
+                HubRecentFeed(container.media.listCancellable(MediaCategory.RECENT, MediaSort.MODIFIED, limit = 16),
                     message = "Недавних файлов пока нет")
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
               catch (_: Exception) { HubRecentFeed(message = "Не удалось прочитать список файлов") }

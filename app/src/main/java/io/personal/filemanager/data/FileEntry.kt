@@ -20,6 +20,8 @@ data class FileEntry(
     val childCount: Int? = null,
     /** _ID в MediaStore, если запись получена из индекса (для системных миниатюр). */
     val mediaId: Long? = null,
+    /** Recent-only effective file event; never substitutes for the MediaStore dateAdded field. */
+    val recentAt: Long? = null,
 ) {
     val kind: FileKind get() = FileTypes.kindOf(name, isDirectory)
     val extension: String get() = FileTypes.extensionOf(name)

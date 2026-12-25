@@ -8,6 +8,15 @@ import javax.net.ssl.*
 import org.json.JSONObject
 import kotlinx.coroutines.*
 
+/** A final commit was attempted, but the same transfer ID could not be verified.
+ * Never re-offer this item automatically: it may already exist at the receiver. */
+internal class DeliveryUncertainException(cause: Throwable? = null) :
+    IOException("Результат не подтверждён", cause)
+
+internal fun confirmedDelivery(result: JSONObject?, key: String, hash: String, size: Long): Boolean =
+    result?.let { it.optString("id") == key && it.optString("sha256") == hash &&
+        it.optLong("size", -1L) == size && it.optBoolean("done") } == true
+
 /** Native Android/TV client of exactly the same API used by the browser. */
 class TransferClient(address: String, internal val pin: String? = null) {
     val base: String
@@ -118,10 +127,12 @@ class TransferClient(address: String, internal val pin: String? = null) {
         error("Подключение не подтверждено")
     }
     suspend fun send(item: TransferManager.Shared, checkpoint: suspend () -> Unit = {},
-                     onBytes: (Long) -> Unit = {}, progress: (String) -> Unit): TransferReceipt? {
+                     onBytes: (Long) -> Unit = {}, beforeCommit: () -> Unit = {},
+                     progress: (String) -> Unit): TransferReceipt {
         require(item.size == item.file.length() && item.modified == item.file.lastModified()) { "Файл изменился" }
         val key = api("/offer", "POST", JSONObject().put("name", item.name).put("size", item.size).put("sha256", item.hash).put("batch", batch).put("resume", trusted)).getString("id")
         require(key.matches(Regex("[a-f0-9]{64}")))
+        var commitAttempted = false
         try {
             var accepted = false
             var offset = 0L
@@ -174,25 +185,34 @@ class TransferClient(address: String, internal val pin: String? = null) {
                 }
             }
             checkpoint()
+            // Persist the uncertainty marker BEFORE the first irreversible request.
+            beforeCommit()
+            commitAttempted = true
             var result: JSONObject? = null
             for (attempt in 0..4) {
                 currentCoroutineContext().ensureActive()
                 try { result = api("/upload/$key", "POST"); break }
                 catch (e: Exception) {
-                    if (e is CancellationException || attempt == 4) throw e
-                    // A previous peer may have finished the file even if the reply was lost.
+                    if (e is CancellationException) throw e
+                    // Reconcile ONLY the original upload ID; repeated POST of that
+                    // ID is idempotent on the receiver, a new /offer is not.
                     result = runCatching { api("/upload/$key") }.getOrNull()
-                    if (result?.optBoolean("done") == true) break
+                    if (confirmedDelivery(result, key, item.hash, item.size)) break
+                    if (attempt == 4) throw e
                     delay(retryDelay(attempt))
                 }
             }
-            val confirmed = result?.let {
-                it.optString("id") == key && it.optString("sha256") == item.hash &&
-                    it.optLong("size", -1L) == item.size && it.optBoolean("done")
-            } == true
-            progress(if (confirmed) "Получен и проверен: ${item.name}" else "Отправлен: ${item.name}")
-            return if (confirmed) TransferReceipt(item, key) else null
+            if (!confirmedDelivery(result, key, item.hash, item.size)) {
+                result = runCatching { api("/upload/$key") }.getOrNull()
+            }
+            if (!confirmedDelivery(result, key, item.hash, item.size)) throw DeliveryUncertainException()
+            return TransferReceipt(item, key)
         } catch (e: Exception) {
+            if (commitAttempted) {
+                // In particular, cancellation/disconnect after commit is UNKNOWN,
+                // never a retryable failure and never DELETE of a possible receipt.
+                throw if (e is DeliveryUncertainException) e else DeliveryUncertainException(e)
+            }
             if (!trusted || e !is IOException) runCatching { api("/upload/$key", "DELETE") }
             throw e
         }

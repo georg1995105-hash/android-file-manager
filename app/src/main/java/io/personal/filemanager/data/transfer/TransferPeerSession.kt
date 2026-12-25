@@ -20,8 +20,32 @@ internal class TransferPeerSession(private val context: Context) {
 
     var queue by mutableStateOf<TransferQueue?>(null)
     var queueLoaded by mutableStateOf(false)
+    var preparingSelection by mutableStateOf(false)
+    var connectingClient by mutableStateOf<TransferClient?>(null)
+
+    // One explicit picker/peer action, tied to the exact prepared selection and
+    // optionally to the already verified destination. Not restored after death.
+    private data class SendConsent(val items: List<TransferManager.Shared>, val pin: String?)
+    private var sendConsent: SendConsent? = null
+    private fun sameItems(a: List<TransferManager.Shared>, b: List<TransferManager.Shared>) =
+        a.size == b.size && a.all { item -> b.any { it === item } }
+    @Synchronized fun armSendConsent(items: List<TransferManager.Shared>, targetPin: String?) {
+        require(items.isNotEmpty())
+        sendConsent = SendConsent(items.toList(), targetPin)
+    }
+    @Synchronized fun hasSendConsent(items: List<TransferManager.Shared>): Boolean =
+        sendConsent?.let { sameItems(it.items, items) } == true
+    @Synchronized fun consumeSendConsent(items: List<TransferManager.Shared>, targetPin: String): Boolean {
+        val consent = sendConsent ?: return false
+        if (targetPin.isBlank() || !sameItems(consent.items, items) ||
+            (consent.pin != null && consent.pin != targetPin)) return false
+        sendConsent = null
+        return true
+    }
+    @Synchronized fun clearSendConsent() { sendConsent = null }
 
     fun discardQueue() {
+        clearSendConsent()
         queueLoaded = true
         queue?.let {
             it.discard()
@@ -34,10 +58,16 @@ internal class TransferPeerSession(private val context: Context) {
         scope.launch(Dispatchers.IO) { TransferQueue.clearIfIdle(context, this@TransferPeerSession) }
     }
 
-    fun cancel() {
+    fun cancelOutgoing() {
+        clearSendConsent()
         queue?.pause(true)
         job?.cancel()
+        connectingClient?.cancel()
         client?.cancel()
+    }
+
+    fun cancel() {
+        cancelOutgoing()
         receipts = emptyList()
         client = null
         files = emptyList()

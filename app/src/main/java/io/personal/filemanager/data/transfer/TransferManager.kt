@@ -14,10 +14,13 @@ import java.util.concurrent.ConcurrentHashMap
 
 class TransferManager(private val context: Context) {
     data class Approval(val id: String, val description: String)
+    data class ReceiveActivity(val id: String, val name: String, val bytes: Long, val total: Long, val peer: String)
+    data class ReceiveNotice(val id: Long, val text: String)
     /** [addresses] — HTTPS для приложения; [browserAddresses] — обычный HTTP для браузера по QR (без предупреждения о сертификате). */
     data class State(val running: Boolean = false, val addresses: List<String> = emptyList(), val browserAddresses: List<String> = emptyList(), val code: String = "",
         val fingerprint: String = "", val approvals: List<Approval> = emptyList(), val message: String = "",
-        val shared: Int = 0, val progress: String = "")
+        val shared: Int = 0, val progress: String = "",
+        val receiving: List<ReceiveActivity> = emptyList(), val receiveNotice: ReceiveNotice? = null)
     val discovery = TransferDiscovery(context)
     internal val peerSession = TransferPeerSession(context.applicationContext)
     private val mutable = MutableStateFlow(State())
@@ -31,7 +34,9 @@ class TransferManager(private val context: Context) {
     internal val access = TransferAccess(context)
     private val partials = TransferPartials(context)
     private data class Upload(val owner: String, val name: String, val size: Long, val hash: String, val batch: String,
-        val native: Boolean, val resume: String?, var saved: File? = null, var receiver: IncomingTransfer? = null, @Volatile var done: Boolean = false, var finishedAt: Long = 0)
+        val native: Boolean, val resume: String?, val peer: String, var saved: File? = null,
+        @Volatile var receiver: IncomingTransfer? = null, @Volatile var done: Boolean = false,
+        @Volatile var cancelled: Boolean = false, var finishedAt: Long = 0)
     data class Shared(val file: File, val name: String, val size: Long, val modified: Long, val hash: String) {
         internal var original: FileStamp? = null
         val canDelete get() = original != null
@@ -48,6 +53,7 @@ class TransferManager(private val context: Context) {
     private var generation = 0L
     private var shareGeneration = 0L
     private var shareJob: Job? = null
+    private var receiveNoticeSequence = 0L
     val receivedDirectory: File get() = history.directory.value
     /** Недокачанное лежит рядом с итоговой папкой (та же файловая система — атомарный перенос), скрыто точкой. */
     val stagingDirectory: File get() = File(receivedDirectory, ".staging")
@@ -55,6 +61,24 @@ class TransferManager(private val context: Context) {
     private fun now() = android.os.SystemClock.elapsedRealtime()
     private fun update(block: (State) -> State) = synchronized(lock) { mutable.value = block(mutable.value) }
     fun message(text: String) = update { it.copy(message = text) }
+    fun acknowledgeReceiveNotice(id: Long) = update {
+        if (it.receiveNotice?.id == id) it.copy(receiveNotice = null) else it
+    }
+    private fun refreshReceiving(noticeText: String? = null) {
+        val notice = synchronized(lock) {
+            val current = uploads.entries.mapNotNull { (key, upload) ->
+                val receiver = upload.receiver ?: return@mapNotNull null
+                if (upload.done || upload.cancelled) null
+                else ReceiveActivity(key, upload.name, receiver.offset(), upload.size, upload.peer)
+            }.sortedBy { it.id }
+            val fresh = noticeText?.let { ReceiveNotice(++receiveNoticeSequence, it) }
+            mutable.value = mutable.value.copy(receiving = current, progress = "",
+                receiveNotice = fresh ?: mutable.value.receiveNotice)
+            fresh
+        }
+        // Expiry is service-scoped, not dependent on screen lifetime.
+        if (notice != null) scope.launch { delay(3000); acknowledgeReceiveNotice(notice.id) }
+    }
     fun rescan(path: String) = android.media.MediaScannerConnection.scanFile(context, arrayOf(path), null, null)
     fun start() {
         val requestedGeneration = synchronized(lock) { generation }
@@ -148,7 +172,7 @@ class TransferManager(private val context: Context) {
             require(uploads.values.count { !it.done } < 100 && uploads.values.count { it.owner == token && !it.done } < 8)
             val batch = v.optString("batch")
             require(batch.isEmpty() || batches[batch] == token)
-            Upload(token, name, size, hash, batch, native, resume).also { uploads[key] = it }
+            Upload(token, name, size, hash, batch, native, resume, session.name).also { uploads[key] = it }
         }
         try {
             replaced?.release()
@@ -164,11 +188,12 @@ class TransferManager(private val context: Context) {
                 }
                 if (resume != null) partials.remember(resume, receiver)
                 upload.receiver = receiver
-                message("Приём: $name")
             }
+            refreshReceiving()
             return key
         } catch (e: Exception) {
             uploads.remove(key, upload)
+            refreshReceiving()
             throw e
         }
     }
@@ -186,25 +211,40 @@ class TransferManager(private val context: Context) {
             uploads.values.toList().forEach { upload -> scope.launch { upload.release() } }
             uploads.clear()
             pruneSessions()
-            message("Устройства забыты, доступ закрыт")
+            update { it.copy(receiving = emptyList(), receiveNotice = null, progress = "",
+                message = "Устройства забыты, доступ закрыт") }
         }
     }
 
     fun activeReceives(): List<Approval> = uploads.entries.filter { it.value.receiver != null && !it.value.done }.map { Approval(it.key, it.value.name) }
     fun cancel(id: String) {
-        val upload = uploads.remove(id) ?: return
-        partials.remove(upload.resume)
-        scope.launch { runCatching { upload.receiver?.close() } }
+        val upload = uploads[id] ?: return
+        scope.launch { cancelReceive(id, upload) }
     }
-    fun share(files: List<File>) {
+    private fun cancelReceive(id: String, upload: Upload) {
+        val removed = synchronized(upload) {
+            // A successful POST owns the committed file and receipt. A late
+            // cancellation can no longer turn it into a retryable upload.
+            if (upload.done || !uploads.remove(id, upload)) false
+            else { upload.cancelled = true; true }
+        }
+        if (!removed) return
+        partials.remove(upload.resume)
+        runCatching { upload.receiver?.close() }
+        update { it.copy(approvals = it.approvals.filterNot { a -> a.id == id }) }
+        refreshReceiving()
+    }
+    fun share(files: List<File>): Deferred<List<Shared>?>? = synchronized(lock) {
+        val queue = peerSession.queue
+        if (peerSession.busy || queue?.running == true ||
+            queue?.pending?.isNotEmpty() == true || queue?.uncertain?.isNotEmpty() == true) return@synchronized null
         peerSession.discardQueue()
-        synchronized(lock) {
-            peerSession.receipts = emptyList()
-            shareJob?.cancel()
-            val snapshot = generation
-            val selection = ++shareGeneration
-            shareJob = scope.launch {
-            runCatching {
+        peerSession.receipts = emptyList()
+        shareJob?.cancel()
+        val snapshot = generation
+        val selection = ++shareGeneration
+        val task = scope.async {
+            try {
                 val request = currentCoroutineContext()
                 val found = LinkedHashMap<String, Shared>()
                 for (root in files) {
@@ -232,14 +272,40 @@ class TransferManager(private val context: Context) {
                     check(snapshot == generation && selection == shareGeneration && request.isActive) { "Сеанс остановлен" }
                     peerSession.receipts = emptyList()
                     shared.clear(); shared.putAll(found); tickets.clear()
-                    mutable.value = mutable.value.copy(shared = shared.size, message = "Доступны только выбранные файлы: ${shared.size}")
+                    mutable.value = mutable.value.copy(shared = shared.size, message = "")
+                    found.values.toList()
                 }
-            }.onFailure { if (it !is CancellationException && synchronized(lock) { selection == shareGeneration }) message("Не удалось подготовить: ${it.message}") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (synchronized(lock) { selection == shareGeneration }) message("Не удалось подготовить: ${e.message}")
+                null
             }
         }
+        shareJob = task
+        task
     }
-    fun selectedFiles(): List<Shared> = shared.values.toList()
-    fun clearShared() = synchronized(lock) { peerSession.discardQueue(); peerSession.receipts = emptyList(); shareGeneration++; shareJob?.cancel(); shared.clear(); tickets.clear(); update { it.copy(shared = 0) } }
+    fun selectedFiles(): List<Shared> = synchronized(lock) { shared.values.toList() }
+    fun selectionMatches(items: List<Shared>): Boolean = synchronized(lock) {
+        items.isNotEmpty() && shared.size == items.size && items.all { item -> shared.values.any { it === item } }
+    }
+    internal fun detachOutgoingSelection(item: Shared) = synchronized(lock) {
+        shared.entries.removeIf { it.value === item }
+        tickets.entries.removeIf { !shared.containsKey(it.value.second) }
+        mutable.value = mutable.value.copy(shared = shared.size)
+    }
+    internal fun dismissOutgoingQueue(queue: TransferQueue): Boolean = synchronized(lock) {
+        if (peerSession.queue !== queue || peerSession.busy || queue.running) return@synchronized false
+        (queue.pending + queue.uncertain).forEach { detachOutgoingSelection(it) }
+        peerSession.discardQueue()
+        true
+    }
+    fun clearShared() = synchronized(lock) {
+        if (peerSession.busy || peerSession.queue?.running == true) return@synchronized
+        peerSession.discardQueue(); peerSession.receipts = emptyList(); shareGeneration++
+        shareJob?.cancel(); shared.clear(); tickets.clear()
+        mutable.value = mutable.value.copy(shared = 0)
+    }
     /** Only the local confirmation dialog invokes this operation. No remote delete endpoint. */
     internal suspend fun freeSpace(peer: TransferClient, selected: List<TransferReceipt>): Int {
         val job = currentCoroutineContext()
@@ -247,7 +313,9 @@ class TransferManager(private val context: Context) {
             val local = mutable.value
             return local.running && local.fingerprint.isNotBlank() && !peer.pin.isNullOrBlank() &&
                 local.fingerprint != peer.pin && peerSession.client === peer &&
-                peerSession.receipts.any { it === receipt } && shared.values.any { it === receipt.item }
+                // Receipts are independent of the now-cleared send selection.
+                // Still bound to this live pinned session and explicit local proof.
+                peerSession.receipts.any { it === receipt }
         }
         var removed = 0
         for (receipt in selected.distinctBy { it.key }) {
@@ -295,6 +363,7 @@ class TransferManager(private val context: Context) {
         batches.entries.removeIf { !access.live(it.value) }
         uploads.entries.filter { it.value.done }.sortedByDescending { it.value.finishedAt }
             .drop(1000).forEach { uploads.remove(it.key, it.value) }
+        refreshReceiving()
     }
 
     private fun handle(r: LocalHttpsServer.Request, out: OutputStream, tls: Boolean) {
@@ -423,26 +492,32 @@ class TransferManager(private val context: Context) {
                     val receiver = u.receiver
                     when (r.method) {
                         "GET" -> json(out, obj = status())
-                        "DELETE" -> { uploads.remove(key); partials.remove(u.resume); receiver?.close(); update { it.copy(approvals = it.approvals.filterNot { a -> a.id == key }) }; json(out) }
+                        "DELETE" -> { cancelReceive(key, u); json(out) }
                         "PUT" -> {
-                            require(receiver != null && !u.done)
-                            val offset = r.headers["x-offset"]?.toLong() ?: error("Нет смещения")
-                            val hash = r.headers["x-sha256"].orEmpty() // страница браузера отправляет без суммы — быстрее
-                            receiver.append(offset, r.length.toInt(), hash, r.body)
-                            update { it.copy(progress = "${u.name}: ${receiver.offset()} / ${u.size}") }
+                            require(receiver != null)
+                            synchronized(u) {
+                                require(!u.done && !u.cancelled && uploads[key] === u)
+                                val offset = r.headers["x-offset"]?.toLong() ?: error("Нет смещения")
+                                val hash = r.headers["x-sha256"].orEmpty() // страница браузера отправляет без суммы — быстрее
+                                receiver.append(offset, r.length.toInt(), hash, r.body)
+                            }
+                            refreshReceiving()
                             json(out, obj = JSONObject().put("offset", receiver.offset()))
                         }
                         "POST" -> {
                             require(receiver != null)
                             synchronized(u) {
                                 if (!u.done) {
+                                    require(!u.cancelled && uploads[key] === u)
                                     val saved = receiver.finish()
                                     if (u.native && tls) u.saved = saved.toFile()
                                     u.finishedAt = now(); u.done = true
                                     partials.remove(u.resume)
+                                    // The commit has succeeded; expose one short
+                                    // service-scoped notice, never a permanent path.
+                                    refreshReceiving("Файл получен")
                                     history.received(saved.toFile(), u.size, if (u.native && tls) u.hash else "", peer = session.name)
                                     android.media.MediaScannerConnection.scanFile(context, arrayOf(saved.toString()), null, null)
-                                    update { it.copy(progress = "Получен: ${saved.fileName} → ${saved.parent}") }
                                 }
                             }
                             json(out, obj = status())

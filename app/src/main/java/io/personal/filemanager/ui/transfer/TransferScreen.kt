@@ -140,7 +140,7 @@ fun TransferScreen(
                 Text(current.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 val count = current.bytes
                 val size = current.total
-                if (count != null && size != null && size > 0) {
+                if (size > 0) {
                     LinearProgressIndicator(progress = { (count.toFloat() / size).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth())
                 }
@@ -210,7 +210,7 @@ fun TransferScreen(
                         title = { Text("Как отправить файлы?") },
                         text = { Text("Файлов: ${incomingShared.size}") },
                         confirmButton = { TextButton(enabled = canChoose, onClick = {
-                            shareChoice = false; capture(incomingShared.toList(), false); onSharedConsumed()
+                            entryHandled = true; shareChoice = false; capture(incomingShared.toList(), false); onSharedConsumed()
                         }) { Text("По Wi-Fi") } },
                         dismissButton = { Row {
                             if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) TextButton(onClick = {

@@ -257,10 +257,13 @@ internal fun TransferPeerPanel(
         message = ""
         session.clearSendConsent()
         val preparation = scope.launch(start = CoroutineStart.LAZY) {
+            var hashing: Deferred<List<TransferManager.Shared>?>? = null
             try {
                 val chosen = withContext(Dispatchers.IO) { source() }
                 if (chosen.isEmpty()) return@launch
-                val items = manager.share(chosen)?.await()
+                val task = manager.share(chosen)
+                hashing = task
+                val items = task?.await()
                 currentCoroutineContext().ensureActive()
                 if (items.isNullOrEmpty() || !manager.selectionMatches(items)) {
                     message = "Не удалось подготовить выбранные файлы"
@@ -275,6 +278,9 @@ internal fun TransferPeerPanel(
                     runTransfer { sendConsented(peer, pickedForName, items) }
                 }
             } catch (e: CancellationException) {
+                // Hashing is service-scoped, not a child of this picker job. Revoke
+                // only this generation, including a commit raced against await.
+                hashing?.let { manager.abandonPreparation(it) }
                 throw e
             } catch (e: Exception) {
                 message = e.message ?: "Не удалось прочитать выбранные файлы"

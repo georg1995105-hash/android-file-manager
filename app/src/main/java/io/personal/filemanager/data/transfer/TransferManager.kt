@@ -531,7 +531,7 @@ class TransferManager(private val context: Context) {
                         "DELETE" -> { cancelReceive(key, u); json(out) }
                         "PUT" -> {
                             require(receiver != null)
-                            synchronized(u) {
+                            val acknowledgedOffset = synchronized(u) {
                                 require(!u.done && !u.cancelled && uploads[key] === u)
                                 val offset = r.headers["x-offset"]?.toLong() ?: error("Нет смещения")
                                 val hash = r.headers["x-sha256"].orEmpty() // страница браузера отправляет без суммы — быстрее

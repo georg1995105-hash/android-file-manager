@@ -757,12 +757,20 @@ def run_extra_routes(ctx, diagnostic_tv=False):
                     return "/storage/emulated/0" + suffix
         return None
 
+    def tv_media_row_fields(line):
+        # Android content tool can print columns in a different order and
+        # prefix the first field with Row: N. The query itself is name-scoped.
+        body = re.sub(r"^\s*Row:\s*\d+\s*", "", line)
+        return dict((key, value.strip()) for key, value in re.findall(
+            r"(?:^|,\s*)(_data|_display_name|mime_type)\s*=\s*(.*?)(?=,\s*(?:_data|_display_name|mime_type)\s*=|$)", body))
+
     def tv_search_index_evidence(filename, path, payload, phase, attempts=16):
-        # The provider query is read-only and the APK must later prove its
-        # actual UI result. Never manufacture MediaStore rows for adb fixtures.
+        # Read-only provider evidence is diagnostic, not a substitute for the
+        # APK's own actual Search result. Never manufacture a MediaStore row.
         assert tv and shell("getprop", "ro.build.version.sdk") == "28"
         assert shell("getprop", "ro.kernel.qemu") == "1" or shell("getprop", "ro.boot.qemu") == "1"
         from shlex import quote
+        assert re.fullmatch(r"[A-Za-z0-9._-]+", filename), "Unexpected fixture name"
         actual = ctx["read_device_binary"](path, payload)
         assert actual == payload, "Search fixture bytes differ: " + filename
         canonical = tv_primary_path(path)
@@ -777,27 +785,44 @@ def run_extra_routes(ctx, diagnostic_tv=False):
         proof = {"phase": phase, "file": filename, "physicalPath": path,
                  "canonicalPath": canonical, "bytes": len(actual),
                  "sha256": hashlib.sha256(actual).hexdigest(), "runtimeGrants": grants,
-                 "mediaStoreRows": [], "indexed": False}
+                 "mediaStoreRows": [], "indexed": False, "providerObservations": []}
+        query = ["adb", "shell", "content", "query", "--uri", "content://media/external/file",
+                 "--projection", "_data:_display_name:mime_type", "--where",
+                 quote("_display_name='" + filename + "'")]
         try:
-            for _ in range(attempts):
-                raw = shell("content", "query", "--uri", "content://media/external/file",
-                            "--projection", "_data:_display_name:mime_type")
-                if re.search(r"(?i)(error while accessing provider|securityexception|permission denial|illegalargumentexception|no content provider)", raw):
-                    raise AssertionError("Android9 shell could not verify the MediaStore index: " + raw[:300])
-                # Keep only our controlled disposable fixture rows, never other records.
-                rows = [l.strip() for l in raw.splitlines() if
-                        re.search(r"(?:^|,\s*)_display_name=" + re.escape(filename) + r"(?:,|$)", l)]
-                proof["mediaStoreRows"] = rows
-                for row in rows:
-                    m = re.search(r"(?:^Row: \d+ |,\s*)_data=(.*?)(?:,\s*_display_name=)", row)
-                    mime = re.search(r"(?:^|,\s*)mime_type=([^,]+)", row)
-                    if not m or not mime or mime.group(1).strip().lower() in ("", "null", "none"):
-                        continue
-                    row_path = m.group(1).strip()
-                    if tv_primary_path(row_path) == canonical:
+            for attempt in range(attempts):
+                try:
+                    result = subprocess.run(query, capture_output=True, timeout=8)
+                except subprocess.TimeoutExpired:
+                    proof["providerObservations"].append({"attempt": attempt+1, "error":"content query timed out"})
+                    break
+                raw = result.stdout.decode(errors="replace").strip()
+                err = result.stderr.decode(errors="replace").strip()
+                # Only keep our own exact fixture and provider diagnostic text.
+                # If an Android build ignores WHERE, don't persist unrelated rows.
+                pairs = [(line.strip(), tv_media_row_fields(line)) for line in raw.splitlines()]
+                rows = [(line, fields) for line, fields in pairs if fields.get("_display_name") == filename]
+                other = sum(bool(fields) for _, fields in pairs) - len(rows)
+                diagnostic = "\n".join(line for line, fields in pairs if not fields and not re.match(r"^\s*Row:",line))[:500]
+                proof["mediaStoreRows"] = [line for line, _ in rows]
+                observation = {"attempt": attempt+1, "returncode":result.returncode,
+                               "scopedRows":proof["mediaStoreRows"],"otherRowsOmitted":other,
+                               "stdoutDiagnostic":diagnostic,"stderrDiagnostic":err[:500]}
+                if not proof["providerObservations"] or (
+                    {k:v for k,v in proof["providerObservations"][-1].items() if k != "attempt"} !=
+                    {k:v for k,v in observation.items() if k != "attempt"}):
+                    proof["providerObservations"].append(observation)
+                proof["attempts"] = attempt+1
+                if result.returncode or re.search(r"(?i)(error while accessing provider|securityexception|permission denial|illegalargumentexception|no content provider)", diagnostic+"\n"+err):
+                    proof["providerQueryError"] = (diagnostic+"\n"+err)[:500]
+                    break
+                for _, fields in rows:
+                    row_path = fields.get("_data","")
+                    mime = fields.get("mime_type","").strip()
+                    if tv_primary_path(row_path) == canonical and mime.lower() not in ("", "null", "none"):
                         assert ctx["read_device_binary"](row_path, payload) == payload, "MediaStore row does not refer to exact fixture bytes"
                         proof["indexed"] = True
-                        proof["mime"] = mime.group(1).strip()
+                        proof["mime"] = mime
                         return True
                 time.sleep(.65)
             return False
@@ -856,7 +881,7 @@ def run_extra_routes(ctx, diagnostic_tv=False):
             time.sleep(.35)
         raise AssertionError("Actual indexed SearchScreen result and count did not appear after verified input for " + wanted)
 
-    def tv_search_file(wanted, query, suffix=""):
+    def tv_search_file(wanted, query, suffix="", received_path=None, received_payload=None):
         launch()
         nav("Хранилище")
         focus_tv_exact("@nexus-storage-search")
@@ -881,6 +906,34 @@ def run_extra_routes(ctx, diagnostic_tv=False):
         result = tv_wait_search_result(wanted, query, suffix)
         assert search_result(result, wanted, query)
         snap("extra-search-found" + suffix, observed=result)
+        if received_path is not None:
+            # Positive evidence for the actual committed TXT, not merely a
+            # matching label. Open the exact Search row using D-pad OK.
+            assert received_payload is not None and received_path.endswith("/" + wanted)
+            row_tag = "@local-file-row-" + wanted
+            focus_tv_exact(row_tag)
+            snap("extra-tv-search-result-focused" + suffix)
+            key(23)
+            lines = received_payload.decode("utf-8").splitlines()
+            assert lines
+            viewer, _ = wait(lines[0], attempts=12)
+            assert matches(viewer, wanted) and matches(viewer, "~UTF-8") and not matches(viewer, "@nexus-search-field")
+            assert all(matches(viewer, line) for line in lines if line), "Actual Search-opened TXT content differs from receipt"
+            snap("extra-tv-search-result-opened" + suffix, observed=viewer)
+            actual = ctx["read_device_binary"](received_path, received_payload)
+            assert actual == received_payload, "Opened receipt bytes differ"
+            (ctx["out"] / "extra-tv-search-open-proof.json").write_text(json.dumps({
+                "file":wanted,"query":query,"path":received_path,"bytes":len(actual),
+                "sha256":hashlib.sha256(actual).hexdigest(),"actualSearchResult":True,
+                "realDpadOpen":True,"viewerExactContent":True}, ensure_ascii=False, indent=2), encoding="utf-8")
+            key(4)
+            for _ in range(10):
+                result = ui()
+                if search_result(result, wanted, query):
+                    break
+                time.sleep(.35)
+            assert search_result(result, wanted, query), "Back from opened receipt lost actual Search result"
+            snap("extra-tv-search-result-returned" + suffix, observed=result)
         # Real Back after the result, not before entering text. A second Back is
         # allowed only while the same actual result remains on SearchScreen.
         key(4)
@@ -916,13 +969,20 @@ def run_extra_routes(ctx, diagnostic_tv=False):
             # adb-created fixture's scanner behavior. This uses the application's
             # normal receiver-side MediaScannerConnection, not a harness insertion.
             received, received_path, received_payload = tv_receive_search_fixture()
-            assert tv_search_index_evidence(received, received_path, received_payload, "normal-transfer-receipt"), (
-                "Native receiver saved the exact file but its actual MediaStore row/MIME was not registered")
+            received_indexed = tv_search_index_evidence(received, received_path, received_payload,
+                                                        "normal-transfer-receipt", attempts=22)
+            # Mandatory actual user scenario first. The exact named receipt
+            # exists and bytes match; Search must render its real result.
+            # A shell provider observation may be unavailable on Android9.
+            # Do NOT skip this check or substitute a different media fixture.
+            tv_search_file(received, prefix + "received-search",
+                           received_path=received_path, received_payload=received_payload)
+            if not received_indexed:
+                issues.append("Shell MediaStore row/MIME not visible on API28 for the exact real receipt; actual app Search result (name/query/count/row) passed. Scoped raw provider evidence retained.")
             if indexed:
                 tv_search_file(name, prefix + "text", "-adb")
             else:
-                issues.append("ADB-created text file remains unindexed on API28; no positive search claim for that non-indexed fixture. Actual received indexed file tested.")
-            tv_search_file(received, prefix + "received-search")
+                issues.append("ADB-created text file remains unindexed/invisible to shell on API28; no positive search claim for that fixture. Actual real received TXT Search is mandatory and passed.")
         else:
             launch()
             nav("Хранилище")

@@ -220,12 +220,19 @@ def secure_vault_entry():
     # Record only the non-secret, locked initial hierarchy; never a PIN/value.
     ET.ElementTree(v).write(out/"vault-locked-entry.xml",encoding="utf-8",xml_declaration=True)
 
+class StartupProofRejected(AssertionError):
+    """Terminal actual startup proof failure; dependent checks are not executable."""
+
 def check(fn):
     try:fn();events.append({"check":fn.__name__,"status":"pass"})
     except Exception as exc:
         events.append({"check":fn.__name__,"status":"fail","error":str(exc)[:280]})
-        try:snap("failure-"+fn.__name__)
-        except Exception:pass
+        fatal=isinstance(exc,StartupProofRejected)
+        if not fatal or not getattr(exc,"evidence_captured",False):
+            try:snap("failure-"+fn.__name__)
+            except Exception:pass
+            if fatal:exc.evidence_captured=True
+        if fatal:raise
 def fresh_launch_ui():
     # r2 proved that stock CLI reuse can return the previous active window.
     # Only startup needs this independent non-TV observation; existing TV9
@@ -265,6 +272,74 @@ def launcher_recovery_evidence(label,root,focus_text,resumed_text):
     (out/(label+"-activity.txt")).write_text("\n".join(
         line for line in resumed_text.splitlines() if "ResumedActivity" in line))
 
+def _startup_records(raw,kind):
+    # Android versions split these fields across dumpsys subcommands. Parse
+    # actual non-null field values, not an arbitrary mention of the package.
+    field=r"mCurrentFocus" if kind=="focus" else r"(?:m?topresumedactivity|m?resumedactivity)"
+    records=[]
+    for line in raw.splitlines():
+        m=re.search(r"(?:^|[\s,])"+field+r"\s*[:=]\s*(.+)",line,re.I)
+        if not m:continue
+        value=m.group(1).strip()
+        if not value or re.match(r"^(?:null|none)(?:\s|$)",value,re.I):continue
+        # A following mFocusedApp/other field must not turn a foreign focus
+        # into our app. Window/ActivityRecord values are brace-delimited.
+        if "{" in value and "}" in value:value=value[:value.index("}")+1]
+        records.append(value)
+    return records
+
+def _startup_owner(records,kind):
+    # Match the same precise MainActivity component as the successful tablet
+    # startup preflight; a package mention or an unrelated app activity is not enough.
+    pattern=r"(?<![\w.])"+re.escape(pkg)+r"/(?:[.]MainActivity|"+re.escape(pkg)+r"[.]MainActivity)(?=[\s}]|$)"
+    return any("application not responding" not in value.lower() and
+        re.search(pattern,value) for value in records)
+
+def observe_startup_field(kind):
+    # Keep authoritative fields strict; a missing field in an abbreviated
+    # dump is not evidence that the actual active/resumed app is absent.
+    # Digest-verified successful tablet startup preflight saved the actual
+    # mCurrentFocus AND resumed ActivityRecord in dumpsys activity activities.
+    # This is the primary authoritative source for both fields.
+    commands=(("activity","activities"),("window","windows"),("window","displays"),("window",)) if kind=="focus" else (
+        ("activity","activities"),("activity",))
+    observations=[];raw="";records=[]
+    for command in commands:
+        try:raw=shell("dumpsys",*command)
+        except (OSError,sp.SubprocessError) as err:
+            observations.append({"command":"dumpsys "+" ".join(command),"error":str(err)[:160]})
+            continue
+        records=_startup_records(raw,kind)
+        keywords=r"currentfocus|focusedapp" if kind=="focus" else r"resumedactivity|topresumed"
+        observations.append({"command":"dumpsys "+" ".join(command),"records":records,
+            "rawLines":[line.strip()[:500] for line in raw.splitlines() if re.search(keywords,line,re.I)][:24]})
+        if records:break
+    return raw,records,observations
+
+def legacy_vc67_root(root):
+    # This pinned old APK genuinely has no hub resource tags. Its fresh
+    # UIAutomator *active window* must be exclusively the old app and show
+    # the exact old dashboard controls + four actual, non-overlapping bottom
+    # navigation labels. Never treat a generic Settings title as a legacy root.
+    nodes=[n for n in root.iter("node") if visible(n)]
+    if not nodes or any(n.get("package")!=pkg for n in nodes):return None
+    h=max(bounds(n)[3] for n in nodes);w=max(bounds(n)[2] for n in nodes)
+    if w<=0 or h<=0:return None
+    anchors={}
+    for label in ("Внутренняя память","Отправить файл","Полученные файлы","Личное облако"):
+        found=[n for n in nodes if label in words(n)]
+        if len(found)!=1:return None
+        anchors[label]=bounds(found[0])
+    tabs=[]
+    for label in ("Хранилище","Передача","Ссылки","Настройки"):
+        found=[n for n in nodes if label in words(n) and center(n)[1]>=h*.70]
+        if len(found)!=1:return None
+        tabs.append(bounds(found[0]))
+    if not all(0<=l<r<=w and 0<=t<b<=h for l,t,r,b in tabs):return None
+    if not all(a[2]<=b[0]+1 for a,b in zip(tabs,tabs[1:])):return None
+    if max(t for l,t,r,b in tabs)>=min(b for l,t,r,b in tabs):return None
+    return {"anchors":anchors,"bottomTabs":tabs,"width":w,"height":h}
+
 _launcher_recovered=False
 def launch():
     global _launcher_recovered
@@ -280,10 +355,10 @@ def launch():
             if any(n.get("package")==pkg for n in v.iter("node")) and all(
                 len(matches(v,"@hub-tab-"+tag))==1 for tag in ("STORAGE","TRANSFER","SETTINGS")):return
             time.sleep(.5)
-        raise AssertionError("Cannot reach real TV hub")
+        raise StartupProofRejected("Cannot reach real TV hub")
     shell("am","force-stop",pkg)
-    last=None
-    try:shell("am","start","-W","-n",pkg+"/.MainActivity")
+    last=None;start_report=""
+    try:start_report=shell("am","start","-W","-n",pkg+"/.MainActivity")
     except sp.SubprocessError as e:last=e
     deadline=time.monotonic()+35
     recovery_in_launch=False
@@ -291,20 +366,32 @@ def launch():
     while time.monotonic()<deadline:
         try:
             v=fresh_launch_ui()
-            focus_text=shell("dumpsys","window","windows")
-            resumed_text=shell("dumpsys","activity","activities")
+            resumed_text,resumed_records,resumed_observations=observe_startup_field("resumed")
+            focus_records=_startup_records(resumed_text,"focus")
+            if focus_records:
+                # The proven preflight obtains both fields from the same
+                # activity snapshot. Reuse it instead of an unrelated window
+                # subcommand which need not expose mCurrentFocus at all.
+                focus_text=resumed_text
+                source=next((item["command"] for item in reversed(resumed_observations)
+                    if "records" in item),"dumpsys activity activities")
+                focus_observations=[{"command":source,"records":focus_records,"reusedActivityObservation":True,
+                    "rawLines":[line.strip()[:500] for line in resumed_text.splitlines()
+                        if re.search(r"currentfocus|focusedapp",line,re.I)][:24]}]
+            else:
+                focus_text,focus_records,focus_observations=observe_startup_field("focus")
         except (AssertionError,OSError,ET.ParseError,sp.SubprocessError) as e:
             last=e;time.sleep(.35);continue
         if not tv and pixel_launcher_anr(v,focus_text):
-            assert not _launcher_recovered,"Specific Pixel Launcher ANR returned after one bounded dismissal"
+            if _launcher_recovered:raise StartupProofRejected("Specific Pixel Launcher ANR returned after one bounded dismissal")
             launcher_recovery_evidence("pixel-launcher-anr-before",v,focus_text,resumed_text)
             # Re-observe the exact focused dialog before touching it.
             current=fresh_launch_ui()
-            current_focus=shell("dumpsys","window","windows")
+            current_focus,_,_=observe_startup_field("focus")
             if not pixel_launcher_anr(current,current_focus):continue
             buttons=[n for n in current.iter("node") if n.get("package")=="android" and
                 n.get("resource-id")=="android:id/aerr_close" and n.get("clickable")=="true" and visible(n)]
-            assert len(buttons)<=1,"Ambiguous exact Launcher ANR close button"
+            if len(buttons)>1:raise StartupProofRejected("Ambiguous exact Launcher ANR close button")
             if buttons:
                 shell("input","tap",*center(buttons[0]));method="exact close button"
             else:
@@ -313,7 +400,7 @@ def launch():
             _launcher_recovered=True;recovery_in_launch=True
             issues.append("Disposable Pixel Launcher ANR recovered once via "+method+"; actual app startup proof separately required")
             time.sleep(.5)
-            shell("am","start","-W","-n",pkg+"/.MainActivity")
+            start_report=shell("am","start","-W","-n",pkg+"/.MainActivity")
             deadline=max(deadline,time.monotonic()+20)
             continue
         # Only known system runtime-permission controls; no arbitrary dialog closes.
@@ -324,20 +411,41 @@ def launch():
             if tv:key(23)
             else:shell("input","tap",*center(ns[0]))
             continue
-        app_foreground=any("mCurrentFocus" in line and pkg+"/" in line and
-            "Application Not Responding" not in line for line in focus_text.splitlines())
-        app_resumed=any("ResumedActivity" in line and pkg+"/" in line for line in resumed_text.splitlines())
+        app_foreground=_startup_owner(focus_records,"focus")
+        app_resumed=_startup_owner(resumed_records,"resumed")
         app_root=any(n.get("package")==pkg for n in v.iter("node"))
-        if a.seed_vc67:
-            root_controls=bool(matches(v,("Память","Хранилище","Настройки")))
-        else:
-            root_controls=all(len(matches(v,"@hub-tab-"+tag))==1 for tag in expected)
-        if app_root and root_controls and app_foreground and app_resumed:
+        legacy=legacy_vc67_root(v) if a.seed_vc67 else None
+        root_controls=bool(legacy) if a.seed_vc67 else all(len(matches(v,"@hub-tab-"+tag))==1 for tag in expected)
+        # Exact dumpsys fields remain mandatory for the current candidate.
+        # For a pinned vc67 seed an absent textual field (not a contradictory
+        # record) can be established by the exclusive fresh active old window
+        # and a successful actual explicit MainActivity start. Subsequent
+        # saved-link/settings/transfer actions and evidence remain mandatory.
+        start_ok=bool(re.search(r"(?m)^Status:\s*ok\s*$",start_report)) and (
+            pkg+"/.MainActivity" in start_report or pkg+"/"+pkg+".MainActivity" in start_report)
+        legacy_active=bool(a.seed_vc67 and legacy and start_ok and
+            (app_foreground or not focus_records) and (app_resumed or not resumed_records))
+        observation={"legacySeed":a.seed_vc67,"appRoot":app_root,"rootControls":root_controls,
+            "appForeground":app_foreground,"appResumed":app_resumed,"legacyActiveWindow":legacy_active,
+            "actualStartOk":start_ok,"focus":focus_observations,"resumed":resumed_observations,"legacyAnchors":legacy}
+        (out/"startup-focus-last.json").write_text(json.dumps(observation,ensure_ascii=False,indent=2))
+        if app_root and root_controls and ((app_foreground and app_resumed) or legacy_active):
+            if legacy_active and not (app_foreground and app_resumed):
+                # Retain exact old active-window evidence; don't pretend an
+                # unavailable textual field was observed. No current-APK bypass.
+                prefix=out/"vc67-legacy-active-window"
+                if not prefix.with_suffix(".xml").exists():
+                    ET.ElementTree(v).write(prefix.with_suffix(".xml"),encoding="utf-8",xml_declaration=True)
+                    prefix.with_suffix(".png").write_bytes(capture_png())
+                    prefix.with_suffix(".json").write_text(json.dumps(observation,ensure_ascii=False,indent=2))
+                note="Pinned vc67 active legacy window verified after actual MainActivity start; missing dumpsys field recorded"
+                if note not in issues:issues.append(note)
             if recovery_in_launch:
                 launcher_recovery_evidence("pixel-launcher-anr-after",v,focus_text,resumed_text)
             return
+        last="appRoot=%s rootControls=%s focus=%s resumed=%s; exact startup-focus-last.json retained"%(app_root,root_controls,app_foreground,app_resumed)
         time.sleep(.5)
-    raise AssertionError("Cannot reach real focused/resumed hub: "+str(last))
+    raise StartupProofRejected("Cannot reach real focused/resumed hub: "+str(last))
 def nav(name):
     tags={"Настройки":"SETTINGS","Передача":"TRANSFER","Ссылки":"LINKS","Хранилище":"STORAGE"}
     tag="@hub-tab-"+tags[name];v=ui()
@@ -701,9 +809,13 @@ def tv_visibility_controls(v, enabled, selected=None):
         nodes = matches(v, "@hub-tab-" + tag)
         assert len(raw) == len(nodes) == 1, ("missing, hidden or duplicate TV dock target", tag)
         n = target_for(v, nodes[0])
-        assert n.get("focusable") == "true" and n.get("clickable") == "true", (tag, "inert TV dock target")
+        is_selected = nodes[0].get("selected") == "true" or n.get("selected") == "true"
+        assert n.get("enabled") == "true" and n.get("focusable") == "true", (tag, "inert TV dock target")
+        # Android 9 accessibility suppresses the click action for an already-selected Role.Tab.
+        # Every alternative tab still has to expose the click action; remote() proves actual focus.
+        assert is_selected or n.get("clickable") == "true", (tag, "inactive TV dock target has no click action")
         controls[tag] = bounds(n)
-        if nodes[0].get("selected") == "true" or n.get("selected") == "true":
+        if is_selected:
             selected_tags.append(tag)
     assert len(selected_tags) == 1, ("TV dock must have exactly one selected tab", selected_tags)
     if selected is not None:
@@ -984,16 +1096,22 @@ def finish_manifest(diagnostic_only=False):
     return 1 if any(r["status"]!="pass" for r in events) else 0
 
 def run_all():
-    if a.seed_vc67:
-        check(seed_vc67)
-        check(transfer_view)
-    else:
-        for fn in (home_view,nested_storage,settings_view,links_view,transfer_view):check(fn)
-        if a.role=="phone":check(verify_upgrade)
-        def extra_route_suite():
-            from extra_routes import run_extra_routes
-            run_extra_routes(globals())
-        check(extra_route_suite)
+    try:
+        if a.seed_vc67:
+            check(seed_vc67)
+            check(transfer_view)
+        else:
+            for fn in (home_view,nested_storage,settings_view,links_view,transfer_view):check(fn)
+            if a.role=="phone":check(verify_upgrade)
+            def extra_route_suite():
+                from extra_routes import run_extra_routes
+                run_extra_routes(globals())
+            check(extra_route_suite)
+    except StartupProofRejected as exc:
+        # A terminal launch rejection already produced a failing check and
+        # retained startup/foreground evidence. Remaining dependent scenarios
+        # are NOT RUN, not synthetic pass records. Keep the failing manifest.
+        issues.append("Startup proof rejected; remaining dependent scenarios not run: "+str(exc)[:240])
     return finish_manifest()
 
 if __name__=="__main__":sys.exit(run_all())

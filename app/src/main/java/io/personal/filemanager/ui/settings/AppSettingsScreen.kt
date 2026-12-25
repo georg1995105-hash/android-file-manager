@@ -1,4 +1,8 @@
 package io.personal.filemanager.ui.settings
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.background
@@ -65,6 +69,32 @@ fun AppSettingsScreen(showBack: Boolean = true) {
     val theme by settings.nexusTheme.collectAsStateWithLifecycle(initialValue = AppColors.theme)
     val tvLinksVisible by settings.tvLinksVisible.collectAsStateWithLifecycle(initialValue = false)
     var themePicker by rememberSaveable { mutableStateOf(false) }
+    // NavHost preserves this marker with the Settings entry, not globally.
+    // Mark only the History action, and restore after this entry is RESUMED
+    // (after its pop transition), not while leaving or on every composition.
+    var historyFocusPending by rememberSaveable { mutableStateOf(false) }
+    val historyRowFocus = remember { FocusRequester() }
+    var historyRowFocused by remember { mutableStateOf(false) }
+    if (tv) {
+        LifecycleResumeEffect(category, historyRowFocus) {
+            val restore = if (category == NexusSettingsCategory.STORAGE && historyFocusPending) {
+                scope.launch {
+                    // A focus node may attach on the next frame. Bound the
+                    // attempt to this resume; never steal later D-pad focus.
+                    repeat(3) {
+                        withFrameNanos { }
+                        if (historyRowFocused) {
+                            historyFocusPending = false
+                            return@launch
+                        }
+                        runCatching { historyRowFocus.requestFocus() }
+                    }
+                    historyFocusPending = false
+                }
+            } else null
+            onPauseOrDispose { restore?.cancel() }
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().then(if (rootPhone) {
@@ -97,7 +127,14 @@ fun AppSettingsScreen(showBack: Boolean = true) {
                     NexusSettingsCategory.STORAGE -> {
                         SettingsRow("Личное облако", Icons.Outlined.Cloud, "Google Диск") { navigator.open(Routes.CLOUD) }
                         SettingsDivider()
-                        SettingsRow("История передач", Icons.Outlined.History) { navigator.open(Routes.TRANSFER_HISTORY) }
+                        SettingsRow(
+                            "История передач", Icons.Outlined.History,
+                            modifier = if (tv) Modifier.focusRequester(historyRowFocus)
+                                .onFocusChanged { historyRowFocused = it.isFocused } else Modifier,
+                        ) {
+                            if (tv) historyFocusPending = true
+                            navigator.open(Routes.TRANSFER_HISTORY)
+                        }
                         SettingsDivider()
                         SettingsRow("Анализ памяти", Icons.Outlined.Storage) { navigator.open(Routes.ANALYZER) }
                         SettingsDivider()
@@ -377,10 +414,13 @@ private fun SettingsDivider() {
 }
 
 @Composable
-private fun SettingsRow(title: String, icon: ImageVector, subtitle: String? = null, onClick: () -> Unit) {
+private fun SettingsRow(
+    title: String, icon: ImageVector, subtitle: String? = null,
+    modifier: Modifier = Modifier, onClick: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(13.dp)
-    Row(Modifier.fillMaxWidth().clip(shape).tvRemoteFocus(shape).clickable(role = Role.Button, onClick = onClick)
+    Row(Modifier.fillMaxWidth().then(modifier).clip(shape).tvRemoteFocus(shape).clickable(role = Role.Button, onClick = onClick)
         .heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(22.dp))

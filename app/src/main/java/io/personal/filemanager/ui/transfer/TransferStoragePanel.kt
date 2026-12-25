@@ -1,5 +1,8 @@
 package io.personal.filemanager.ui.transfer
 
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.ui.semantics.Role
 import io.personal.filemanager.data.StorageRepository

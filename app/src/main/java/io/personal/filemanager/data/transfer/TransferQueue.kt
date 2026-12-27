@@ -15,7 +15,8 @@ import java.io.File
 import java.io.IOException
 
 /** Only a trusted destination and real local files can survive process death.
- * No token, receipt, cached content or permission to delete is persisted. */
+ * Only opaque receipt IDs are persisted for positive delivery reconciliation;
+ * no session credential, cached content or permission to delete is persisted. */
 internal class TransferQueue(
     private val context: Context,
     private val session: TransferPeerSession,
@@ -26,6 +27,7 @@ internal class TransferQueue(
     items: List<TransferManager.Shared>,
     val restored: Boolean = false,
     initialUncertain: List<TransferManager.Shared> = emptyList(),
+    initialUncertainKeys: Map<String, String> = emptyMap(),
 ) {
     val initialCount = items.size + initialUncertain.size
     var confirmedCount by mutableStateOf(0)
@@ -34,6 +36,8 @@ internal class TransferQueue(
         private set
     // A durable marker covers death between the server's commit and our ACK.
     private var committing: TransferManager.Shared? = null
+    private var committingKey: String? = null
+    private val uncertainKeys = initialUncertainKeys.toMutableMap()
     var pending by mutableStateOf(items)
         private set
     var failures by mutableStateOf(emptyMap<TransferManager.Shared, String>())
@@ -97,6 +101,35 @@ internal class TransferQueue(
     }
 
     /** Called on I/O. The active row stays in the persisted queue until finish succeeds. */
+    /** Reconcile only exact positive receipts on the same freshly authorized
+     * destination. Missing evidence is never permission to re-offer a file. */
+    suspend fun reconcileUncertain(manager: TransferManager, peer: TransferClient) {
+        val unknown = synchronized(this) {
+            check(!running && !discarded && peer.pin == pin &&
+                session.client === peer && session.queue === this)
+            if (!trusted || !peer.trusted) return
+            uncertain.mapNotNull { item ->
+                uncertainKeys[item.file.absolutePath]?.let { item to it }
+            }
+        }
+        for ((item, key) in unknown) {
+            currentCoroutineContext().ensureActive()
+            val receipt = peer.reconcileReceipt(item, key) ?: continue
+            synchronized(this) {
+                check(!discarded && session.client === peer && session.queue === this)
+                uncertain = uncertain.filterNot { it === item }
+                uncertainKeys.remove(item.file.absolutePath)
+                confirmedCount++
+            }
+            manager.detachOutgoingSelection(item)
+            // Do not turn persisted reconciliation evidence into permission to
+            // delete an original. Freshly sent, locally verified files retain
+            // their existing separate explicit free-space workflow.
+            save()
+            runCatching { manager.history.sent(item, device, true) }
+        }
+    }
+
     suspend fun send(manager: TransferManager, peer: TransferClient) {
         synchronized(this) {
             check(!running && !discarded && peer.pin == pin && session.client === peer && session.queue === this)
@@ -136,10 +169,11 @@ internal class TransferQueue(
                         if (started == 0L) { started = now; firstByte = bytes }
                         done = completed + bytes
                         if (now > started) bytesPerSecond = ((bytes - firstByte) * 1000 / (now - started)).coerceAtLeast(0)
-                    }, beforeCommit = {
+                    }, beforeCommit = { receiptId ->
                         synchronized(this) {
                             check(!discarded && session.queue === this && session.client === peer)
                             committing = item
+                            committingKey = receiptId
                         }
                         // Without a durable marker we cannot safely recover a
                         // persisted queue. Do not start the irreversible request.
@@ -149,6 +183,8 @@ internal class TransferQueue(
                     synchronized(this) {
                         pending = pending.filterNot { it === item }
                         committing = null
+                        committingKey = null
+                        uncertainKeys.remove(item.file.absolutePath)
                         active = null
                         confirmedCount++
                     }
@@ -165,14 +201,22 @@ internal class TransferQueue(
                     synchronized(this) {
                         pending = pending.filterNot { it === item }
                         if (uncertain.none { it === item }) uncertain = uncertain + item
+                        (e.receiptId ?: committingKey)?.let { uncertainKeys[item.file.absolutePath] = it }
                         committing = null
+                        committingKey = null
                     }
                     manager.detachOutgoingSelection(item)
                     save()
                     session.message = "Результат отправки не подтверждён"
                     currentCoroutineContext().ensureActive()
-                    // Other unstarted items remain pending for an explicit retry.
+                    // A fresh authenticated session may reconcile exact
+                    // committed receipts, but unresolved files remain uncertain.
+                    if (e.sessionExpired) throw TransferSessionExpiredException(e)
                     break
+                } catch (e: TransferSessionExpiredException) {
+                    throw e
+                } catch (e: TransferAuthorizationRequiredException) {
+                    throw e
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: IOException) {
@@ -185,7 +229,7 @@ internal class TransferQueue(
                     // A failure before the first POST is retryable; an attempted
                     // commit was already classified and retained above.
                     synchronized(this) {
-                        if (committing === item) committing = null
+                        if (committing === item) { committing = null; committingKey = null }
                         active = null
                     }
                 }
@@ -195,6 +239,16 @@ internal class TransferQueue(
                 pending.isNotEmpty() -> "Отправлено: $confirmedCount из $initialCount"
                 else -> "Отправлено: $confirmedCount"
             }
+        } catch (e: TransferSessionExpiredException) {
+            currentCoroutineContext().ensureActive()
+            reconnect = trusted
+            session.message = "Восстанавливаем соединение"
+            throw e
+        } catch (e: TransferAuthorizationRequiredException) {
+            currentCoroutineContext().ensureActive()
+            reconnect = trusted
+            session.message = "Доступ отозван. Подключите устройство заново."
+            throw e
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
             reconnect = trusted
@@ -223,16 +277,23 @@ internal class TransferQueue(
 
     private fun writeQueue() {
         val file = storage(context)
-        val (rows, unknown) = synchronized(this) {
-            if (!trusted) emptyList<TransferManager.Shared>() to emptyList<TransferManager.Shared>()
-            else pending.filterNot { it === committing } to
-                (uncertain + listOfNotNull(committing)).distinctBy { it.file.absolutePath }
+        val (rows, unknown, keys) = synchronized(this) {
+            if (!trusted) Triple(emptyList<TransferManager.Shared>(), emptyList<TransferManager.Shared>(), emptyMap<String, String>())
+            else Triple(pending.filterNot { it === committing },
+                (uncertain + listOfNotNull(committing)).distinctBy { it.file.absolutePath },
+                uncertainKeys.toMutableMap().apply {
+                    val path = committing?.file?.absolutePath
+                    val key = committingKey
+                    if (path != null && key != null) put(path, key)
+                })
         }
         fun encode(items: List<TransferManager.Shared>, includeTemporary: Boolean = false): JSONArray = JSONArray().apply {
             for (item in items) {
                 if (!includeTemporary && item.file.toPath().startsWith(context.cacheDir.toPath())) continue
-                put(JSONObject().put("path", item.file.absolutePath).put("name", item.name)
-                    .put("size", item.size).put("modified", item.modified).put("hash", item.hash))
+                val row = JSONObject().put("path", item.file.absolutePath).put("name", item.name)
+                    .put("size", item.size).put("modified", item.modified).put("hash", item.hash)
+                if (includeTemporary) keys[item.file.absolutePath]?.let { row.put("receiptId", it) }
+                put(row)
             }
         }
         val list = encode(rows)
@@ -282,11 +343,17 @@ internal class TransferQueue(
                 // Legacy records cannot prove whether their active item was
                 // already committed. Keep them visible as uncertain, not retryable.
                 val knownFormat = json.optInt("format") == 2
-                val unknown = if (knownFormat) decode(json.optJSONArray("uncertain") ?: JSONArray()) else items
+                val uncertaintyRows = json.optJSONArray("uncertain") ?: JSONArray()
+                val unknown = if (knownFormat) decode(uncertaintyRows) else items
                 val known = if (knownFormat) items else emptyList()
+                val keys = if (knownFormat) (0 until uncertaintyRows.length()).mapNotNull { i ->
+                    val row = uncertaintyRows.getJSONObject(i)
+                    row.optString("receiptId").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+                        ?.let { row.getString("path") to it }
+                }.toMap() else emptyMap()
                 require(known.size + unknown.size in 1..1000)
                 TransferQueue(context.applicationContext, session, json.getString("device"), json.getString("address"),
-                    json.getString("pin"), true, known, restored = true, initialUncertain = unknown).apply {
+                    json.getString("pin"), true, known, restored = true, initialUncertain = unknown, initialUncertainKeys = keys).apply {
                     reconnect = false
                     paused.value = true
                 }

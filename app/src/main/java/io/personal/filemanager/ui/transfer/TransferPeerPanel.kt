@@ -39,6 +39,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.personal.filemanager.core.formatSize
 import io.personal.filemanager.data.transfer.TransferClient
+import io.personal.filemanager.data.transfer.TransferPermissionProof
+import io.personal.filemanager.data.transfer.TransferSessionExpiredException
+import io.personal.filemanager.data.transfer.TransferAuthorizationRequiredException
+import io.personal.filemanager.data.transfer.TransferMutualConsent
 import io.personal.filemanager.data.transfer.TransferManager
 import io.personal.filemanager.data.transfer.TransferReceipt
 import io.personal.filemanager.data.transfer.TransferQueue
@@ -52,6 +56,18 @@ import kotlinx.coroutines.*
 /** Only an explicit picker result can arm a send to a pinned recipient. */
 // A small bounded foreground-only identity probe pool.
 private val identityProbeDispatcher = Dispatchers.IO.limitedParallelism(4)
+private const val PERMISSION_PROOF_TTL_MS = 15_000L
+private data class PeerPermissionObservation(
+    val pin: String,
+    val proof: TransferPermissionProof,
+    val at: Long,
+    val epoch: Long,
+    val resume: Int,
+) {
+    fun fresh(expectedPin: String, currentEpoch: Long, currentResume: Int): Boolean =
+        pin == expectedPin && epoch == currentEpoch && resume == currentResume &&
+            android.os.SystemClock.elapsedRealtime() - at < PERMISSION_PROOF_TTL_MS
+}
 
 @Composable
 internal fun TransferPeerPanel(
@@ -100,6 +116,8 @@ internal fun TransferPeerPanel(
         onDispose { if (wideLayout) inboundPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     var verifiedNearby by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var permissionProofs by remember { mutableStateOf<Map<String, PeerPermissionObservation>>(emptyMap()) }
+    var legacyOffer by remember { mutableStateOf<Pair<TransferClient, String>?>(null) }
     var resumeRevision by remember { mutableIntStateOf(0) }
     var foreground by remember { mutableStateOf(false) }
     var proofEpoch by remember { mutableLongStateOf(-1L) }
@@ -134,6 +152,8 @@ internal fun TransferPeerPanel(
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 message = when {
+                    e is TransferAuthorizationRequiredException -> "Подключите устройство заново"
+                    e is TransferSessionExpiredException -> "Сеанс истёк. Повторите подключение"
                     e is IOException -> "Не удалось подключиться. Проверьте, что устройство в сети"
                     e is TransferHttpException && e.status in listOf(401, 403) -> "Не удалось подтвердить доверенное подключение. Подключите устройство заново"
                     else -> e.message ?: "Ошибка подключения"
@@ -161,8 +181,36 @@ internal fun TransferPeerPanel(
         pending.save()
         return pending
     }
+    fun markAuthorized(peer: TransferClient) {
+        val pin = normalizeTransferPin(peer.pin) ?: return
+        permissionProofs = permissionProofs + (peer.base to PeerPermissionObservation(pin,
+            TransferPermissionProof.AUTHORIZED, android.os.SystemClock.elapsedRealtime(), networkEpoch, resumeRevision))
+    }
+    fun markRevoked(peer: TransferClient) {
+        val pin = normalizeTransferPin(peer.pin) ?: return
+        // A permission denial from a pinned device is not a network outage.
+        verifiedNearby = verifiedNearby + (peer.base to pin)
+        permissionProofs = permissionProofs + (peer.base to PeerPermissionObservation(pin,
+            TransferPermissionProof.REVOKED, android.os.SystemClock.elapsedRealtime(), networkEpoch, resumeRevision))
+    }
+    suspend fun grantReciprocal(peer: TransferClient, name: String, reportFailure: Boolean) {
+        val pin = normalizeTransferPin(peer.pin) ?: return
+        if (session.client !== peer || !peer.trusted || !peer.supportsReciprocal ||
+            !TransferMutualConsent.allowed(context.applicationContext, pin) ||
+            TransferMutualConsent.completed(context.applicationContext, pin)) return
+        val success = try {
+            peer.enableReciprocal(context.applicationContext, name, manager.state.value.addresses.firstOrNull())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        if (!success && reportFailure && session.client === peer)
+            message = "Отправка доступна. Не удалось настроить встречный приём"
+    }
     suspend fun connect(name: String, rawAddress: String, previous: TransferQueue? = null, automatic: Boolean = false,
-                        expectedPin: String? = null, freshProof: String? = null): TransferClient {
+                        expectedPin: String? = null, freshProof: String? = null,
+                        mutualIntent: Boolean = false): TransferClient {
         message = "Подключение к «$name»…"
         val probe = TransferClient(rawAddress)
         session.connectingClient = probe
@@ -179,8 +227,13 @@ internal fun TransferPeerPanel(
             }
             val peer = TransferClient(probe.base, fingerprint)
             session.connectingClient = peer
-            peer.pairTrusted(context.applicationContext, Build.MODEL, automatic) {
-                message = "Сверьте код $it и разрешите подключение на другом устройстве"
+            try {
+                peer.pairTrusted(context.applicationContext, Build.MODEL, automatic) {
+                    message = "Сверьте код $it и разрешите подключение на другом устройстве"
+                }
+            } catch (e: TransferAuthorizationRequiredException) {
+                markRevoked(peer)
+                throw e
             }
             currentCoroutineContext().ensureActive()
             check(peer.token.isNotEmpty()) { "Подключение не подтверждено" }
@@ -193,13 +246,23 @@ internal fun TransferPeerPanel(
             if (client?.pin != peer.pin) receipts = emptyList()
             client = peer; connectedName = name; files = emptyList()
             message = "Подключено к «$name»"
+            if (peer.trusted) {
+                markAuthorized(peer)
+                val pin = normalizeTransferPin(peer.pin)
+                if (pin != null && peer.supportsReciprocal && mutualIntent && expectedPin != null &&
+                    matchesTransferPin(expectedPin, pin)) {
+                    TransferMutualConsent.allow(context.applicationContext, pin)
+                }
+                // Retry only already-recorded consent following a real authenticated pairing.
+                grantReciprocal(peer, name, reportFailure = mutualIntent)
+            }
             return peer
         } finally {
             session.connectingClient = null
         }
     }
     fun recoverableBeforePayload(error: Exception): Boolean =
-        error is IOException || (error is TransferHttpException && error.status in listOf(401, 403))
+        error is IOException // Includes typed expiry; a genuine denial must not be retried.
 
     suspend fun resolveKnown(name: String, expectedPin: String, hint: String?): PeerProbeTarget {
         val pin = requireNotNull(normalizeTransferPin(expectedPin))
@@ -236,7 +299,10 @@ internal fun TransferPeerPanel(
     }
 
     fun markUnavailable(peer: TransferClient?) {
-        peer?.let { verifiedNearby = verifiedNearby - it.base }
+        peer?.let {
+            verifiedNearby = verifiedNearby - it.base
+            permissionProofs = permissionProofs - it.base
+        }
     }
 
     suspend fun resume(pending: TransferQueue, automatic: Boolean) {
@@ -255,7 +321,10 @@ internal fun TransferPeerPanel(
                 try {
                     // Harmless pinned/authenticated proof; short timeout, NO payload.
                     pending.measure(measured, manager)
-                    if (measured.trusted) normalizeTransferPin(pending.pin)?.let { verifiedNearby = verifiedNearby + (measured.base to it) }
+                    if (measured.trusted) {
+                        normalizeTransferPin(pending.pin)?.let { verifiedNearby = verifiedNearby + (measured.base to it) }
+                        markAuthorized(measured)
+                    }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     if (!pending.trusted || !recoverableBeforePayload(e)) throw e
@@ -274,14 +343,74 @@ internal fun TransferPeerPanel(
             if (pending.trusted) check(active.trusted) { "Подключите доверенное устройство заново" }
             currentCoroutineContext().ensureActive()
             if (queue !== pending || (automatic && pending.paused.value)) return
+            // Positive exact receipt reconciliation is read-only on the receiver.
+            // No uncertain item is ever re-offered; explicit Continue may proceed
+            // with other, previously unstarted items.
+            if (pending.uncertain.isNotEmpty()) pending.reconcileUncertain(manager, active)
+            currentCoroutineContext().ensureActive()
+            if (queue !== pending || pending.paused.value) return
+            if (pending.pending.isEmpty()) {
+                if (pending.uncertain.isEmpty()) queue = null
+                else message = "Результат отправки не подтверждён"
+                return
+            }
+            if (automatic && pending.uncertain.isNotEmpty()) {
+                message = "Результат отправки не подтверждён. Проверьте очередь"
+                return
+            }
             if (pending.remoteFree in 0 until pending.pending.sumOf { it.size }) {
                 message = "У получателя недостаточно места"
                 return
             }
-            // Never restart this call automatically: its own durable per-file
-            // commit/uncertain markers are the only authority for partial retries.
-            pending.send(manager, active)
+            try {
+                pending.send(manager, active)
+            } catch (e: TransferSessionExpiredException) {
+                currentCoroutineContext().ensureActive()
+                // Typed expiry can accompany a persisted uncertain receipt. Renew
+                // once, reconcile without replay, then send only known unsent items.
+                if (!pending.trusted || queue !== pending || pending.paused.value ||
+                    (pending.uncertain.isEmpty() && pending.pending.isEmpty())) throw e
+                pending.reconnect = true
+                pending.save()
+                message = "Восстанавливаем подключение…"
+                val renewed = connectKnown(pending.device, pending.pin, active.base, pending)
+                pending.measure(renewed, manager)
+                currentCoroutineContext().ensureActive()
+                if (queue !== pending || pending.paused.value) return
+                if (pending.uncertain.isNotEmpty()) pending.reconcileUncertain(manager, renewed)
+                currentCoroutineContext().ensureActive()
+                if (queue !== pending || pending.paused.value) return
+                if (pending.uncertain.isNotEmpty()) {
+                    message = "Результат отправки не подтверждён. Проверьте очередь"
+                    return
+                }
+                if (pending.pending.isEmpty()) {
+                    queue = null
+                    return
+                }
+                if (pending.remoteFree in 0 until pending.pending.sumOf { it.size }) {
+                    message = "У получателя недостаточно места"
+                    return
+                }
+                check(renewed.trusted && matchesTransferPin(pending.pin, renewed.pin.orEmpty())) {
+                    "Подключите доверенное устройство заново"
+                }
+                // Exactly one renewed attempt in this call. Successfully sent items
+                // have already been detached by the original queue, not reconstructed.
+                pending.send(manager, renewed)
+            }
             if (pending.pending.isEmpty() && pending.uncertain.isEmpty() && queue === pending) queue = null
+        } catch (_: TransferAuthorizationRequiredException) {
+            currentCoroutineContext().ensureActive()
+            client?.takeIf { matchesTransferPin(pending.pin, it.pin.orEmpty()) }?.let(::markRevoked)
+            pending.reconnect = pending.trusted
+            pending.save()
+            message = "Подключите устройство заново"
+        } catch (_: TransferSessionExpiredException) {
+            currentCoroutineContext().ensureActive()
+            pending.reconnect = pending.trusted
+            pending.save()
+            message = "Сеанс истёк. Повторите отправку"
         } catch (_: IOException) {
             currentCoroutineContext().ensureActive()
             markUnavailable(client)
@@ -290,7 +419,6 @@ internal fun TransferPeerPanel(
             message = "Устройство не в сети. Повторите отправку, когда оно доступно"
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            pending.reconnect = pending.trusted && e is TransferHttpException && e.status in listOf(401, 403)
             pending.save()
             throw e
         }
@@ -322,10 +450,12 @@ internal fun TransferPeerPanel(
         val pins = knownPins.values.toSet()
         if (!foreground || proofEpoch != networkEpoch || proofResume != resumeRevision) {
             verifiedNearby = emptyMap()
+            permissionProofs = emptyMap()
             proofEpoch = networkEpoch
             proofResume = resumeRevision
         }
         verifiedNearby = verifiedNearby.filter { (address, pin) -> address in observed && pin in pins }
+        permissionProofs = permissionProofs.filter { (address, value) -> address in observed && value.pin in pins }
         checkedPins = emptySet()
         if (pins.isEmpty() || !foreground) return@LaunchedEffect
         val advertised = visible.distinctBy { it.address }.sortedByDescending {
@@ -339,19 +469,39 @@ internal fun TransferPeerPanel(
         }
         var missDelay = 750L
         while (isActive) {
-            probeTrustedEndpoints<String>(
+            val cached = permissionProofs
+            probeTrustedEndpoints<PeerPermissionObservation>(
                 targets = targets, trustedPins = pins, parallelism = 4,
                 inspect = { address -> withContext(identityProbeDispatcher) {
                     TransferClient(address).inspect(timeoutMillis = 1500)
                 } },
-                // Presence means a fresh authenticated TLS identity, not a
-                // bearer session. Pairing every probe would revoke the peer's
-                // current transfer/session. Only the recipient tap pairs.
-                authenticate = { _, pin -> pin },
+                // Keep TLS identity independently of the non-mutating receive permission proof.
+                // No probe pairs, authorizes, rotates tokens, or changes the active session.
+                authenticate = { address, pin ->
+                    cached[address]?.takeIf { it.fresh(pin, networkEpoch, resumeRevision) }
+                        ?: PeerPermissionObservation(pin, try {
+                            withContext(identityProbeDispatcher) {
+                                TransferClient(address, pin).checkPermission(context.applicationContext)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            TransferPermissionProof.UNKNOWN
+                        }, android.os.SystemClock.elapsedRealtime(), networkEpoch, resumeRevision)
+                },
                 onResult = { result ->
-                    if (result.authenticated != null && result.pin != null)
-                        verifiedNearby = verifiedNearby + (result.target.address to result.pin)
-                    else verifiedNearby = verifiedNearby - result.target.address
+                    val address = result.target.address
+                    val proof = result.authenticated
+                    // A valid pinned TLS identity remains useful to the reconnect resolver,
+                    // even when an old or revoked permission is not authorized for sending.
+                    if (result.pin != null) {
+                        verifiedNearby = verifiedNearby + (address to result.pin)
+                        if (proof != null && (permissionProofs[address]?.at ?: -1L) <= proof.at)
+                            permissionProofs = permissionProofs + (address to proof)
+                    } else {
+                        verifiedNearby = verifiedNearby - address
+                        permissionProofs = permissionProofs - address
+                    }
                 },
             )
             checkedPins = pins
@@ -381,13 +531,20 @@ internal fun TransferPeerPanel(
         resume(prepared, false)
     }
 
-    fun selectPeer(name: String, endpoint: String?, expectedPin: String? = null, automaticKnown: Boolean = false) {
+    fun selectPeer(name: String, endpoint: String?, expectedPin: String? = null, automaticKnown: Boolean = false,
+                   mutualIntent: Boolean = false) {
         if (busy || session.preparingSelection || !session.queueLoaded || queue != null) return
         val intended = manager.selectedFiles().takeIf { it.isNotEmpty() && session.hasSendConsent(it) }
         runTransfer {
             val peer = if (automaticKnown && expectedPin != null) connectKnown(name, expectedPin, endpoint)
-                else connect(name, requireNotNull(endpoint), expectedPin = expectedPin)
+                else connect(name, requireNotNull(endpoint), expectedPin = expectedPin, mutualIntent = mutualIntent)
             sendConsented(peer, name, intended)
+            val pin = normalizeTransferPin(peer.pin)
+            // Legacy upgrade is offered only after a deliberate device-row action,
+            // never from discovery, automatic recovery, or a fresh native QR scan.
+            if (automaticKnown && !mutualIntent && pin != null && peer.trusted &&
+                peer.supportsReciprocal && session.client === peer &&
+                TransferMutualConsent.canOffer(context.applicationContext, pin)) legacyOffer = peer to name
         }
     }
     fun submitFiles(source: suspend () -> List<java.io.File>) {
@@ -438,7 +595,7 @@ internal fun TransferPeerPanel(
         onNativeQrConsumed()
         if (busy || session.preparingSelection || queue != null) {
             message = "Завершите текущую передачу"
-        } else selectPeer(target.deviceName, target.appAddress, target.fingerprint)
+        } else selectPeer(target.deviceName, target.appAddress, target.fingerprint, mutualIntent = true)
     }
     LaunchedEffect(connected, currentPeer?.base) {
         if (connected && manual) {
@@ -491,17 +648,25 @@ internal fun TransferPeerPanel(
                         key(pin) {
                             val mayClick = canConnect
                             val online = endpoint != null
+                            val permission = endpoint?.let { permissionProofs[it] }?.takeIf {
+                                foreground && it.fresh(pin, networkEpoch, resumeRevision)
+                            }?.proof
+                            val authorizedOnline = online && permission == TransferPermissionProof.AUTHORIZED
                             val unseen = wideLayout && !online && (!foreground ||
                                 (cachedTargets.none { it.expectedPin == pin } &&
                                     visible.none { knownPins[it.name.removePrefix("Мои файлы ")] == pin }))
                             val checking = !online && ((foreground && pin !in checkedPins) || (busy && selected))
                             val statusTint = when {
-                                online -> androidx.compose.ui.graphics.Color(0xFF80D6A4)
+                                authorizedOnline -> androidx.compose.ui.graphics.Color(0xFF80D6A4)
+                                online && permission == TransferPermissionProof.REVOKED -> androidx.compose.ui.graphics.Color(0xFFF19A98)
+                                online -> MaterialTheme.colorScheme.onSurfaceVariant
                                 checking || unseen -> MaterialTheme.colorScheme.onSurfaceVariant
                                 else -> androidx.compose.ui.graphics.Color(0xFFF19A98)
                             }
                             val stateLabel = when {
-                                online -> "В сети"
+                                authorizedOnline -> "В сети"
+                                online && permission == TransferPermissionProof.REVOKED -> "В сети · нужен QR"
+                                online -> "В сети · проверка"
                                 checking -> "Проверяем…"
                                 unseen -> "Статус неизвестен"
                                 else -> "Не в сети"
@@ -673,6 +838,35 @@ internal fun TransferPeerPanel(
         } },
         confirmButton = { TextButton(onClick = { addOpen = false }, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") } },
     )
+    val offer = legacyOffer?.takeIf { (peer, _) ->
+        session.client === peer && canConnect && foreground && !additionalOpen && !addOpen
+    }
+    offer?.let { (peer, name) ->
+        val pin = normalizeTransferPin(peer.pin)
+        if (pin != null && TransferMutualConsent.canOffer(context.applicationContext, pin)) {
+            fun decline() {
+                if (session.client === peer) TransferMutualConsent.defer(context.applicationContext, pin)
+                legacyOffer = null
+            }
+            AlertDialog(
+                onDismissRequest = ::decline,
+                title = { Text("Разрешить приём от этого устройства?") },
+                text = { Text("«$name» сможет отправлять вам файлы. Доступ к вашим файлам не предоставляется.") },
+                confirmButton = { TextButton(onClick = {
+                    legacyOffer = null
+                    if (session.client === peer && canConnect && peer.trusted && peer.supportsReciprocal &&
+                        normalizeTransferPin(peer.pin) == pin) {
+                        TransferMutualConsent.allow(context.applicationContext, pin)
+                        runTransfer { grantReciprocal(peer, name, reportFailure = true) }
+                    }
+                }, modifier = Modifier.tvRemoteFocus()) { Text("Разрешить") } },
+                dismissButton = { TextButton(onClick = ::decline, modifier = Modifier.tvRemoteFocus()) { Text("Не сейчас") } },
+            )
+        }
+    }
+    LaunchedEffect(currentPeer) {
+        if (legacyOffer?.first !== currentPeer) legacyOffer = null
+    }
     if (dismissPending != null) AlertDialog(
         onDismissRequest = { dismissPending = null }, title = { Text("Закрыть очередь?") },
         text = { Text(if (dismissPending?.uncertain?.isNotEmpty() == true)
@@ -739,7 +933,7 @@ internal fun TransferPeerPanel(
                         selectPeer(address.trim().removePrefix("https://").substringBefore(':'), address)
                     }) { Text("Подключиться") }
                 }
-                if (connected && currentPeer != null) {
+                if (connected && currentPeer != null && !currentPeer.uploadOnly) {
                     TextButton(enabled = !busy, modifier = Modifier.fillMaxWidth().tvRemoteFocus(), onClick = {
                         pullOpen = !pullOpen
                         if (pullOpen) runTransfer { refreshFiles(currentPeer) }

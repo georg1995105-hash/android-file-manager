@@ -95,7 +95,7 @@ internal fun TransferQrScannerDialog(
         modifier = Modifier.testTag("transfer.qr.scanner"),
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true),
-        title = { Text("QR получателя") },
+        title = { Text("QR устройства") },
         text = {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -130,7 +130,7 @@ internal fun TransferQrScannerDialog(
                                 )
                             }
                         }
-                        Text("Наведите камеру на QR-код получателя.")
+                        Text("Наведите камеру на QR-код устройства для обмена файлами.")
                     }
                 }
             }

@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -37,6 +38,46 @@ import java.io.File
 
 /** Максимальная сторона декодируемого кадра: защищает память на снимках 50–200 Мп. */
 private const val MAX_DECODE_PX = 4096
+
+/** Remote-only state; transforms a single already bounded decoded image. */
+internal class TvPhotoZoom {
+    var scale by mutableFloatStateOf(1f)
+        private set
+    var offset by mutableStateOf(Offset.Zero)
+        private set
+    private var viewport = IntSize.Zero
+    private var imageSize = IntSize.Zero
+    val zoomed: Boolean get() = scale > 1f
+
+    fun viewportChanged(size: IntSize) {
+        viewport = size
+        offset = clamp(offset)
+    }
+    fun imageChanged(width: Int, height: Int) {
+        imageSize = IntSize(width.coerceAtLeast(0), height.coerceAtLeast(0))
+        offset = clamp(offset)
+    }
+    fun toggle() {
+        if (imageSize.width <= 0 || imageSize.height <= 0) return
+        scale = if (zoomed) 1f else 2.5f
+        offset = Offset.Zero
+    }
+    fun pan(horizontal: Int, vertical: Int) {
+        if (!zoomed) return
+        offset = clamp(offset - Offset(
+            horizontal * viewport.width * .18f,
+            vertical * viewport.height * .18f,
+        ))
+    }
+    private fun clamp(value: Offset): Offset {
+        if (!zoomed || viewport.width <= 0 || viewport.height <= 0 ||
+            imageSize.width <= 0 || imageSize.height <= 0) return Offset.Zero
+        val fit = minOf(viewport.width.toFloat() / imageSize.width, viewport.height.toFloat() / imageSize.height)
+        val maxX = ((imageSize.width * fit * scale - viewport.width) / 2f).coerceAtLeast(0f)
+        val maxY = ((imageSize.height * fit * scale - viewport.height) / 2f).coerceAtLeast(0f)
+        return Offset(value.x.coerceIn(-maxX, maxX), value.y.coerceIn(-maxY, maxY))
+    }
+}
 
 fun Context.findActivity(): Activity? {
     var c: Context? = this
@@ -58,12 +99,18 @@ internal fun ZoomableImage(
     dismissEnabled: Boolean = false,
     onDismiss: (() -> Unit)? = null,
     onTap: () -> Unit,
+    tvZoom: TvPhotoZoom? = null,
 ) {
     val context = LocalContext.current
     val tap by rememberUpdatedState(onTap)
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(IntSize.Zero) }
+    var decodedSize by remember(path) { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(tvZoom, size, decodedSize) {
+        tvZoom?.viewportChanged(size)
+        tvZoom?.imageChanged(decodedSize.width, decodedSize.height)
+    }
 
     LaunchedEffect(isCurrent) {
         if (!isCurrent) {
@@ -95,7 +142,8 @@ internal fun ZoomableImage(
         Box(
             Modifier
                 .fillMaxSize()
-                .onSizeChanged { size = it }
+                .then(if (tvZoom != null) Modifier.clipToBounds() else Modifier)
+                .onSizeChanged { size = it; tvZoom?.viewportChanged(it) }
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { tap() },
@@ -134,13 +182,14 @@ internal fun ZoomableImage(
                 model = request,
                 contentDescription = File(path).name,
                 contentScale = ContentScale.Fit,
+                onSuccess = { success -> decodedSize = IntSize(success.result.image.width, success.result.image.height) },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y
+                        scaleX = tvZoom?.scale ?: scale
+                        scaleY = tvZoom?.scale ?: scale
+                        translationX = tvZoom?.offset?.x ?: offset.x
+                        translationY = tvZoom?.offset?.y ?: offset.y
                     },
                 loading = {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }

@@ -74,6 +74,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -122,6 +124,7 @@ import io.personal.filemanager.ui.appContainer
 import io.personal.filemanager.ui.appViewModel
 import io.personal.filemanager.ui.components.FileDetailsSheet
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -166,6 +169,12 @@ fun MediaViewerScreen(path: String) {
     val settledPath = items[pagerState.settledPage.coerceIn(0, items.lastIndex)]
     val currentIsVideo = MediaViewerViewModel.isVideo(currentPath)
     val videoActive = currentIsVideo && video.path == currentPath
+    val tvPhotoZoom = remember(currentPath) { TvPhotoZoom() }
+    var lastPhotoTap by remember(currentPath) { mutableLongStateOf(-1L) }
+    var photoClickJob by remember(currentPath) { mutableStateOf<Job?>(null) }
+    DisposableEffect(currentPath) {
+        onDispose { photoClickJob?.cancel() }
+    }
 
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -349,24 +358,63 @@ fun MediaViewerScreen(path: String) {
                     dismissEnabled = dismissEnabled,
                     onDismiss = dismissAction,
                     onTap = { controlsVisible = !controlsVisible; touch() },
+                    tvZoom = if (tv && pagePath == currentPath) tvPhotoZoom else null,
                 )
             }
         }
 
         if(tv) {
             Box(Modifier.fillMaxSize().testTag("tv-media-surface").focusRequester(remoteSurface)
+                .semantics {
+                    if (!currentIsVideo) stateDescription = if (tvPhotoZoom.zoomed) "Увеличено" else "По размеру экрана"
+                }
                 .onPreviewKeyEvent { e ->
-                    if(e.type!=KeyEventType.KeyDown) false else when(e.key) {
-                        Key.DirectionLeft -> {goTo(currentIndex-1);true}
-                        Key.DirectionRight -> {goTo(currentIndex+1);true}
-                        Key.DirectionCenter,Key.Enter -> {
-                            if(videoActive && video.error==null) { controlsVisible = true; vm.togglePlay() }
-                            else controlsVisible = !controlsVisible
-                            touch(); true
+                    if(e.type!=KeyEventType.KeyDown) false else {
+                        // Only two distinct presses count, not the repeat from one held OK key.
+                        if (e.key != Key.DirectionCenter && e.key != Key.Enter) {
+                            photoClickJob?.cancel()
+                            lastPhotoTap = -1L
                         }
-                        Key.DirectionDown -> { controlsVisible = true; tvControlFocusPending = true; touch(); true }
-                        Key.DirectionUp -> { controlsVisible = true; tvTopFocusPending = true; touch(); true }
-                        else -> false
+                        val panning = !currentIsVideo && tvPhotoZoom.zoomed
+                        when(e.key) {
+                            Key.DirectionLeft -> { if (panning) tvPhotoZoom.pan(-1, 0) else goTo(currentIndex-1); true }
+                            Key.DirectionRight -> { if (panning) tvPhotoZoom.pan(1, 0) else goTo(currentIndex+1); true }
+                            Key.DirectionCenter,Key.Enter -> {
+                                if (currentIsVideo) {
+                                    if(videoActive && video.error==null) { controlsVisible = true; vm.togglePlay() }
+                                    else controlsVisible = !controlsVisible
+                                } else if (e.nativeKeyEvent.repeatCount == 0) {
+                                    val now = android.os.SystemClock.elapsedRealtime()
+                                    val doubleTap = lastPhotoTap >= 0L && now - lastPhotoTap in 0L..350L
+                                    photoClickJob?.cancel()
+                                    if (doubleTap) {
+                                        lastPhotoTap = -1L
+                                        tvPhotoZoom.toggle()
+                                        controlsVisible = false
+                                    } else {
+                                        lastPhotoTap = now
+                                        photoClickJob = scope.launch {
+                                            delay(350L)
+                                            lastPhotoTap = -1L
+                                            if (!tvPhotoZoom.zoomed) controlsVisible = !controlsVisible
+                                            touch()
+                                        }
+                                    }
+                                }
+                                touch(); true
+                            }
+                            Key.DirectionDown -> {
+                                if (panning) tvPhotoZoom.pan(0, 1)
+                                else { controlsVisible = true; tvControlFocusPending = true; touch() }
+                                true
+                            }
+                            Key.DirectionUp -> {
+                                if (panning) tvPhotoZoom.pan(0, -1)
+                                else { controlsVisible = true; tvTopFocusPending = true; touch() }
+                                true
+                            }
+                            else -> false
+                        }
                     }
                 }.focusable())
             LaunchedEffect(Unit){remoteSurface.requestFocus()}

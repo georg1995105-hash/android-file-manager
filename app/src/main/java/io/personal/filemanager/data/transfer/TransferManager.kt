@@ -34,8 +34,9 @@ class TransferManager(private val context: Context) {
     internal val history by lazy { TransferHistory(context) }
     internal val access = TransferAccess(context)
     private val partials = TransferPartials(context)
+    private val receiptLedger = TransferReceiptLedger(context)
     private data class Upload(val owner: String, val name: String, val size: Long, val hash: String, val batch: String,
-        val native: Boolean, val resume: String?, val peer: String, var saved: File? = null,
+        val native: Boolean, val resume: String?, val peer: String, val identity: String?, var saved: File? = null,
         @Volatile var receiver: IncomingTransfer? = null, @Volatile var done: Boolean = false,
         @Volatile var cancelled: Boolean = false, @Volatile var receivedBytes: Long = 0, var finishedAt: Long = 0)
     data class Shared(val file: File, val name: String, val size: Long, val modified: Long, val hash: String) {
@@ -119,6 +120,7 @@ class TransferManager(private val context: Context) {
 
     fun hasExplicitReceiver() = synchronized(lock) { browserServer != null }
     fun foregroundOpened() {
+        runCatching { TransferMutualConsent.repairMirrors(context) }
         synchronized(lock) { foregroundRequested = true }
         start(automatic = true)
     }
@@ -238,7 +240,7 @@ class TransferManager(private val context: Context) {
         val key = id()
         var replaced: Upload? = null
         val upload = synchronized(lock) {
-            require(access.live(token))
+            if (!access.live(token)) throw TransferSessionExpiredException()
             if (resume != null) {
                 val previous = uploads.entries.firstOrNull { !it.value.done && it.value.resume == resume }
                 if (previous != null) {
@@ -250,7 +252,7 @@ class TransferManager(private val context: Context) {
             require(uploads.values.count { !it.done } < 100 && uploads.values.count { it.owner == token && !it.done } < 8)
             val batch = v.optString("batch")
             require(batch.isEmpty() || batches[batch] == token)
-            Upload(token, name, size, hash, batch, native, resume, session.name).also { uploads[key] = it }
+            Upload(token, name, size, hash, batch, native, resume, session.name, session.identity).also { uploads[key] = it }
         }
         try {
             replaced?.release()
@@ -262,7 +264,7 @@ class TransferManager(private val context: Context) {
             synchronized(lock) {
                 if (uploads[key] !== upload || !access.live(token)) {
                     if (partial == null) receiver.close() else receiver.detach()
-                    error("Сеанс остановлен")
+                    throw TransferSessionExpiredException()
                 }
                 if (resume != null) partials.remember(resume, receiver)
                 upload.receivedBytes = receiver.offset()
@@ -286,12 +288,14 @@ class TransferManager(private val context: Context) {
         peerSession.discardQueue()
         peerSession.cancel()
         synchronized(lock) {
-            access.clear(forget = true)
+            val accessCleared = runCatching { access.clear(forget = true) }.isSuccess
+            val receiptsCleared = runCatching { receiptLedger.clear() }.getOrDefault(false)
             uploads.values.toList().forEach { upload -> scope.launch { upload.release() } }
             uploads.clear()
             pruneSessions()
             update { it.copy(receiving = emptyList(), receiveNotice = null, progress = "",
-                message = "Устройства забыты, доступ закрыт") }
+                message = if (accessCleared && receiptsCleared) "Устройства забыты, доступ закрыт"
+                    else "Не удалось полностью сохранить удаление доверия") }
         }
     }
 
@@ -488,6 +492,12 @@ class TransferManager(private val context: Context) {
                 val type = when (r.path) { "/appjs" -> "text/javascript"; "/style" -> "text/css"; else -> "text/html; charset=utf-8" }
                 LocalHttpsServer.reply(out, 200, type, context.assets.open("transfer/$asset").use { it.readBytes() }); return
             }
+            if (tls && r.path == "/trust" && r.method == "POST") {
+                val key = body(r).getString("deviceKey")
+                require(key.matches(Regex("[a-f0-9]{64}")))
+                json(out, obj = JSONObject().put("version", 1).put("authorized", access.authorizes(key)))
+                return
+            }
             if (r.path == "/pair" && r.method == "POST") {
                 val value = body(r)
                 synchronized(lock) {
@@ -508,6 +518,7 @@ class TransferManager(private val context: Context) {
             if (r.path.startsWith("/download/") && r.method == "GET") {
                 val ticket = tickets[r.path.removePrefix("/download/")] ?: error("Ссылка истекла")
                 val session = access.session(ticket.first, tls)
+                if (session.uploadOnly) throw TransferScopeDeniedException()
                 val remote = if (ticket.second.startsWith("r")) {
                     require(tls && r.headers["authorization"] == "Bearer " + ticket.first)
                     requireNotNull(session.remote)
@@ -537,7 +548,15 @@ class TransferManager(private val context: Context) {
             val token = r.headers["authorization"]?.removePrefix("Bearer ") ?: error("Требуется подключение")
             synchronized(lock) { pruneSessions() }
             val session = access.session(token, tls)
+            if (session.uploadOnly && !reciprocalUploadAllowed(r.method, r.path))
+                throw TransferScopeDeniedException()
             when {
+                tls && r.method == "POST" && r.path == "/reciprocal" -> {
+                    val request = body(r)
+                    json(out, obj = access.acceptReciprocal(token,
+                        ReciprocalBinding.parse(request.getJSONObject("binding")),
+                        ReciprocalSignature.parse(request.getJSONObject("proof")), request.getString("reverseKey")))
+                }
                 tls && r.method == "GET" && r.path == "/space" ->
                     json(out, obj = JSONObject().put("free", (history.requireDestination().usableSpace - 64L * 1024 * 1024).coerceAtLeast(0)))
                 tls && r.method == "POST" && r.path.startsWith("/remote/") -> {
@@ -592,8 +611,15 @@ class TransferManager(private val context: Context) {
                     json(out, obj = JSONObject().put("id", key).put("proof", proof))
                 }
                 r.path.startsWith("/upload/") -> {
-                    val key = r.path.removePrefix("/upload/"); val u = uploads[key] ?: error("Передача отменена")
-                    require(u.owner == token)
+                    val key = r.path.removePrefix("/upload/")
+                    val u = uploads[key]
+                    if (u == null || u.owner != token) {
+                        // Only a freshly authorized native sender may obtain
+                        // its own exact confirmed receipt across token changes.
+                        val confirmed = if (tls && r.method == "GET") receiptLedger.lookup(key, session.identity) else null
+                        if (confirmed != null) { json(out, obj = confirmed); return }
+                        error("Передача отменена")
+                    }
                     fun status(): JSONObject {
                         val done = u.done
                         val result = JSONObject().put("accepted", u.receiver != null)
@@ -610,6 +636,7 @@ class TransferManager(private val context: Context) {
                         "PUT" -> {
                             require(receiver != null)
                             val acknowledgedOffset = synchronized(u) {
+                                if (!access.live(token)) throw TransferSessionExpiredException()
                                 require(!u.done && !u.cancelled && uploads[key] === u)
                                 val offset = r.headers["x-offset"]?.toLong() ?: error("Нет смещения")
                                 val hash = r.headers["x-sha256"].orEmpty() // страница браузера отправляет без суммы — быстрее
@@ -624,10 +651,17 @@ class TransferManager(private val context: Context) {
                             require(receiver != null)
                             synchronized(u) {
                                 if (!u.done) {
+                                    if (!access.live(token)) throw TransferSessionExpiredException()
                                     require(!u.cancelled && uploads[key] === u)
                                     val saved = receiver.finish()
                                     if (u.native && tls) u.saved = saved.toFile()
                                     u.finishedAt = now(); u.done = true
+                                    // The atomic file commit already succeeded.
+                                    // If persistence fails, keep the in-memory
+                                    // receipt; later missing evidence stays unknown.
+                                    if (u.native && tls) u.identity?.let { identity ->
+                                        runCatching { receiptLedger.remember(key, identity, u.hash, u.size) }
+                                    }
                                     partials.remove(u.resume)
                                     // The commit has succeeded; expose one short
                                     // service-scoped notice, never a permanent path.
@@ -645,7 +679,15 @@ class TransferManager(private val context: Context) {
             }
         } catch (e: Exception) {
             // A partial binary response must end at EOF, never with appended JSON bytes.
-            if (!downloadStarted) json(out, 400, JSONObject().put("error", e.message?.take(200) ?: "Ошибка передачи"))
+            if (!downloadStarted) {
+                val (status, code) = when (e) {
+                    is TransferSessionExpiredException -> 401 to "SESSION_EXPIRED"
+                    is TransferAuthorizationRequiredException -> 403 to "PAIR_REQUIRED"
+                    is TransferScopeDeniedException -> 403 to "SCOPE_DENIED"
+                    else -> 400 to "TRANSFER_ERROR"
+                }
+                json(out, status, JSONObject().put("code", code).put("error", e.message?.take(200) ?: "Ошибка передачи"))
+            }
         }
     }
 }

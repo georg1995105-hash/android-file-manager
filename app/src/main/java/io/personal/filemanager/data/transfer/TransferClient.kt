@@ -15,7 +15,6 @@ internal class DeliveryUncertainException(
     val receiptId: String? = null,
     val sessionExpired: Boolean = false,
 ) : IOException("Результат отправки не подтверждён", cause)
-    IOException("Результат не подтверждён", cause)
 
 internal fun confirmedDelivery(result: JSONObject?, key: String, hash: String, size: Long): Boolean =
     result?.let { it.optString("id") == key && it.optString("sha256") == hash &&

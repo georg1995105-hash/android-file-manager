@@ -56,7 +56,7 @@ internal class TransferAccess(private val context: Context) {
         val reciprocalName = identity?.let { TransferMutualConsent.inboundName(context, it) }
         val uploadOnly = !fullKnown && reciprocalName != null
         val trusted = fullKnown || uploadOnly
-        check(trusted || (!trustedOnly && !value.optBoolean("automatic"))) { "Подключите устройство заново" }
+        if (!trusted && (trustedOnly || value.optBoolean("automatic"))) throw TransferAuthorizationRequiredException()
         val name = (if (fullKnown) known.getString(identity, null) else reciprocalName)
             ?: value.optString("name").filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
                 .take(50).ifBlank { "Устройство" }
@@ -123,8 +123,10 @@ internal class TransferAccess(private val context: Context) {
      * replay from an expired/replaced session is refused. */
     @Synchronized fun acceptReciprocal(token: String, binding: ReciprocalBinding,
                                        proof: ReciprocalSignature, reverseKey: String): JSONObject {
-        val s = requireNotNull(sessions[token])
-        require(s.tls && !s.uploadOnly && s.identity != null && s.expires > now())
+        val s = sessions[token] ?: throw TransferSessionExpiredException()
+        if (!s.tls || s.expires <= now()) throw TransferSessionExpiredException()
+        if (s.uploadOnly) throw TransferScopeDeniedException()
+        require(s.identity != null)
         require(s.reciprocalExpires > now() && binding.challenge == s.reciprocalChallenge &&
             binding.expiresAt == s.reciprocalExpires)
         require(binding.receiverPin == TransferTls.identityPin() && binding.senderPin != binding.receiverPin &&
@@ -146,7 +148,8 @@ internal class TransferAccess(private val context: Context) {
 
     @Synchronized fun session(token: String, tls: Boolean): Session {
         val s = sessions[token]
-        require(s != null && s.tls == tls && s.expires > now() && validScope(s)) { "Сеанс истёк" }
+        if (s == null || s.tls != tls || s.expires <= now()) throw TransferSessionExpiredException()
+        if (!validScope(s)) throw TransferAuthorizationRequiredException()
         s.expires = now() + 3600_000
         return s
     }

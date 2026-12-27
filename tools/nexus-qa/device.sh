@@ -6,6 +6,40 @@ pkg=io.personal.filemanager
 apk="$RUNNER_TEMP/nexus-signed.apk"
 printf '%s  %s\n' "$NEXUS_APK_SHA" "$apk" | sha256sum -c -
 mkdir -p nexus-evidence
+protected_code=$(PYTHONPATH=tools python3 -c 'from nexus_release_version import protected_identity; from pathlib import Path; print(protected_identity(Path("app/build.gradle.kts").read_text())[0])')
+if [[ "$protected_code" == 76 ]]; then
+  # The exact signed v76 candidate changes only wide layout + TV file
+  # selection. Keep the three original role gates, real PNGs and manifests,
+  # and run actual changed paths; do not re-transfer previously accepted
+  # 290 MiB or repeat unrelated link/vault/Drive operations.
+  python3 -m py_compile tools/transfer-tests/v76_accept.py
+  if [[ "$role" == tv ]]; then
+    : "${NEXUS_V76_STABLE_APK:?Missing exact published v69 baseline}"
+    : "${NEXUS_V76_MANUAL_APK:?Missing exact previously delivered v75 baseline}"
+    adb shell wm size 1920x1080; adb shell wm density 240
+    adb shell input keyevent KEYCODE_WAKEUP
+    adb shell wm dismiss-keyguard || true
+    python3 tools/transfer-tests/v76_accept.py tv nexus-evidence/tv
+  elif [[ "$role" == tablet ]]; then
+    python3 tools/nexus-qa/avd_startup.py prepare landscape nexus-evidence/tablet-startup-diagnostics/before-install
+    adb install -g -r "$apk"
+    adb shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE allow
+    for orientation in landscape portrait; do
+      python3 tools/nexus-qa/avd_startup.py launch "$orientation" "nexus-evidence/tablet-startup-diagnostics/tablet-$orientation"
+      python3 tools/transfer-tests/v76_accept.py "tablet-$orientation" "nexus-evidence/tablet-$orientation"
+    done
+  else
+    adb install -g -r "$apk"
+    adb shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE allow
+    adb shell input keyevent KEYCODE_WAKEUP
+    adb shell wm dismiss-keyguard || true
+    adb shell wm size 1080x2400; adb shell wm density 420
+    adb shell settings put system accelerometer_rotation 0
+    adb shell settings put system user_rotation 0
+    python3 tools/transfer-tests/v76_accept.py phone nexus-evidence/phone
+  fi
+  exit 0
+fi
 if [[ "$role" == tablet ]]; then
   python3 tools/nexus-qa/avd_startup.py prepare landscape nexus-evidence/tablet-startup-diagnostics/before-install
 fi

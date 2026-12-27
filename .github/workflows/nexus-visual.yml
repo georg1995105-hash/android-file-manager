@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 42
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix:
         include:
           - {role: phone, level: '37.0', target: google_apis, profile: pixel_6, arch: x86_64}
@@ -133,6 +133,39 @@ jobs:
           python3 tools/nexus-qa/candidate.py --apk "$RUNNER_TEMP/nexus-owner-vc68.apk" 68 0.13.20 "$old_sha"
           echo "NEXUS_MANUAL_VC68_SHA=$old_sha" >> "$GITHUB_ENV"
 
+      - name: Pin actual v69 published and v75 owner-installed signed upgrade baselines (TV v76 only)
+        if: matrix.role == 'tv'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          protected_code=$(PYTHONPATH=tools python3 -c 'from nexus_release_version import protected_identity; from pathlib import Path; print(protected_identity(Path("app/build.gradle.kts").read_text())[0])')
+          if [[ "$protected_code" != 76 ]]; then exit 0; fi
+          base=https://raw.githubusercontent.com/georg1995105-hash/android-file-manager/2b3f8616bb17c81f74ce31d43d51b20538171208
+          stable="$RUNNER_TEMP/nexus-v76-stable-v69.apk"
+          curl --proto '=https' -fsSL --retry 2 "$base/personal-file-manager-0.13.21-release-vc69-universal.apk" -o "$stable"
+          old_sha=d3e67533c34cf79c80d728ab5050e83326e7935f4ae4df6a079a5cb129d813f2
+          printf '%s  %s\n' "$old_sha" "$stable" | sha256sum -c -
+          python3 tools/nexus-qa/candidate.py --apk "$stable" 69 0.13.21 "$old_sha"
+          manual="$RUNNER_TEMP/nexus-v76-manual-v75.apk"
+          artifact=17991995625
+          repo_id=$(gh api "/repos/$GITHUB_REPOSITORY" --jq .id)
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" > "$RUNNER_TEMP/nexus-v76-manual-meta.json"
+          jq -e --argjson repo "$repo_id" '.id==17991995625 and .expired==false and .workflow_run.id==52147576387 and .workflow_run.head_sha=="d7198fc6baeb45a4f4cc53a2a55a45527638c2bd" and .workflow_run.repository_id==$repo and .workflow_run.head_repository_id==$repo and .digest=="sha256:f7e0b97e2e6dbb00cf31bef0ed21c78a366c4b327a560c520b185b53c50e28e3"' "$RUNNER_TEMP/nexus-v76-manual-meta.json" >/dev/null
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/nexus-v76-manual.zip"
+          echo "f7e0b97e2e6dbb00cf31bef0ed21c78a366c4b327a560c520b185b53c50e28e3  $RUNNER_TEMP/nexus-v76-manual.zip" | sha256sum -c -
+          manual_sha=c0166a87b4735335296ad75fca81d9742825250b1b1b76328980fd58d8679495
+          python3 - "$RUNNER_TEMP/nexus-v76-manual.zip" "$manual" "$manual_sha" <<'PY'
+          import zipfile, pathlib, hashlib, sys
+          archive,out,sha=sys.argv[1:]
+          with zipfile.ZipFile(archive) as z:
+              members=[m for m in z.infolist() if pathlib.Path(m.filename).name=="personal-file-manager-0.13.27-release-vc75-universal.apk"]
+              assert len(members)==1 and 0<members[0].file_size<25_000_000
+              data=z.read(members[0]);assert hashlib.sha256(data).hexdigest()==sha
+              pathlib.Path(out).write_bytes(data)
+          PY
+          python3 tools/nexus-qa/candidate.py --apk "$manual" 75 0.13.27 "$manual_sha"
+          printf 'NEXUS_V76_STABLE_APK=%s\nNEXUS_V76_MANUAL_APK=%s\n' "$stable" "$manual" >> "$GITHUB_ENV"
       - name: Prepare the same QR library already declared by the application
         run: |
           set -euo pipefail

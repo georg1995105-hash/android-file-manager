@@ -10,7 +10,11 @@ import kotlinx.coroutines.*
 
 /** A final commit was attempted, but the same transfer ID could not be verified.
  * Never re-offer this item automatically: it may already exist at the receiver. */
-internal class DeliveryUncertainException(cause: Throwable? = null) :
+internal class DeliveryUncertainException(
+    cause: Throwable? = null,
+    val receiptId: String? = null,
+    val sessionExpired: Boolean = false,
+) : IOException("Результат отправки не подтверждён", cause)
     IOException("Результат не подтверждён", cause)
 
 internal fun confirmedDelivery(result: JSONObject?, key: String, hash: String, size: Long): Boolean =
@@ -18,6 +22,11 @@ internal fun confirmedDelivery(result: JSONObject?, key: String, hash: String, s
         it.optLong("size", -1L) == size && it.optBoolean("done") } == true
 
 internal class TransferHttpException(val status: Int, message: String) : IllegalArgumentException(message)
+/** Only a genuine receiver session rejection is safe for automatic renewal.
+ * A denied durable authorization is a different condition. */
+internal class TransferSessionExpiredException(cause: Throwable? = null) : IOException("Сеанс истёк", cause)
+internal class TransferAuthorizationRequiredException : IllegalArgumentException("Подключите устройство заново")
+internal class TransferScopeDeniedException : IllegalArgumentException("Разрешена только отправка файлов")
 
 /** Native Android/TV client of exactly the same API used by the browser. */
 class TransferClient(address: String, internal val pin: String? = null) {
@@ -30,6 +39,14 @@ class TransferClient(address: String, internal val pin: String? = null) {
         private set
     var trusted = false
         private set
+    var uploadOnly = false
+        private set
+    private var mutualChallenge: String? = null
+    private var mutualExpiresAt = 0L
+    private var mutualReceivedAt = 0L
+    val supportsReciprocal: Boolean get() = trusted && !uploadOnly &&
+        mutualChallenge?.matches(Regex("[a-f0-9]{64}")) == true && mutualExpiresAt > 0L &&
+        android.os.SystemClock.elapsedRealtime() - mutualReceivedAt < 120_000L
     private var batch = ""
     fun beginBatch() { batch = api("/batch", "POST").getString("id") }
     init {
@@ -93,8 +110,15 @@ class TransferClient(address: String, internal val pin: String? = null) {
             require(data.size <= 1024 * 1024) { "Слишком большой ответ" }
             if (status == 429 || status >= 500) throw IOException("Временная ошибка HTTP $status")
             if (status !in 200..299) {
-                val detail = runCatching { JSONObject(data.toString(Charsets.UTF_8)).optString("error", "Ошибка HTTP $status") }
-                    .getOrDefault("Ошибка HTTP $status")
+                val error = runCatching { JSONObject(data.toString(Charsets.UTF_8)) }.getOrNull()
+                val detail = error?.optString("error", "Ошибка HTTP $status") ?: "Ошибка HTTP $status"
+                val code = error?.optString("code")
+                // v76 peers used exact HTTP 400 text for an expired session.
+                // No other error, timeout or certificate failure is auth expiry.
+                if (status == 401 || code == "SESSION_EXPIRED" ||
+                    status == 400 && detail == "Сеанс истёк") throw TransferSessionExpiredException()
+                if (code == "PAIR_REQUIRED" ||
+                    status == 400 && detail == "Подключите устройство заново") throw TransferAuthorizationRequiredException()
                 throw TransferHttpException(status, detail)
             }
             return JSONObject(data.toString(Charsets.UTF_8))
@@ -104,14 +128,64 @@ class TransferClient(address: String, internal val pin: String? = null) {
                             showCode: (String) -> Unit = {}) {
         val prefs = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
         val fingerprint = requireNotNull(pin)
-        val secret = prefs.getString(fingerprint, null) ?: run {
-            check(!automatic) { "Подключите устройство заново" }
+        val full = prefs.getString(fingerprint, null)
+        val reverse = if (full == null) TransferMutualConsent.outboundKey(context, fingerprint) else null
+        val secret = full ?: reverse ?: run {
+            if (automatic) throw TransferAuthorizationRequiredException()
             randomKey()
         }
         pairRequest(JSONObject().put("name", name).put("deviceKey", secret).put("automatic", automatic), showCode, automatic)
-        check(!automatic || trusted) { "Устройство больше не доверенное" }
+        if (automatic && !trusted) throw TransferAuthorizationRequiredException()
         currentCoroutineContext().ensureActive()
-        if (trusted) prefs.edit().putString(fingerprint, secret).apply()
+        // Limited reciprocal keys must not be copied into legacy FULL trust.
+        if (trusted && reverse == null)
+            check(prefs.edit().putString(fingerprint, secret).commit()) { "Не удалось сохранить доверенное устройство" }
+    }
+
+    /** Non-mutating authorization proof on the same pinned certificate.
+     * Legacy peers do not implement /trust; this does not reset or revoke
+     * an existing bearer session or turn a network problem into forgotten trust. */
+    internal fun checkPermission(context: android.content.Context): TransferPermissionProof {
+        val fingerprint = pin ?: return TransferPermissionProof.UNKNOWN
+        val secret = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
+            .getString(fingerprint, null) ?: TransferMutualConsent.outboundKey(context, fingerprint)
+            ?: return TransferPermissionProof.REVOKED
+        return try {
+            val result = api("/trust", "POST", JSONObject().put("deviceKey", secret), quickTimeoutMillis = 1800)
+            if (result.optInt("version") != 1 || result.opt("authorized") !is Boolean) TransferPermissionProof.UNKNOWN
+            else if (result.getBoolean("authorized")) TransferPermissionProof.AUTHORIZED else TransferPermissionProof.REVOKED
+        } catch (_: Exception) { TransferPermissionProof.UNKNOWN }
+    }
+
+    /** Explicit mutual sender consent is persisted independently. The local
+     * installation key proves possession, never leaves Android Keystore;
+     * ACK is checked against the exact previously pinned remote cert. */
+    internal suspend fun enableReciprocal(context: android.content.Context, name: String, localEndpoint: String?): Boolean {
+        val remote = pin ?: return false
+        if (!supportsReciprocal || !TransferMutualConsent.allowed(context, remote)) return false
+        val primary = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
+            .getString(remote, null) ?: return false
+        val local = TransferTls.identityPin()
+        if (local == remote) return false
+        val challenge = requireNotNull(mutualChallenge)
+        val reverseKey = ReciprocalProtocol.deriveReverseKey(primary, local, remote)
+        fun binding(endpoint: String?) = ReciprocalBinding(local, remote, challenge, mutualExpiresAt,
+            primary.transferHash(), reverseKey.transferHash(), endpoint)
+        val claim = runCatching { binding(localEndpoint) }.getOrElse { binding(null) }
+        val proof = TransferTls.signReciprocal(claim, "claim")
+        currentCoroutineContext().ensureActive()
+        val response = api("/reciprocal", "POST", JSONObject()
+            .put("binding", claim.toJson()).put("proof", proof.toJson()).put("reverseKey", reverseKey),
+            quickTimeoutMillis = 5000)
+        val mode = response.getString("mode")
+        require(mode in setOf("bound", "existing"))
+        val ack = ReciprocalSignature.parse(response.getJSONObject("proof"))
+        require(ReciprocalProtocol.verify(claim, "ack-$mode", ack, remote)) { "Подпись обратного подключения не подтверждена" }
+        currentCoroutineContext().ensureActive()
+        if (android.os.SystemClock.elapsedRealtime() - mutualReceivedAt >= 120_000L) return false
+        if (mode == "bound") TransferMutualConsent.rememberInbound(context, remote, name, primary, reverseKey)
+        else TransferMutualConsent.markExisting(context, remote, primary)
+        return true
     }
 
     suspend fun pair(code: String, name: String) =
@@ -120,6 +194,10 @@ class TransferClient(address: String, internal val pin: String? = null) {
     private suspend fun pairRequest(value: JSONObject, showCode: (String) -> Unit, automatic: Boolean = false) {
         token = ""
         trusted = false
+        uploadOnly = false
+        mutualChallenge = null
+        mutualExpiresAt = 0L
+        mutualReceivedAt = 0L
         val quick = if (automatic) 2000 else null
         val pending = api("/pair", "POST", value, quickTimeoutMillis = quick).getString("id")
         require(pending.matches(Regex("[a-f0-9]{64}")))
@@ -128,6 +206,12 @@ class TransferClient(address: String, internal val pin: String? = null) {
             val result = api("/pair/$pending", quickTimeoutMillis = quick)
             if (!result.isNull("token")) {
                 trusted = result.optBoolean("trusted")
+                uploadOnly = result.optBoolean("uploadOnly")
+                if (trusted && !uploadOnly) {
+                    mutualChallenge = result.optString("reciprocalChallenge").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+                    mutualExpiresAt = result.optLong("reciprocalExpiresAt", 0L)
+                    mutualReceivedAt = android.os.SystemClock.elapsedRealtime()
+                }
                 sessionCode = pending.pairCode()
                 token = result.getString("token")
                 return
@@ -138,7 +222,7 @@ class TransferClient(address: String, internal val pin: String? = null) {
         error(if (automatic) "Не удалось подтвердить доверенное подключение" else "Подключение не подтверждено")
     }
     suspend fun send(item: TransferManager.Shared, checkpoint: suspend () -> Unit = {},
-                     onBytes: (Long) -> Unit = {}, beforeCommit: () -> Unit = {},
+                     onBytes: (Long) -> Unit = {}, beforeCommit: (String) -> Unit = {},
                      progress: (String) -> Unit): TransferReceipt {
         require(item.size == item.file.length() && item.modified == item.file.lastModified()) { "Файл изменился" }
         val key = api("/offer", "POST", JSONObject().put("name", item.name).put("size", item.size).put("sha256", item.hash).put("batch", batch).put("resume", trusted)).getString("id")
@@ -184,7 +268,8 @@ class TransferClient(address: String, internal val pin: String? = null) {
                             check(response.getLong("offset") == offset + count) { "Неверное подтверждение блока" }
                             acknowledged = true; break
                         } catch (e: Exception) {
-                            if (e is CancellationException) throw e
+                            if (e is CancellationException || e is TransferSessionExpiredException ||
+                                e is TransferAuthorizationRequiredException) throw e
                             // Обрыв: блок мог дойти — сверяемся с подтверждённым смещением и при необходимости повторяем.
                             val position = runCatching { api("/upload/$key").getLong("offset") }.getOrNull()
                             if (position == offset + count) { acknowledged = true; break }
@@ -197,36 +282,65 @@ class TransferClient(address: String, internal val pin: String? = null) {
             }
             checkpoint()
             // Persist the uncertainty marker BEFORE the first irreversible request.
-            beforeCommit()
+            beforeCommit(key)
             commitAttempted = true
+            var mayHaveCommitted = false
             var result: JSONObject? = null
             for (attempt in 0..4) {
                 currentCoroutineContext().ensureActive()
-                try { result = api("/upload/$key", "POST"); break }
-                catch (e: Exception) {
+                try {
+                    result = api("/upload/$key", "POST")
+                    mayHaveCommitted = true
+                    break
+                } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                    if (e is TransferSessionExpiredException || e is TransferAuthorizationRequiredException) {
+                        if (!mayHaveCommitted) {
+                            // Definite access rejection BEFORE the first possible commit.
+                            commitAttempted = false
+                            throw e
+                        }
+                        throw DeliveryUncertainException(e, key, e is TransferSessionExpiredException)
+                    }
+                    mayHaveCommitted = true
                     // Reconcile ONLY the original upload ID; repeated POST of that
                     // ID is idempotent on the receiver, a new /offer is not.
-                    result = runCatching { api("/upload/$key") }.getOrNull()
+                    result = try { api("/upload/$key") }
+                        catch (reauth: TransferSessionExpiredException) { throw DeliveryUncertainException(reauth, key, true) }
+                        catch (denied: TransferAuthorizationRequiredException) { throw DeliveryUncertainException(denied, key) }
+                        catch (_: Exception) { null }
                     if (confirmedDelivery(result, key, item.hash, item.size)) break
                     if (attempt == 4) throw e
                     delay(retryDelay(attempt))
                 }
             }
             if (!confirmedDelivery(result, key, item.hash, item.size)) {
-                result = runCatching { api("/upload/$key") }.getOrNull()
+                result = try { api("/upload/$key") }
+                    catch (e: TransferSessionExpiredException) { throw DeliveryUncertainException(e, key, true) }
+                    catch (e: TransferAuthorizationRequiredException) { throw DeliveryUncertainException(e, key) }
+                    catch (_: Exception) { null }
             }
-            if (!confirmedDelivery(result, key, item.hash, item.size)) throw DeliveryUncertainException()
+            if (!confirmedDelivery(result, key, item.hash, item.size)) throw DeliveryUncertainException(receiptId = key)
             return TransferReceipt(item, key)
         } catch (e: Exception) {
             if (commitAttempted) {
                 // In particular, cancellation/disconnect after commit is UNKNOWN,
                 // never a retryable failure and never DELETE of a possible receipt.
-                throw if (e is DeliveryUncertainException) e else DeliveryUncertainException(e)
+                throw if (e is DeliveryUncertainException) e else DeliveryUncertainException(e, key, e is TransferSessionExpiredException)
             }
-            if (!trusted || e !is IOException) runCatching { api("/upload/$key", "DELETE") }
+            if ((!trusted || e !is IOException) && e !is TransferAuthorizationRequiredException)
+                runCatching { api("/upload/$key", "DELETE") }
             throw e
         }
+    }
+    /** Positive receipt only. Never create a new offer to test uncertain delivery. */
+    internal fun reconcileReceipt(item: TransferManager.Shared, key: String): TransferReceipt? {
+        require(key.matches(Regex("[a-f0-9]{64}")))
+        val result = try { api("/upload/$key", quickTimeoutMillis = 3500) }
+            catch (e: TransferSessionExpiredException) { throw e }
+            catch (e: TransferAuthorizationRequiredException) { throw e }
+            catch (_: Exception) { return null }
+        return if (confirmedDelivery(result, key, item.hash, item.size)) TransferReceipt(item, key) else null
     }
     suspend fun receive(file: JSONObject, manager: TransferManager, progress: (String) -> Unit) {
         val name = file.getString("name"); val size = file.getLong("size")

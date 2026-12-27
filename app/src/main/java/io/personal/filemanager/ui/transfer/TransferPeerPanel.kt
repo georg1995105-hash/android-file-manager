@@ -137,8 +137,8 @@ internal fun TransferPeerPanel(
         val pending = TransferQueue(context.applicationContext, session, name, peer.base, requireNotNull(peer.pin),
             peer.trusted, selected)
         currentCoroutineContext().ensureActive()
-        check(manager.selectionMatches(authorized))
-        if (!session.consumeSendConsent(authorized, requireNotNull(peer.pin))) return null { "Выбор файлов изменился" }
+        check(manager.selectionMatches(authorized)) { "Выбор файлов изменился" }
+        if (!session.consumeSendConsent(authorized, requireNotNull(peer.pin))) return null
         queue = pending
         pending.save()
         return pending

@@ -34,6 +34,12 @@ jobs:
           run-id: 51840562117
           name: personal-file-manager-0.13.23-vc71-28babb7
           path: old-signed
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52150940377
+          name: sender-v75-diagnostic-proof
+          path: mixed-proof
       - name: Verify the exact successful build and sender and QR/browser acceptance
         env:
           GH_TOKEN: ${{ github.token }}
@@ -48,7 +54,11 @@ jobs:
           jq -e --arg sha "$MIXED_SHA" '.head_sha==$sha and .status=="completed"' <<<"$mixed" >/dev/null
           mixed_job=$(gh api "repos/$r/actions/runs/$MIXED_RUN/jobs" --jq '.jobs[]|select(.name=="sender-diagnostic")|.id')
           test "$mixed_job" = 161261458374
-          gh api "repos/$r/actions/jobs/$mixed_job/logs" > "$RUNNER_TEMP/mixed-proof.txt"
+          # Use the exact run's plain instrumentation artifact, not CLI
+          # terminal-escaped log transport. This is data only, not executable.
+          mixed_log=$(find mixed-proof -type f -name sender.log)
+          test -f "$mixed_log"
+          cp "$mixed_log" "$RUNNER_TEMP/mixed-proof.txt"
           # The exact mixed case finished all five file SHA/size/duplicate
           # assertions before the independent offline action selector failed.
           grep -F 'phase=exact-delivered busy=false preparing=false selected=0 message=Отправлено: 5 queue=none' "$RUNNER_TEMP/mixed-proof.txt"

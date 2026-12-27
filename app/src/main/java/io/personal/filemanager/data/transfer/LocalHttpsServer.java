@@ -16,8 +16,35 @@ public final class LocalHttpsServer implements AutoCloseable {
         public final Map<String,String> headers;
         public final long length;
         public final InputStream body;
+        private Socket incoming;
         Request(String method, String path, Map<String,String> headers, long length, InputStream body) {
             this.method=method; this.path=path; this.headers=headers; this.length=length; this.body=body;
+        }
+
+        /** Only called by the authenticated-route rejection handler, after
+         * parse() has validated a fixed length <= MAX_CHUNK. A sender normally
+         * writes the complete PUT before reading its response. Closing TLS with
+         * unread bytes resets the socket and loses the definitive 401.
+         * Discard only the remaining, already bounded bytes: no upload writes,
+         * no reading beyond Content-Length, and a six-second total deadline. */
+        public void discardRejectedBody() throws IOException {
+            if (!(body instanceof Limited)) throw new IOException("Unbounded body");
+            Limited limited=(Limited)body;
+            if(limited.left==0) return;
+            if(incoming==null) throw new IOException("No request socket");
+            final long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(6);
+            final int oldTimeout=incoming.getSoTimeout();
+            byte[] discard=new byte[32768];
+            try {
+                while(limited.left>0) {
+                    long remaining=deadline-System.nanoTime();
+                    if(remaining<=0) throw new SocketTimeoutException("Rejected request body timeout");
+                    incoming.setSoTimeout((int)Math.max(1,TimeUnit.NANOSECONDS.toMillis(remaining)));
+                    if(body.read(discard)<=0) throw new EOFException("Incomplete rejected body");
+                }
+            } finally {
+                if(!incoming.isClosed()) incoming.setSoTimeout(oldTimeout);
+            }
         }
     }
     private final ServerSocket listener;
@@ -73,6 +100,7 @@ public final class LocalHttpsServer implements AutoCloseable {
             InputStream in=new BufferedInputStream(socket.getInputStream(),65536);
             OutputStream out=socket.getOutputStream();
             Request request=parse(in);
+            request.incoming=socket;
             try { handler.handle(request,out); }
             catch(Exception e) { /* Do not append an error after a partially written download. */ }
         } catch(Exception ignored) {

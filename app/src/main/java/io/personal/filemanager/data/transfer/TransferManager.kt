@@ -686,6 +686,21 @@ class TransferManager(private val context: Context) {
                     is TransferScopeDeniedException -> 403 to "SCOPE_DENIED"
                     else -> 400 to "TRANSFER_ERROR"
                 }
+                if ((status == 401 || status == 403) && r.length > 0) {
+                    // A valid fixed-length upload chunk must be drained before
+                    // closing the socket, otherwise TCP/TLS can discard the 401.
+                    // Never write a rejected chunk or drain malformed/oversized
+                    // input. parse() already forbids chunked encoding and caps
+                    // Content-Length at MAX_CHUNK.
+                    val offsetText = r.headers["x-offset"].orEmpty()
+                    val offset = offsetText.takeIf { it.matches(Regex("[0-9]{1,19}")) }?.toLongOrNull()
+                    val hash = r.headers["x-sha256"].orEmpty()
+                    val validChunk = r.method == "PUT" && r.path.matches(Regex("/upload/[a-f0-9]{64}")) &&
+                        offset != null && offset <= Long.MAX_VALUE - r.length &&
+                        (hash.matches(Regex("[a-f0-9]{64}")) || (!tls && hash.isEmpty()))
+                    val smallPost = r.method == "POST" && r.length <= 16384
+                    if (validChunk || smallPost) r.discardRejectedBody()
+                }
                 json(out, status, JSONObject().put("code", code).put("error", e.message?.take(200) ?: "Ошибка передачи"))
             }
         }

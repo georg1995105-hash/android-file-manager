@@ -43,6 +43,7 @@ import io.personal.filemanager.data.transfer.TransferManager
 import io.personal.filemanager.data.transfer.TransferReceipt
 import io.personal.filemanager.data.transfer.TransferQueue
 import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.isTelevisionUi
 import io.personal.filemanager.ui.theme.NexusLayer
 import io.personal.filemanager.ui.theme.nexusMaterial
 import java.io.IOException
@@ -64,9 +65,11 @@ internal fun TransferPeerPanel(
     idleOperation: @Composable () -> Unit,
     shortcuts: @Composable () -> Unit,
     recentReceived: @Composable () -> Unit = {},
+    wideLayout: Boolean = false,
     extraContent: @Composable ColumnScope.() -> Unit,
 ) {
     val context = LocalContext.current
+    val isTv = isTelevisionUi()
     val prefs = remember { context.getSharedPreferences("transfer-trusted-certificates", Context.MODE_PRIVATE) }
     val endpointPrefs = remember { context.getSharedPreferences("transfer-peer-endpoints", Context.MODE_PRIVATE) }
     val peers by manager.discovery.peers.collectAsStateWithLifecycle()
@@ -82,6 +85,20 @@ internal fun TransferPeerPanel(
         normalizeTransferPin(value as? String)?.let { name to it }
     }.toMap()
     var knownPins by remember { mutableStateOf(readKnownPins()) }
+    // Incoming approval identifies a client secret, not its outbound TLS
+    // certificate. Show remembered incoming names without authorizing sending.
+    val inboundPrefs = remember { context.getSharedPreferences("transfer-inbound", Context.MODE_PRIVATE) }
+    fun readInboundNames(): Map<String, String> = if (wideLayout) inboundPrefs.all.mapNotNull { (id, value) ->
+        (value as? String)?.takeIf { it.isNotBlank() }?.let { id to it }
+    }.toMap() else emptyMap()
+    var inboundNames by remember(wideLayout) { mutableStateOf(readInboundNames()) }
+    DisposableEffect(inboundPrefs, wideLayout) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            inboundNames = readInboundNames()
+        }
+        if (wideLayout) inboundPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { if (wideLayout) inboundPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var verifiedNearby by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var resumeRevision by remember { mutableIntStateOf(0) }
     var foreground by remember { mutableStateOf(false) }
@@ -463,7 +480,7 @@ internal fun TransferPeerPanel(
         Column(Modifier.fillMaxWidth().testTag("transfer.devices"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Устройства", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                Text("${rows.count { it.endpoint != null }} в сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (!wideLayout) Text("${rows.count { it.endpoint != null }} в сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium)
             }
             if (rows.isNotEmpty()) {
@@ -474,19 +491,24 @@ internal fun TransferPeerPanel(
                         key(pin) {
                             val mayClick = canConnect
                             val online = endpoint != null
+                            val unseen = wideLayout && !online && (!foreground ||
+                                (cachedTargets.none { it.expectedPin == pin } &&
+                                    visible.none { knownPins[it.name.removePrefix("Мои файлы ")] == pin }))
                             val checking = !online && ((foreground && pin !in checkedPins) || (busy && selected))
                             val statusTint = when {
                                 online -> androidx.compose.ui.graphics.Color(0xFF80D6A4)
-                                checking -> MaterialTheme.colorScheme.onSurfaceVariant
+                                checking || unseen -> MaterialTheme.colorScheme.onSurfaceVariant
                                 else -> androidx.compose.ui.graphics.Color(0xFFF19A98)
                             }
                             val stateLabel = when {
                                 online -> "В сети"
                                 checking -> "Проверяем…"
+                                unseen -> "Статус неизвестен"
                                 else -> "Не в сети"
                             }
                             Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
                                 .semantics { this.selected = selected }
+                                .heightIn(min = if (wideLayout) 52.dp else 0.dp)
                                 .clickable(enabled = mayClick, role = Role.Button) {
                                     selectPeer(name, endpoint, pin, automaticKnown = true)
                                 }
@@ -508,7 +530,32 @@ internal fun TransferPeerPanel(
                     }
                 }
             }
-            TextButton(
+            if (wideLayout && inboundNames.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Могут отправлять сюда", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    inboundNames.entries.sortedBy { it.value.lowercase(java.util.Locale.ROOT) }
+                        .forEach { (id, name) ->
+                            key(id) {
+                                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodyLarge)
+                                        Text("Разрешён приём", style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+            if (!wideLayout) TextButton(
                 enabled = canConnect, onClick = { if (scan != null) scan() else addOpen = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 45.dp).tvRemoteFocus(rowShape)
                     .testTag("transfer.add.device"), shape = rowShape,
@@ -587,7 +634,21 @@ internal fun TransferPeerPanel(
         // Keep the ActivityResult launcher in one stable composition position across window sizes.
         actions(canConnect, ::submitFiles)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxWidth >= 640.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (wideLayout) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.weight(1f)) { shortcuts() }
+                    TransferWideActionCard(
+                        label = "Подключить устройство",
+                        onClick = { if (scan != null) scan() else addOpen = true },
+                        modifier = Modifier.weight(1f),
+                        enabled = canConnect,
+                        tag = "transfer.add.device",
+                        supporting = "${rows.count { it.endpoint != null }} в сети",
+                    ) { modifier, tint -> Icon(Icons.Filled.Add, null, modifier, tint = tint) }
+                }
+                operation()
+                devices()
+            } else if (maxWidth >= 640.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { operation(); shortcuts() }
                 Column(Modifier.weight(1f)) { devices() }
             } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -662,7 +723,10 @@ internal fun TransferPeerPanel(
                 if (canConnect && scan != null) TextButton(onClick = { onAdditionalClose(); addOpen = true },
                     modifier = Modifier.tvRemoteFocus()) { Text("Поиск устройств рядом") }
 
-                TextButton(enabled = !busy, onClick = { manual = !manual },
+                if (isTv) TransferMenuAction(
+                    label = if (manual) "Скрыть ввод адреса" else "Подключиться по адресу",
+                    isTv = true, onClick = { manual = !manual }, enabled = !busy,
+                ) else TextButton(enabled = !busy, onClick = { manual = !manual },
                     modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
                     Text(if (manual) "Скрыть ввод адреса" else "Подключиться по адресу")
                 }
@@ -719,7 +783,10 @@ internal fun TransferPeerPanel(
                 }, modifier = Modifier.tvRemoteFocus()) { Text("Отменить") }
             }
         },
-        confirmButton = { TextButton(onClick = onAdditionalClose, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") } },
+        confirmButton = {
+            if (isTv) TransferMenuAction("Закрыть", true, onAdditionalClose, fullWidth = false)
+            else TextButton(onClick = onAdditionalClose, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") }
+        },
     )
 
 }

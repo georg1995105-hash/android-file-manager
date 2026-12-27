@@ -104,6 +104,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -198,6 +199,47 @@ private class TvFileRowFocus {
     val menu = FocusRequester()
 }
 
+// Handle a physical TV OK hold before combinedClickable sees the key.
+// Short click is dispatched on key-up; a long press fires once, never opens the file.
+@Composable
+private fun Modifier.tvFileRemoteClick(
+    enabled: Boolean,
+    focused: () -> Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+): Modifier {
+    if (!enabled || onLongClick == null) return this
+    var down by remember { mutableStateOf(false) }
+    var handledLong by remember { mutableStateOf(false) }
+    return onPreviewKeyEvent { key ->
+        val event = key.nativeKeyEvent
+        val center = event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+            event.keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
+            event.keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+        if (!center || !focused()) false
+        else when (event.action) {
+            android.view.KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) { down = true; handledLong = false }
+                else if (down && !handledLong && (event.isLongPress ||
+                    event.eventTime - event.downTime >= android.view.ViewConfiguration.getLongPressTimeout())) {
+                    handledLong = true
+                    onLongClick()
+                }
+                true
+            }
+            android.view.KeyEvent.ACTION_UP -> {
+                if (down && !handledLong && !event.isCanceled) {
+                    if (event.eventTime - event.downTime >= android.view.ViewConfiguration.getLongPressTimeout()) onLongClick()
+                    else onClick()
+                }
+                down = false
+                true
+            }
+            else -> false
+        }
+    }
+}
+
 @Composable
 fun FileRow(
     entry: FileEntry,
@@ -209,8 +251,10 @@ fun FileRow(
     onMenu: () -> Unit,
     modifier: Modifier = Modifier,
     onDelete: (() -> Unit)? = null,
+    largeTvRow: Boolean = false,
 ) {
     val tvUi = isTelevisionUi()
+    val large = tvUi && largeTvRow
     var focused by remember(entry.path) { mutableStateOf(false) }
     val remote = if (tvUi && !selectionMode) {
         remember(entry.path) { TvFileRowFocus() }
@@ -235,15 +279,16 @@ fun FileRow(
             .onFocusChanged { focused = it.isFocused }
             .then(if (selected) Modifier.border(2.dp, AppColors.Accent, GRID_TILE_SHAPE) else Modifier)
             .tvFocusOutline(tvUi && focused, GRID_TILE_SHAPE)
+            .tvFileRemoteClick(tvUi, { focused }, onClick, onLongClick)
             .then(
                 if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 else Modifier.clickable(onClick = onClick)
             )
-            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 16.dp, end = 4.dp, top = if (large) 8.dp else 6.dp, bottom = if (large) 8.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            FileThumbnail(entry, 44.dp)
+            FileThumbnail(entry, if (large) 64.dp else 44.dp)
             if (selectionMode) {
                 Icon(
                     if (selected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
@@ -260,13 +305,13 @@ fun FileRow(
         Column(Modifier.weight(1f)) {
             Text(
                 entry.name,
-                style = MaterialTheme.typography.bodyLarge,
+                style = if (large) MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp) else MaterialTheme.typography.bodyLarge,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 entry.subtitle(dateShown),
-                style = MaterialTheme.typography.bodySmall,
+                style = if (large) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -512,15 +557,16 @@ fun FileListPane(
                     selected = entry.path in visibleSelection,
                     selectionMode = selectionMode,
                     onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
-                    onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) menuFor = entry } } else null,
+                    onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) selection.begin(entry.path, visiblePaths) } } else null,
                     onMenu = { menuFor = entry },
                     onDelete = if (tvUi) ({ fileOps.delete(listOf(entry)) }) else null,
+                    largeTvRow = tvUi,
                     modifier = if (firstVisibleFocus != null && entry.path == navigationPath)
                         Modifier.focusRequester(firstVisibleFocus) else Modifier,
                 )
                 // Ненавязчивая граница вместо отдельных тяжёлых карточек для каждой строки.
                 HorizontalDivider(
-                    modifier = Modifier.padding(start = 70.dp),
+                    modifier = Modifier.padding(start = if (tvUi) 90.dp else 70.dp),
                     thickness = 0.5.dp,
                     color = AppColors.Divider,
                 )
@@ -641,7 +687,7 @@ fun FileGridPane(
                                 selectionMode = selectionMode,
                                 dateShown = dateShown,
                                 onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
-                                onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) menuFor = entry } } else null,
+                                onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) selection.begin(entry.path, visiblePaths) } } else null,
                             )
                             if (tvUi && !selectionMode) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
                         }
@@ -656,7 +702,7 @@ fun FileGridPane(
                             selectionMode = selectionMode,
                             dateShown = dateShown,
                             onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
-                            onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) menuFor = entry } } else null,
+                            onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) selection.begin(entry.path, visiblePaths) } } else null,
                             modifier = if (firstVisibleFocus != null && entry.path == navigationPath)
                                 Modifier.focusRequester(firstVisibleFocus) else Modifier,
                         )
@@ -761,6 +807,7 @@ private fun GalleryMediaCell(
             .clip(GRID_TILE_SHAPE)
             .then(if (selected) Modifier.border(2.dp, AppColors.Accent, GRID_TILE_SHAPE) else Modifier)
             .tvFocusOutline(tvUi && focused, GRID_TILE_SHAPE)
+            .tvFileRemoteClick(tvUi, { focused }, onClick, onLongClick)
             .then(
                 if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 else Modifier.clickable(onClick = onClick)
@@ -832,6 +879,7 @@ private fun GridCell(
             .background(if (selected) AppColors.AccentContainer else AppColors.Card)
             .then(if (selected) Modifier.border(2.dp, AppColors.Accent, shape) else Modifier)
             .tvFocusOutline(tvUi && focused, shape)
+            .tvFileRemoteClick(tvUi, { focused }, onClick, onLongClick)
             .then(
                 if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 else Modifier.clickable(onClick = onClick)

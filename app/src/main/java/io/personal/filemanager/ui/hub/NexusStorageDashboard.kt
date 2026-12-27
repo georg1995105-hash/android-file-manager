@@ -91,7 +91,26 @@ internal fun StorageDashboard(
                     Icon(Icons.Outlined.Search, contentDescription = "Поиск локальных файлов", tint = AppColors.Accent)
                 }
             }
-            if (wide) {
+            if (largeDevice && wide) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Column(Modifier.weight(1.12f), verticalArrangement = Arrangement.spacedBy(gap)) {
+                        MemoryPanel(storage, onFiles, Modifier.fillMaxWidth(), true, television, hero, dense = compactBento)
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
+                                Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, true,
+                                compactRow = true, dense = true)
+                            ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
+                                Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, true,
+                                compactRow = true, dense = true)
+                        }
+                    }
+                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                        TransferActionPanel(onStartReceive, receiving = true, Modifier.weight(1f).fillMaxWidth(), 56.dp)
+                        TransferActionPanel(onSend, receiving = false, Modifier.weight(1f).fillMaxWidth(), 56.dp)
+                        TransferActionPanel(onRecent, receiving = null, Modifier.weight(1f).fillMaxWidth(), 56.dp)
+                    }
+                }
+            } else if (wide) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     MemoryPanel(storage, onFiles, Modifier.weight(1.63f).fillMaxHeight(), true, television, hero, dense = compactBento)
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -99,19 +118,7 @@ internal fun StorageDashboard(
                         TransferActionPanel(onSend, receiving = false, Modifier.weight(1f).fillMaxWidth(), 56.dp)
                     }
                 }
-                if (largeDevice) {
-                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, true,
-                            compactRow = true, dense = true)
-                        ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, true,
-                            compactRow = true, dense = true)
-                        ActionPanel("Недавние файлы", "", Icons.Outlined.Schedule,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-recent"), onRecent, true,
-                            compactRow = true, dense = true)
-                    }
-                } else {
+                run {
                     // A long recent filename must not stretch two unrelated shortcuts.
                     // Portrait tablets place the feed below, so filenames retain their measure.
                     val shortcuts: @Composable (Modifier) -> Unit = { m ->
@@ -170,8 +177,7 @@ internal fun StorageDashboard(
                     ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
                         Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, false, compactRow = true)
                 }
-                if (largeDevice) ActionPanel("Недавние файлы", "", Icons.Outlined.Schedule,
-                    Modifier.fillMaxWidth().testTag("nexus-storage-recent"), onRecent, false, compactRow = true)
+                if (largeDevice) TransferActionPanel(onRecent, receiving = null, Modifier.fillMaxWidth(), 56.dp)
                 else RecentPanel(Modifier.fillMaxWidth(), recent, false, compactPreview)
             }
         }
@@ -270,16 +276,17 @@ private fun TransferArrow(receiving: Boolean, modifier: Modifier) {
 /** Equal accent actions; labels wrap naturally rather than clipping on a narrow phone. */
 @Composable
 private fun TransferActionPanel(
-    action: () -> Unit, receiving: Boolean, modifier: Modifier, minHeight: Dp,
+    action: () -> Unit, receiving: Boolean?, modifier: Modifier, minHeight: Dp,
 ) {
-    val label = if (receiving) "Принять файлы" else "Отправить файлы"
-    val tag = if (receiving) "nexus-storage-receive" else "nexus-storage-send"
+    val label = when (receiving) { true -> "Принять файлы"; false -> "Отправить файлы"; null -> "Недавние файлы" }
+    val tag = when (receiving) { true -> "nexus-storage-receive"; false -> "nexus-storage-send"; null -> "nexus-storage-recent" }
     val surface = modifier.testTag(tag).homeAction(NexusLayer.Ice, action).heightIn(min = minHeight)
     Row(surface.padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         Text(label, color=AppColors.Background, style=MaterialTheme.typography.titleMedium,
             fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
-        TransferArrow(receiving, Modifier.size(24.dp))
+        if (receiving != null) TransferArrow(receiving, Modifier.size(24.dp))
+        else Icon(Icons.Outlined.Schedule, null, tint = AppColors.Background, modifier = Modifier.size(24.dp))
     }
 }
 

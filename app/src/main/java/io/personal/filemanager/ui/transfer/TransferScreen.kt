@@ -15,6 +15,7 @@ import io.personal.filemanager.ui.theme.NexusLayer
 import io.personal.filemanager.ui.theme.nexusMaterial
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -22,6 +23,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +35,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.FilterQuality
@@ -168,10 +173,56 @@ fun TransferScreen(
         Modifier.fillMaxSize().statusBarsPadding().testTag("transfer.screen"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = 10.dp),
+        if (isTv) {
+            // Fixed header never scrolls behind the TV dock. A real listener
+            // status is separate from the verified remote-device count.
+            Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+                .heightIn(min = 52.dp).testTag("transfer.tv.header"),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Передача", Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall)
+                val ready = state.running && state.addresses.isNotEmpty()
+                val unavailable = state.running && state.addresses.isEmpty() && state.browserAddresses.isEmpty() ||
+                    !state.running && state.message.startsWith("Не удалось запустить")
+                val status = when {
+                    ready -> "Приём доступен"
+                    unavailable -> "Не в сети"
+                    state.running && state.browserAddresses.isNotEmpty() -> "Приём по QR"
+                    receiveRequested -> "Подключение…"
+                    else -> "Ожидание подключения"
+                }
+                val statusTint = when {
+                    ready -> Color(0xFF80D6A4)
+                    unavailable -> Color(0xFFF19A98)
+                    else -> AppColors.TextSecondary
+                }
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("transfer.own.availability")) {
+                    Box(Modifier.size(8.dp).background(statusTint, CircleShape))
+                    Text(status, style = MaterialTheme.typography.labelLarge, color = statusTint,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.width(10.dp))
+                // No M3 focused fill or rectangular outline around the round
+                // control. Padding gives a full closed focus stroke.
+                Box(Modifier.padding(2.dp).size(48.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
+                    .tvRemoteFocus(CircleShape).testTag("transfer.more")
+                    .clickable(role = Role.Button) { additional = true },
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Дополнительно",
+                        tint = AppColors.TextPrimary)
+                }
+            }
+        }
+        Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth()
+            .then(if (isTv) Modifier.weight(1f) else Modifier)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (!isTv) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Передача", Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.headlineSmall)
                 IconButton(onClick = { additional = true }, modifier = Modifier.tvRemoteFocus()
@@ -180,7 +231,7 @@ fun TransferScreen(
                 }
             }
             TransferPeerPanel(
-                manager = manager, additionalOpen = additional,
+                manager = manager, additionalOpen = additional, wideLayout = !compact,
                 onAdditionalClose = { additional = false }, nativeQr = nativeQr,
                 onNativeQrConsumed = { nativeQr = null }, scan = if (hasCamera) ::scanRecipient else null,
                 actions = { canChoose, submit ->
@@ -288,29 +339,37 @@ fun TransferScreen(
                 },
                 idleOperation = receiveStatus,
                 shortcuts = {
-                    TransferStoragePanel(manager.history, tileLayout = compact,
-                        onCloud = if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) {
-                            { nav.open(Routes.CLOUD); Unit }
-                        } else null, showFolder = compact)
+                    if (compact) {
+                        TransferStoragePanel(manager.history, tileLayout = true,
+                            onCloud = if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) {
+                                { nav.open(Routes.CLOUD); Unit }
+                            } else null, showFolder = true)
+                    } else {
+                        val driveEnabled = io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED
+                        TransferWideActionCard(label = "Google Диск", tag = "transfer.wide.drive",
+                            enabled = driveEnabled, supporting = if (driveEnabled) null else "Недоступен",
+                            onClick = { nav.open(Routes.CLOUD) },
+                            icon = { modifier, tint -> Icon(Icons.Outlined.Cloud, null, modifier, tint = tint) })
+                    }
                 },
-                recentReceived = { if (!compact) TransferReceivedPreview(manager.history) },
+                recentReceived = { if (!compact) TransferReceivedPreview(manager.history, onOpenAll = ::openInbox) },
                 extraContent = {
                     if (compact) TextButton(onClick = { additional = false; openInbox() }, modifier = Modifier.tvRemoteFocus()) {
                         Text("Полученные файлы")
                     }
-                    else TextButton(onClick = { additional = false; pickReceiveFolder = true }, modifier = Modifier.tvRemoteFocus()) {
-                        Text("Папка приёма")
-                    }
+                    else TransferMenuAction("Папка приёма", isTv,
+                        onClick = { additional = false; pickReceiveFolder = true })
                     if (state.receiving.size > 1) state.receiving.forEach { a ->
-                        TextButton(onClick = { manager.cancel(a.id) }, modifier = Modifier.tvRemoteFocus()) {
-                            Text("Отменить приём: ${a.name}")
-                        }
+                        TransferMenuAction("Отменить приём: ${a.name}", isTv, onClick = { manager.cancel(a.id) })
                     }
                     if (state.message.isNotBlank()) Text(state.message,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TransferAddressDetails(state.addresses, state.browserAddresses)
+                    // On television the QR is the receiver address. Keep the
+                    // explicit manual connection fallback in the peer menu,
+                    // not a list of raw local interfaces and copy buttons.
+                    if (!isTv) TransferAddressDetails(state.addresses, state.browserAddresses)
                     TrustedDevicesPanel(manager)
-                    TransferSecurityContent(state.fingerprint)
+                    if (!isTv) TransferSecurityContent(state.fingerprint)
                 },
             )
         }
@@ -323,17 +382,28 @@ fun TransferScreen(
             else Text("Включаем приём…")
         } },
         confirmButton = {
-            TextButton(onClick = { qrOpen = false }, modifier = Modifier.tvRemoteFocus()) { Text("Готово") }
+            TransferMenuAction("Готово", isTv, onClick = { qrOpen = false }, fullWidth = false)
         },
         dismissButton = {
-            TextButton(enabled = state.running && state.receiving.isEmpty() && !manager.peerSession.busy,
-                onClick = ::stopReceive, modifier = Modifier.tvRemoteFocus()) { Text("Остановить приём") }
+            TransferMenuAction("Остановить приём", isTv, onClick = ::stopReceive, fullWidth = false,
+                enabled = state.running && state.receiving.isEmpty() && !manager.peerSession.busy)
         },
     )
 }
 
 @Composable
 private fun TransferActionPair(receive: () -> Unit, send: () -> Unit, canSend: Boolean, canReceive: Boolean, largeDevice: Boolean = false) {
+    if (largeDevice) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TransferWideActionCard("Принять", receive, modifier = Modifier.weight(1f),
+                enabled = canReceive, tag = "transfer.mode.receive",
+                icon = { modifier, tint -> TransferModeIcon(false, tint, modifier) })
+            TransferWideActionCard("Отправить", send, modifier = Modifier.weight(1f),
+                enabled = canSend, tag = "transfer.mode.send",
+                icon = { modifier, tint -> TransferModeIcon(true, tint, modifier) })
+        }
+        return
+    }
     val shape = RoundedCornerShape(20.dp)
     val button: @Composable (Boolean, Modifier) -> Unit = { outgoing, m ->
         val color = if (outgoing) AppColors.Background else AppColors.TextPrimary
@@ -343,26 +413,14 @@ private fun TransferActionPair(receive: () -> Unit, send: () -> Unit, canSend: B
                 .tvRemoteFocus(shape).testTag(if (outgoing) "transfer.mode.send" else "transfer.mode.receive")
                 .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
                     onClick = if (outgoing) send else receive)
-                .then(if (largeDevice) Modifier.heightIn(min = 88.dp) else Modifier)
                 .padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            androidx.compose.foundation.Canvas(Modifier.size(if (largeDevice) 36.dp else 29.dp)) {
-                val w = size.width; val h = size.height
-                val ink = color.copy(alpha = if (enabled) 1f else .50f)
-                val tip = if (outgoing) .1f else .68f
-                val shoulder = if (outgoing) .31f else .47f
-                fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(ink,
-                    androidx.compose.ui.geometry.Offset(w*x1,h*y1),
-                    androidx.compose.ui.geometry.Offset(w*x2,h*y2), w*.052f,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                line(.5f,if(outgoing) .70f else .1f,.5f,tip)
-                line(.30f,shoulder,.5f,tip); line(.5f,tip,.70f,shoulder)
-                line(.12f,.78f,.12f,.94f); line(.12f,.94f,.88f,.94f); line(.88f,.94f,.88f,.78f)
-            }
+            TransferModeIcon(outgoing, color.copy(alpha = if (enabled) 1f else .50f),
+                Modifier.size(29.dp))
             Text(if (outgoing) "Отправить" else "Принять", color = color.copy(alpha = if (enabled) 1f else .55f),
-                style = if (largeDevice) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
     }
@@ -372,6 +430,76 @@ private fun TransferActionPair(receive: () -> Unit, send: () -> Unit, canSend: B
             button(false, Modifier.weight(1f).fillMaxHeight()); button(true, Modifier.weight(1f).fillMaxHeight())
         } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             button(false, Modifier.fillMaxWidth()); button(true, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun TransferModeIcon(outgoing: Boolean, color: Color, modifier: Modifier) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val w = size.width; val h = size.height
+        val ink = color
+        val tip = if (outgoing) .1f else .68f
+        val shoulder = if (outgoing) .31f else .47f
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(ink,
+            androidx.compose.ui.geometry.Offset(w*x1,h*y1),
+            androidx.compose.ui.geometry.Offset(w*x2,h*y2), w*.052f,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        line(.5f,if(outgoing) .70f else .1f,.5f,tip)
+        line(.30f,shoulder,.5f,tip); line(.5f,tip,.70f,shoulder)
+        line(.12f,.78f,.12f,.94f); line(.12f,.94f,.88f,.94f); line(.88f,.94f,.88f,.78f)
+    }
+}
+
+@Composable
+internal fun TransferWideActionCard(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tag: String? = null,
+    supporting: String? = null,
+    icon: @Composable (Modifier, Color) -> Unit,
+) {
+    val shape = RoundedCornerShape(20.dp)
+    val color = AppColors.Background.copy(alpha = if (enabled) 1f else .55f)
+    Row(modifier.fillMaxWidth().height(80.dp)
+        .nexusMaterial(shape, NexusLayer.Ice).tvRemoteFocus(shape)
+        .then(if (tag == null) Modifier else Modifier.testTag(tag))
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        icon(Modifier.size(28.dp), color)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = color, style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (supporting != null) Text(supporting, color = color.copy(alpha = color.alpha * .82f),
+                style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+internal fun TransferMenuAction(
+    label: String,
+    isTv: Boolean,
+    onClick: () -> Unit,
+    fullWidth: Boolean = true,
+    enabled: Boolean = true,
+) {
+    if (!isTv) {
+        TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.tvRemoteFocus()) { Text(label) }
+    } else {
+        val shape = RoundedCornerShape(12.dp)
+        Box(Modifier.then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
+            .heightIn(min = 48.dp).tvRemoteFocus(shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.CenterStart) {
+            Text(label, style = MaterialTheme.typography.bodyLarge,
+                color = AppColors.TextPrimary.copy(alpha = if (enabled) 1f else .50f),
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

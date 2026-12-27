@@ -625,15 +625,17 @@ private fun TvBottomTabBar(
                 var createMenu by remember(id) { mutableStateOf(false) }
                 var focused by remember(id) { mutableStateOf(false) }
 
-                Box(modifier = Modifier.weight(1f).height(70.dp)) {
+                Box(modifier = Modifier.weight(1f).height(70.dp).padding(horizontal = 1.dp, vertical = 3.dp)) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("bottom-tab-${id.name}")
                             .onFocusChanged { focused = it.isFocused }
                             .clip(RoundedCornerShape(16.dp))
-                            .tvFocusOutline(focused, RoundedCornerShape(16.dp))
+                            .tvFocusOutline(focused, RoundedCornerShape(16.dp), MaterialTheme.colorScheme.onSurface)
                             .combinedClickable(
+                                interactionSource = remember(id) { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
                                 onClick = { onSelect(id) },
                                 onLongClick = if (id == SectionId.RECENT) {
                                     { createMenu = true }
@@ -649,7 +651,7 @@ private fun TvBottomTabBar(
                                 .width(58.dp)
                                 .height(32.dp)
                                 .clip(RoundedCornerShape(17.dp))
-                                .background(if (selected) color.copy(alpha = 0.17f) else Color.Transparent),
+                                .background(if (selected && !focused) color.copy(alpha = 0.17f) else Color.Transparent),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(

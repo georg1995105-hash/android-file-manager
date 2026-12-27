@@ -8,11 +8,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.personal.filemanager.data.transfer.TransferManager
 import io.personal.filemanager.ui.components.tvRemoteFocus
+import io.personal.filemanager.ui.isTelevisionUi
 import java.io.File
 import kotlinx.coroutines.*
 
 @Composable
 internal fun TrustedDevicesPanel(manager: TransferManager) {
+    val isTv = isTelevisionUi()
     val connected by manager.access.connected.collectAsStateWithLifecycle()
     val state by manager.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -23,10 +25,14 @@ internal fun TrustedDevicesPanel(manager: TransferManager) {
         Text("Доступ с телефона", style = MaterialTheme.typography.titleLarge)
         for (device in connected) {
             Text("«${device.name}» · " + (device.folder ?: "Только передача"))
-            OutlinedButton(modifier = Modifier.fillMaxWidth().tvRemoteFocus(), onClick = {
+            val label = if (device.folder == null) "Выбрать папку для управления" else "Закрыть доступ к папке"
+            val action = {
                 if (device.folder == null) picking = device.id
                 else manager.access.manage(device.id, null, manager::rescan)
-            }) { Text(if (device.folder == null) "Выбрать папку для управления" else "Закрыть доступ к папке") }
+                Unit
+            }
+            if (isTv) TransferMenuAction(label, true, action)
+            else OutlinedButton(modifier = Modifier.fillMaxWidth().tvRemoteFocus(), onClick = action) { Text(label) }
         }
     }
     val device = connected.firstOrNull { it.id == picking }
@@ -49,13 +55,21 @@ internal fun TrustedDevicesPanel(manager: TransferManager) {
         )
     }
     if (state.running || manager.access.hasKnown() || manager.peerSession.client != null) {
-        TextButton(onClick = { forget = true }, modifier = Modifier.tvRemoteFocus()) { Text("Забыть устройства") }
+        if (isTv) TransferMenuAction("Забыть устройства", true, { forget = true })
+        else TextButton(onClick = { forget = true }, modifier = Modifier.tvRemoteFocus()) { Text("Забыть устройства") }
     }
     if (forget) AlertDialog(
         onDismissRequest = { forget = false },
         title = { Text("Забыть все устройства?") },
         text = { Text("Доступ к файлам закроется. Очередь отправки будет отменена. Для следующего подключения понадобится подтверждение.") },
-        dismissButton = { TextButton(onClick = { forget = false }) { Text("Отмена") } },
-        confirmButton = { Button(onClick = { forget = false; manager.forgetDevices() }) { Text("Отключить и забыть") } },
+        dismissButton = {
+            if (isTv) TransferMenuAction("Отмена", true, { forget = false }, fullWidth = false)
+            else TextButton(onClick = { forget = false }) { Text("Отмена") }
+        },
+        confirmButton = {
+            if (isTv) TransferMenuAction("Отключить и забыть", true,
+                { forget = false; manager.forgetDevices() }, fullWidth = false)
+            else Button(onClick = { forget = false; manager.forgetDevices() }) { Text("Отключить и забыть") }
+        },
     )
 }

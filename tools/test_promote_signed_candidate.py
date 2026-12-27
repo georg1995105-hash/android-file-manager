@@ -217,7 +217,7 @@ class PromotionTests(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         probe.extract_candidate(src,root/f"bad-{code}.apk",digest)
                     inspect.assert_not_called()
-        self.assertEqual(probe.checkout_identity(),(75,"0.13.27"))
+        self.assertEqual(probe.checkout_identity(),(76,"0.13.28"))
 
 
 if __name__ == "__main__":

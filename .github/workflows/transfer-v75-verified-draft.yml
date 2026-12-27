@@ -1,0 +1,124 @@
+name: Transfer v75 verified manual APK (no OTA)
+on:
+  push:
+    branches: ['transfer-v75-deliver-d7198fc']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  deliver-private-draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    permissions: {contents: write, actions: read}
+    env:
+      SOURCE_RUN: '52147576387'
+      CANDIDATE_SHA: 'd7198fc6baeb45a4f4cc53a2a55a45527638c2bd'
+      MIXED_RUN: '52150940377'
+      MIXED_SHA: '553c8858b479d1ef73f03125946252401359585e'
+      QA_RUN: '52151928673'
+      QA_SHA: 'f6b75b1b3cb3448253c76f04a53192a6db96bb18'
+      CANDIDATE_APK_SHA: 'c0166a87b4735335296ad75fca81d9742825250b1b1b76328980fd58d8679495'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52147576387
+          name: personal-file-manager-0.13.27-vc75-d7198fc
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51840562117
+          name: personal-file-manager-0.13.23-vc71-28babb7
+          path: old-signed
+      - name: Verify the exact successful build and sender and QR/browser acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          r="$GITHUB_REPOSITORY"
+          run=$(gh api "repos/$r/actions/runs/$SOURCE_RUN")
+          jq -e --arg sha "$CANDIDATE_SHA" '.head_sha==$sha and .status=="completed"' <<<"$run" >/dev/null
+          jobs=$(gh api "repos/$r/actions/runs/$SOURCE_RUN/jobs")
+          jq -e '[.jobs[]|select(.name=="build" or .name=="browser-recovery-v75")]|length==2 and all(.[];.conclusion=="success")' <<<"$jobs" >/dev/null
+          mixed=$(gh api "repos/$r/actions/runs/$MIXED_RUN")
+          jq -e --arg sha "$MIXED_SHA" '.head_sha==$sha and .status=="completed"' <<<"$mixed" >/dev/null
+          mixed_job=$(gh api "repos/$r/actions/runs/$MIXED_RUN/jobs" --jq '.jobs[]|select(.name=="sender-diagnostic")|.id')
+          test "$mixed_job" = 161261458374
+          gh api "repos/$r/actions/jobs/$mixed_job/logs" > "$RUNNER_TEMP/mixed-proof.txt"
+          # The exact mixed case finished all five file SHA/size/duplicate
+          # assertions before the independent offline action selector failed.
+          grep -F 'phase=exact-delivered busy=false preparing=false selected=0 message=Отправлено: 5 queue=none' "$RUNNER_TEMP/mixed-proof.txt"
+          grep -F 'exact_dest_sizes=document.txt:22,archive.zip:151,package.apk:6267491,audio.mp3:4099,large.bin:304087063,offline.txt:-1' "$RUNNER_TEMP/mixed-proof.txt"
+          grep -F 'phase=old-listener-inaccessible busy=false preparing=false selected=0' "$RUNNER_TEMP/mixed-proof.txt"
+          qa=$(gh api "repos/$r/actions/runs/$QA_RUN")
+          jq -e --arg sha "$QA_SHA" '.head_sha==$sha and .status=="completed" and .conclusion=="success"' <<<"$qa" >/dev/null
+          gh api "repos/$r/actions/runs/$QA_RUN/jobs" | jq -e '[.jobs[]|select(.name=="sender-diagnostic" and .conclusion=="success")]|length==1'
+          file=$(find candidate -type f -name personal-file-manager-0.13.27-release-vc75-universal.apk)
+          test -f "$file"
+          echo "$CANDIDATE_APK_SHA  $file" | sha256sum -c
+          manifest=$(find candidate -type f -name RELEASE_IDENTITY.json)
+          jq -e --arg sha "$CANDIDATE_APK_SHA" 'length==1 and (.[0] | .package=="io.personal.filemanager" and .version_code==75 and .version_name=="0.13.27" and .abi=="universal" and .sha256==$sha and .certificate_sha256=="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7" and .signature_verified==true and .debuggable==false and .zipalign_16k==true)' "$manifest"
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -printf '%h\n' | sort -V | tail -1)
+          "$tools/apksigner" verify --min-sdk-version 28 --print-certs "$file" | tee signer-proof.txt
+          grep -Fi 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7' signer-proof.txt
+          "$tools/aapt2" dump badging "$file" > badging-proof.txt
+          grep -F "package: name='io.personal.filemanager' versionCode='75' versionName='0.13.27'" badging-proof.txt
+          grep -Fx "application-label:'Передача'" badging-proof.txt
+          "$tools/zipalign" -c -P 16 4 "$file"
+          name=Peredacha-0.13.27-d7198fc.apk; cp "$file" "$name"
+          echo "APK_NAME=$name" >> "$GITHUB_ENV"
+          old=$(find old-signed -type f -name personal-file-manager-0.13.23-release-vc71-universal.apk)
+          test -f "$old"
+          echo "3813797784d233677658f5505066863281b69e6bba7f1e0c6feeab3d16e28182  $old" | sha256sum -c
+          "$tools/apksigner" verify --min-sdk-version 28 --print-certs "$old" | tee old-signer-proof.txt
+          grep -Fi 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7' old-signer-proof.txt
+          printf 'OLD_APK=%s\nNEW_APK=%s\n' "$PWD/$old" "$PWD/$file" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          if ! command -v zbarimg >/dev/null; then sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y zbar-tools; fi
+      - name: One real Android TV 9 signed upgrade .23 to .27 and persisted trusted peer
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 tools/transfer-tests/v75-upgrade-native.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transfer-v75-upgrade-proof
+          path: |
+            upgrade-v75-proof/
+            tv-live-proof/
+            signer-proof.txt
+            old-signer-proof.txt
+            badging-proof.txt
+          retention-days: 10
+      - name: Publish only to owner-visible draft and verify served bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          r="$GITHUB_REPOSITORY"
+          before=$(gh api "repos/$r/git/ref/heads/apk-downloads" --jq .object.sha)
+          tag="manual-transfer-0.13.27-vc75-d7198fc"
+          if ! gh release view "$tag" --repo "$r" >/dev/null 2>&1; then
+            gh release create "$tag" "$APK_NAME" --repo "$r" --target "$CANDIDATE_SHA" --draft --title 'Передача 0.13.27 · ручная проверка' --notes 'Подпись сохранена; ручная проверка собственного APK. OTA не опубликовано.'
+          fi
+          assets=$(gh api "repos/$r/releases?per_page=50" | jq -ce --arg t "$tag" --arg s "$CANDIDATE_SHA" '[.[]|select(.draft==true and .target_commitish==$s and .tag_name==$t)]|if length==1 then .[0].assets else error("unverified manual draft") end')
+          a=$(jq -ce --arg n "$APK_NAME" --arg h "sha256:$CANDIDATE_APK_SHA" '[.[]|select(.name==$n and .digest==$h)]|if length==1 then .[0] else error("asset mismatch") end' <<<"$assets")
+          id=$(jq -er .id <<<"$a")
+          gh api -H 'Accept: application/octet-stream' "repos/$r/releases/assets/$id" >"$RUNNER_TEMP/served.apk"
+          echo "$CANDIDATE_APK_SHA  $RUNNER_TEMP/served.apk" | sha256sum -c
+          after=$(gh api "repos/$r/git/ref/heads/apk-downloads" --jq .object.sha)
+          test "$before" = "$after"
+          jq -c '{id,name,size,browser_download_url,digest}' <<<"$a"

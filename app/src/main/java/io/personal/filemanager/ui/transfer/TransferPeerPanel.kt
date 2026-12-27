@@ -88,6 +88,7 @@ internal fun TransferPeerPanel(
     var proofEpoch by remember { mutableLongStateOf(-1L) }
     var proofResume by remember { mutableIntStateOf(-1) }
     var staleRefreshResume by remember { mutableIntStateOf(-1) }
+    var checkedPins by remember { mutableStateOf<Set<String>>(emptySet()) }
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> knownPins = readKnownPins() }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -308,12 +309,17 @@ internal fun TransferPeerPanel(
             proofResume = resumeRevision
         }
         verifiedNearby = verifiedNearby.filter { (address, pin) -> address in observed && pin in pins }
+        checkedPins = emptySet()
         if (pins.isEmpty() || !foreground) return@LaunchedEffect
         val advertised = visible.distinctBy { it.address }.sortedByDescending {
             it.name.removePrefix("Мои файлы ") in knownPins
         }.map { PeerProbeTarget(it.address, knownPins[it.name.removePrefix("Мои файлы ")]) }
         val targets = (advertised.filter { it.expectedPin != null } + cachedTargets + advertised).filterNot { it.address in own.addresses }.distinctBy { it.address }
-        if (targets.isEmpty()) return@LaunchedEffect
+        if (targets.isEmpty()) {
+            delay(1500L)
+            checkedPins = pins
+            return@LaunchedEffect
+        }
         var missDelay = 750L
         while (isActive) {
             probeTrustedEndpoints<String>(
@@ -331,6 +337,7 @@ internal fun TransferPeerPanel(
                     else verifiedNearby = verifiedNearby - result.target.address
                 },
             )
+            checkedPins = pins
             // One fresh mDNS discovery per foreground resume when every cached
             // certificate proof misses. Do not wait for a long DNS-SD TTL or
             // restart discovery on each regular probe/epoch.
@@ -466,6 +473,18 @@ internal fun TransferPeerPanel(
                         val (pin, name, endpoint, selected) = row
                         key(pin) {
                             val mayClick = canConnect
+                            val online = endpoint != null
+                            val checking = !online && ((foreground && pin !in checkedPins) || (busy && selected))
+                            val statusTint = when {
+                                online -> androidx.compose.ui.graphics.Color(0xFF80D6A4)
+                                checking -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> androidx.compose.ui.graphics.Color(0xFFF19A98)
+                            }
+                            val stateLabel = when {
+                                online -> "В сети"
+                                checking -> "Проверяем…"
+                                else -> "Не в сети"
+                            }
                             Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
                                 .semantics { this.selected = selected }
                                 .clickable(enabled = mayClick, role = Role.Button) {
@@ -474,21 +493,15 @@ internal fun TransferPeerPanel(
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp),
-                                    tint = if (selected) AppColors.Accent else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp), tint = statusTint)
                                 Column(Modifier.weight(1f)) {
                                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyLarge)
-                                    Text(when {
-                                        selected && endpoint != null -> "Выбрано · В сети"
-                                        selected -> "Выбрано · Не в сети"
-                                        endpoint != null -> "В сети"
-                                        else -> "Не в сети"
-                                    }, style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) AppColors.Accent else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(if (selected) "Выбрано · $stateLabel" else stateLabel,
+                                        style = MaterialTheme.typography.labelMedium, color = statusTint)
                                 }
                                 if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = "Выбранное устройство",
-                                    tint = AppColors.Accent, modifier = Modifier.size(21.dp))
+                                    tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
                             }
                             if (index < rows.size - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
                         }

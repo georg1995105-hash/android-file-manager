@@ -131,7 +131,7 @@ secret=secrets.token_hex(32)
 payload1=b"old signed upgrade fixture\x00\x01"+bytes(range(251))*16
 payload2=b"new signed upgrade fixture\x00\x02"+bytes(range(251))*19
 names=("qa-v75-upgrade-old.bin","qa-v75-upgrade-new.bin")
-peer=Pinned(port,pin)
+peer=Pinned(port,pin,host)
 try:peer.pair(secret);peer.send(names[0],payload1)
 finally:peer.close()
 old_file=confirm_file(names[0],payload1)

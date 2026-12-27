@@ -17,12 +17,22 @@ internal fun String.pairCode() = take(6).uppercase(java.util.Locale.ROOT)
  * Never expose the bearer token in Compose state or persist it across service restarts. */
 internal class TransferAccess(private val context: Context) {
     private val known = context.getSharedPreferences("transfer-inbound", Context.MODE_PRIVATE)
-    fun hasKnown() = known.all.isNotEmpty()
+    fun hasKnown() = known.all.isNotEmpty() || TransferMutualConsent.hasInbound(context)
+    @Synchronized fun authorizes(deviceKey: String): Boolean {
+        if (!deviceKey.matches(Regex("[a-f0-9]{64}"))) return false
+        val identity = deviceKey.transferHash()
+        return known.contains(identity) || TransferMutualConsent.inboundName(context, identity) != null
+    }
     data class Device(val id: String, val name: String, val folder: String? = null)
     private val devices = MutableStateFlow<List<Device>>(emptyList())
     val connected = devices.asStateFlow()
-    class Session(val name: String, val tls: Boolean, val identity: String?, val code: String, var expires: Long) {
+    class Session(val name: String, val tls: Boolean, val identity: String?, val code: String, var expires: Long,
+                  val uploadOnly: Boolean = false) {
         val id = randomKey()
+        val reciprocalChallenge = randomKey()
+        var reciprocalExpires = 0L
+        var reciprocalAccepted: String? = null
+        var reciprocalAck: JSONObject? = null
         @Volatile var remote: RemoteFiles? = null
         fun revoke() {
             val current = remote
@@ -35,24 +45,27 @@ internal class TransferAccess(private val context: Context) {
     private val sessions = mutableMapOf<String, Session>()
     private fun now() = android.os.SystemClock.elapsedRealtime()
     private fun refresh() {
-        devices.value = sessions.values.filter { it.identity != null }
+        devices.value = sessions.values.filter { it.identity != null && !it.uploadOnly }
             .map { Device(it.id, it.name + " · " + it.code, it.remote?.root?.absolutePath) }
     }
     @Synchronized fun begin(value: JSONObject, tls: Boolean, trustedOnly: Boolean = false, ask: (String, String) -> Unit): String {
         require(pairs.size < 64 && sessions.size < 64)
         val secret = value.optString("deviceKey")
         val identity = if (tls && secret.matches(Regex("[a-f0-9]{64}"))) secret.transferHash() else null
-        val trusted = identity != null && known.contains(identity)
+        val fullKnown = identity != null && known.contains(identity)
+        val reciprocalName = identity?.let { TransferMutualConsent.inboundName(context, it) }
+        val uploadOnly = !fullKnown && reciprocalName != null
+        val trusted = fullKnown || uploadOnly
         check(trusted || (!trustedOnly && !value.optBoolean("automatic"))) { "Подключите устройство заново" }
-        val name = (if (trusted) known.getString(identity, null) else null)
+        val name = (if (fullKnown) known.getString(identity, null) else reciprocalName)
             ?: value.optString("name").filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
                 .take(50).ifBlank { "Устройство" }
         val key = randomKey()
-        val pending = Pending(Session(name, tls, identity, key.pairCode(), 0), now() + 120_000)
+        val pending = Pending(Session(name, tls, identity, key.pairCode(), 0, uploadOnly), now() + 120_000)
         pairs[key] = pending
         if (trusted) grant(pending) else {
             val mode = when {
-                identity != null -> "Приложение «$name». Сверьте код ${key.pairCode()} на обоих экранах. Разрешить передачу и запомнить устройство?"
+                identity != null -> "Приложение «$name». Сверьте код ${key.pairCode()} на обоих экранах. Разрешить обмен файлами и запомнить устройство?"
                 tls -> "Приложение «$name». Разрешить обмен на этот сеанс?"
                 else -> "Браузер «$name». Разрешить приём и скачивание выбранных файлов на этот сеанс? Соединение без шифрования."
             }
@@ -63,8 +76,16 @@ internal class TransferAccess(private val context: Context) {
     private fun grant(p: Pending) {
         val s = p.session
         s.identity?.let { identity ->
-            require(known.contains(identity) || known.all.size < 64) { "Список устройств заполнен" }
-            known.edit().putString(identity, s.name).apply()
+            if (s.uploadOnly) {
+                require(TransferMutualConsent.inboundName(context, identity) != null)
+            } else {
+                require(known.contains(identity) ||
+                    known.all.size + TransferMutualConsent.inboundCount(context) < 64) { "Список устройств заполнен" }
+                check(known.edit().putString(identity, s.name).commit()) { "Не удалось сохранить доверенное устройство" }
+                // A new challenge is granted only for FULL native approval;
+                // never let reciprocal upload sessions bootstrap more rights.
+                s.reciprocalExpires = now() + 120_000L
+            }
             sessions.values.filter { it.identity == identity }.forEach { old -> old.revoke() }
             sessions.entries.removeIf { it.value.identity == identity }
         }
@@ -84,38 +105,79 @@ internal class TransferAccess(private val context: Context) {
         require(p != null && p.expires > now() && p.session.tls == tls) { "Подключение отклонено или истекло" }
         return JSONObject().put("token", p.token ?: JSONObject.NULL)
             .put("trusted", p.token != null && p.session.identity != null)
+            .put("uploadOnly", p.session.uploadOnly)
+            .also { response ->
+                val session = p.session
+                if (p.token != null && session.tls && !session.uploadOnly &&
+                    session.identity != null && session.reciprocalExpires > now()) {
+                    response.put("reciprocalChallenge", session.reciprocalChallenge)
+                        .put("reciprocalExpiresAt", session.reciprocalExpires)
+                }
+            }
     }
+    private fun validScope(s: Session): Boolean = !s.uploadOnly ||
+        (s.identity?.let { TransferMutualConsent.inboundName(context, it) } != null)
+
+    /** Same live FULL session, exact signed pins and one fresh challenge.
+     * An identical retry is idempotent; another claim on the challenge or
+     * replay from an expired/replaced session is refused. */
+    @Synchronized fun acceptReciprocal(token: String, binding: ReciprocalBinding,
+                                       proof: ReciprocalSignature, reverseKey: String): JSONObject {
+        val s = requireNotNull(sessions[token])
+        require(s.tls && !s.uploadOnly && s.identity != null && s.expires > now())
+        require(s.reciprocalExpires > now() && binding.challenge == s.reciprocalChallenge &&
+            binding.expiresAt == s.reciprocalExpires)
+        require(binding.receiverPin == TransferTls.identityPin() && binding.senderPin != binding.receiverPin &&
+            binding.senderIdentity == s.identity)
+        require(reverseKey.matches(Regex("[a-f0-9]{64}")) && reverseKey.transferHash() == binding.reverseKeyHash)
+        require(ReciprocalProtocol.verify(binding, "claim", proof, binding.senderPin))
+        val claim = java.security.MessageDigest.getInstance("SHA-256").digest(binding.transcript("claim")).hex()
+        s.reciprocalAccepted?.let { accepted ->
+            require(accepted == claim) { "Запрос уже использован" }
+            return requireNotNull(s.reciprocalAck)
+        }
+        val mode = TransferMutualConsent.acceptOutbound(context, binding.senderPin, s.name, reverseKey, binding.endpoint)
+        val ack = JSONObject().put("mode", mode)
+            .put("proof", TransferTls.signReciprocal(binding, "ack-$mode").toJson())
+        s.reciprocalAccepted = claim
+        s.reciprocalAck = ack
+        return ack
+    }
+
     @Synchronized fun session(token: String, tls: Boolean): Session {
         val s = sessions[token]
-        require(s != null && s.tls == tls && s.expires > now()) { "Сеанс истёк" }
+        require(s != null && s.tls == tls && s.expires > now() && validScope(s)) { "Сеанс истёк" }
         s.expires = now() + 3600_000
         return s
     }
     @Synchronized fun manage(id: String, root: File?, rescan: (String) -> Unit) {
-        val s = sessions.values.firstOrNull { it.id == id && it.identity != null && it.expires > now() } ?: return
+        val s = sessions.values.firstOrNull { it.id == id && it.identity != null && !it.uploadOnly && it.expires > now() } ?: return
         s.revoke()
         s.remote = root?.let { RemoteFiles(it, rescan) }
         refresh()
     }
-    @Synchronized fun live(token: String) = (sessions[token]?.expires ?: 0L) > now()
+    @Synchronized fun live(token: String): Boolean = sessions[token]?.let { it.expires > now() && validScope(it) } == true
     @Synchronized fun pending(id: String) = pairs[id]?.let { it.expires > now() && it.token == null } == true
     @Synchronized fun prune() {
         val time = now()
         pairs.entries.removeIf { it.value.expires <= time }
         if (sessions.entries.removeIf { (_, session) ->
-            (session.expires <= time).also { if (it) session.revoke() }
+            (session.expires <= time || !validScope(session)).also { if (it) session.revoke() }
         }) refresh()
     }
     @Synchronized fun clear(forget: Boolean = false) {
         sessions.values.forEach { it.revoke() }
         sessions.clear()
         pairs.clear()
+        var persisted = true
         if (forget) {
-            known.edit().clear().apply()
+            if (!known.edit().clear().commit()) persisted = false
+            if (!TransferMutualConsent.clear(context)) persisted = false
             listOf("transfer-outbound", "transfer-trusted-certificates", "transfer-peer-endpoints").forEach {
-                context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().apply()
+                if (!context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()) persisted = false
             }
         }
         refresh()
+        check(persisted) { "Не удалось полностью сохранить удаление доверия" }
     }
 }

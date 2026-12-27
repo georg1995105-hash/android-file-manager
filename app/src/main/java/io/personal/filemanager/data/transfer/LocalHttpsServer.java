@@ -30,6 +30,29 @@ public final class LocalHttpsServer implements AutoCloseable {
         listener=factory.createServerSocket(0,16);
         if(listener instanceof SSLServerSocket) ((SSLServerSocket)listener).setEnabledProtocols(new String[]{"TLSv1.2"});
     }
+    /** A port is only a reachability hint. TLS pin and trusted peer checks stay mandatory. */
+    public LocalHttpsServer(javax.net.ServerSocketFactory factory, int preferredPort, Handler handler) throws IOException {
+        this.handler=handler;
+        if(preferredPort!=0 && (preferredPort<1024 || preferredPort>65535)) throw new IllegalArgumentException("Invalid receiver port");
+        listener=bind(factory,preferredPort);
+        if(listener instanceof SSLServerSocket) ((SSLServerSocket)listener).setEnabledProtocols(new String[]{"TLSv1.2"});
+    }
+    private static ServerSocket bind(javax.net.ServerSocketFactory factory, int port) throws IOException {
+        ServerSocket s=factory.createServerSocket();
+        try {
+            // Set before bind so recently closed connections do not prevent foreground resume.
+            s.setReuseAddress(true);
+            s.bind(new InetSocketAddress(port),16);
+            return s;
+        } catch(BindException occupied) {
+            s.close();
+            if(port==0) throw occupied;
+            return bind(factory,0); // Keep NSD available when the old port now belongs to another app.
+        } catch(IOException | RuntimeException error) {
+            s.close();
+            throw error;
+        }
+    }
     public int port() { return listener.getLocalPort(); }
     public void run() {
         while(!closed) {

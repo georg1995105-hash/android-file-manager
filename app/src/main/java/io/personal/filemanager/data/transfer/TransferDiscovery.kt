@@ -36,12 +36,13 @@ class TransferDiscovery(context: Context) {
     private val links = mutableMapOf<Network, String>()
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-            val signature = properties.linkAddresses.map { it.address.hostAddress.orEmpty() }.sorted().joinToString()
+            val signature = linkSignature(properties)
             handler.post {
                 if (!watching) return@post
-                val wasKnown = links.containsKey(network)
                 val old = links.put(network, signature)
-                if (wasKnown && old != signature || !wasKnown && links.size > 1) networkChanged()
+                // Also restart after Wi-Fi is restored from an empty link set.
+                // An unchanged LinkProperties callback must not churn NSD or proof epochs.
+                if (old != signature) networkChanged()
             }
         }
         override fun onLost(network: Network) {
@@ -49,8 +50,23 @@ class TransferDiscovery(context: Context) {
         }
     }
 
+    private fun linkSignature(properties: LinkProperties) =
+        properties.linkAddresses.map { it.address.hostAddress.orEmpty() }.sorted().joinToString()
+
     private fun watchNetwork() {
         if (watching) return
+        // Seed links already present. The initial callback does not need to
+        // restart discovery; a genuinely new/restored Wi-Fi connection does.
+        links.clear()
+        runCatching {
+            for (network in connectivity.allNetworks) {
+                val caps = connectivity.getNetworkCapabilities(network) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                    connectivity.getLinkProperties(network)?.let { links[network] = linkSignature(it) }
+                }
+            }
+        }
         watching = runCatching {
             connectivity.registerNetworkCallback(
                 NetworkRequest.Builder()

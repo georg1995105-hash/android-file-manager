@@ -158,7 +158,11 @@ class TransferManager(private val context: Context) {
                     if (!automatic && existing == null) File(context.filesDir, "transfer-staging").deleteRecursively()
                     val tlsResult = if (existing == null) runCatching {
                         val (tls, fingerprint) = TransferTls.context()
-                        LocalHttpsServer(tls.serverSocketFactory) { request, out -> handle(request, out, true) } to fingerprint
+                        val endpoints = context.getSharedPreferences("transfer-local-listener", Context.MODE_PRIVATE)
+                        val preferred = endpoints.getInt("nativePort", 0).takeIf { it in 1024..65535 } ?: 0
+                        val native = LocalHttpsServer(tls.serverSocketFactory, preferred) { request, out -> handle(request, out, true) }
+                        if (native.port() != preferred) endpoints.edit().putInt("nativePort", native.port()).apply()
+                        native to fingerprint
                     } else Result.success(existing to mutable.value.fingerprint)
                     val listener = tlsResult.getOrNull()?.first
                     val fingerprint = tlsResult.getOrNull()?.second.orEmpty()

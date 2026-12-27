@@ -239,6 +239,7 @@ internal fun TransferPeerPanel(
         }.map { PeerProbeTarget(it.address, knownPins[it.name.removePrefix("Мои файлы ")]) }
         val targets = (advertised.filter { it.expectedPin != null } + cachedTargets + advertised).filterNot { it.address in own.addresses }.distinctBy { it.address }
         if (targets.isEmpty()) return@LaunchedEffect
+        var missDelay = 750L
         while (isActive) {
             probeTrustedEndpoints<String>(
                 targets = targets, trustedPins = pins, parallelism = 4,
@@ -255,7 +256,12 @@ internal fun TransferPeerPanel(
                     else verifiedNearby = verifiedNearby - result.target.address
                 },
             )
-            delay(6000)
+            // The partner may still be opening its receiver. Give it bounded short,
+            // foreground-only retries; established/idle polling keeps its prior rate.
+            if (verifiedNearby.isEmpty() && missDelay < 6000L) {
+                delay(missDelay)
+                missDelay = (missDelay * 2).coerceAtMost(6000L)
+            } else delay(6000)
         }
     }
 

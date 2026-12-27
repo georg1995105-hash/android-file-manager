@@ -78,7 +78,7 @@ jobs:
         run: |
           set -o pipefail
           tasks=(testDebugUnitTest assembleDebug)
-          if [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; then
+          if { [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v72-fast-trusted-reconnect" ]] && grep -Eq '^val appVersionCode = 72$' app/build.gradle.kts; }; then
             tasks+=(assembleDebugAndroidTest)
           fi
           ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee build.log
@@ -137,10 +137,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Verify focused v70 instrumentation identity
-        if: github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')
+        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72')
         run: bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')
+        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72')
         with:
           name: transfer-batch-tests-${{ github.sha }}
           path: |
@@ -438,3 +438,60 @@ jobs:
           name: File-Pro-${{ matrix.device }}-screenshots
           path: device-shots/
           if-no-files-found: error
+
+  reconnect-v72:
+    if: github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Fetch candidate signed and instrumentable APKs from this build
+        uses: actions/download-artifact@v4
+        with:
+          path: qa/new
+      - name: Fetch exact baseline signed artifact
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51840562117
+          name: personal-file-manager-0.13.23-vc71-28babb7
+          path: qa/old-signed
+      - name: Fetch companion from same baseline run
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51840562117
+          name: transfer-batch-tests-28babb7b2459c969cf93e526ca1d61759c6d38c4
+          path: qa/old-debug
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Transfer on one disposable API35 AVD, exact baseline and candidate
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-v72/device.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reconnect-evidence-${{ github.sha }}
+          path: transfer-v72-evidence/
+          retention-days: 10

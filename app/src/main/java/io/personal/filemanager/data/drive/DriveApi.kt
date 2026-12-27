@@ -190,39 +190,56 @@ internal class DriveApi(private val token:String) {
             run {
                 var offset=0L
                 var retries=0
+                var mustProbe=false
+                suspend fun failed() {
+                    if(++retries>3)error("Не удалось завершить загрузку")
+                    mustProbe=true
+                    kotlinx.coroutines.delay(1000L*retries)
+                }
                 while(true) {
                     currentCoroutineContext().ensureActive()
-                    val count=minOf(CHUNK.toLong(),size-offset).toInt()
-                    val chunk=source.read(offset,count)
-                    val c=connection(session,"PUT")
-                    var code=0
-                    var range:String?=null
-                    try {
-                        c.doOutput=true;c.setRequestProperty("Content-Type",mime)
-                        c.setRequestProperty("Content-Range",if(size==0L) "bytes */0" else "bytes $offset-${offset+count-1}/$size")
-                        c.setFixedLengthStreamingMode(count);c.outputStream.use { it.write(chunk) }
-                        code=c.responseCode;range=c.getHeaderField("Range")
-                        if(code in 200..299) { source.verify(c);progress(size,size);return }
-                    }catch(e:java.io.IOException) { if(++retries>3)throw e }
-                    finally{c.disconnect()}
-                    if(code==308) {
-                        val next=nextOffset(range,size)
-                        if(next<=offset) { if(++retries>3)error("Google Диск не подтвердил загрузку") } else retries=0
-                        offset=next;progress(offset,size)
-                    } else if(code==0 || code==429 || code>=500) {
-                        if(++retries>3)error("Не удалось завершить загрузку")
-                        kotlinx.coroutines.delay(1000L*retries)
+                    if(mustProbe) {
                         val check=connection(session,"PUT")
                         try {
                             check.doOutput=true;check.setRequestProperty("Content-Range","bytes */$size");check.setFixedLengthStreamingMode(0)
                             check.outputStream.close()
                             when(val status=check.responseCode) {
                                 in 200..299 -> {source.verify(check);progress(size,size);return}
-                                308 -> {offset=nextOffset(check.getHeaderField("Range"),size);progress(offset,size)}
+                                308 -> {
+                                    val next=nextOffset(check.getHeaderField("Range"),size)
+                                    val advanced=next>offset
+                                    if(advanced)retries=0
+                                    offset=next;progress(offset,size)
+                                    mustProbe=size>0L && offset==size
+                                    if(mustProbe && !advanced)failed()
+                                }
+                                429,in 500..599 -> failed()
                                 else -> error("Google Диск: HTTP $status")
                             }
-                        }finally{check.disconnect()}
-                    } else error("Google Диск: HTTP $code")
+                        } catch(e:java.io.IOException) { failed() }
+                        finally{check.disconnect()}
+                        continue
+                    }
+                    val count=minOf(CHUNK.toLong(),size-offset).toInt()
+                    val chunk=source.read(offset,count)
+                    val c=connection(session,"PUT")
+                    try {
+                        c.doOutput=true;c.setRequestProperty("Content-Type",mime)
+                        c.setRequestProperty("Content-Range",if(size==0L) "bytes */0" else "bytes $offset-${offset+count-1}/$size")
+                        c.setFixedLengthStreamingMode(count);c.outputStream.use { it.write(chunk) }
+                        when(val code=c.responseCode) {
+                            in 200..299 -> {source.verify(c);progress(size,size);return}
+                            308 -> {
+                                val next=nextOffset(c.getHeaderField("Range"),size)
+                                if(next<=offset) failed() else retries=0
+                                offset=next;progress(offset,size)
+                                if(size>0L && offset==size)mustProbe=true
+                            }
+                            429,in 500..599 -> failed()
+                            else -> error("Google Диск: HTTP $code")
+                        }
+                    } catch(e:java.io.IOException) { failed() }
+                    finally{c.disconnect()}
                 }
             }
         }

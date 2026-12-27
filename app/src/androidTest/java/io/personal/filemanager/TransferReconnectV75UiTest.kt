@@ -1,0 +1,184 @@
+package io.personal.filemanager
+
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.os.SystemClock
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.personal.filemanager.data.transfer.*
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.net.ServerSocket
+import java.net.InetSocketAddress
+import java.util.UUID
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
+
+@RunWith(AndroidJUnit4::class)
+class TransferReconnectV75UiTest {
+    @get:Rule val rule=createAndroidComposeRule<MainActivity>()
+
+    @Test fun rememberedPeerChangedPortAndMixedFilesRetriedExactlyOnce() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture=TransferManager(ctx.createDeviceProtectedStorageContext())
+        val prefs=ctx.getSharedPreferences("transfer-trusted-certificates",Context.MODE_PRIVATE)
+        val ep=ctx.getSharedPreferences("transfer-peer-endpoints",Context.MODE_PRIVATE)
+        val label="QA reconnect receiver"
+        val prefix="qa75-"+UUID.randomUUID().toString().take(8)
+        val source=File(Environment.getExternalStorageDirectory(),"Download/$prefix").apply { check(mkdirs()) }
+        val mixed=listOf(File(source,"$prefix-document.txt").apply { writeText("document "+prefix) },
+            File(source,"$prefix-archive.zip").apply { ZipOutputStream(outputStream()).use { z -> z.putNextEntry(ZipEntry("fixture.txt"));z.write(prefix.toByteArray());z.closeEntry() } },
+            File(source,"$prefix-package.apk").also { File("/sdcard/Download/pfm-known-qa.apk").copyTo(it) },
+            File(source,"$prefix-audio.mp3").apply { writeBytes(ByteArray(4099) { (it%251).toByte() }) },
+            File(source,"$prefix-large.bin").apply {
+                val block=ByteArray(128*1024){(it%251).toByte()}
+                var left=290L*1024*1024+23
+                outputStream().buffered(block.size).use { out -> while(left>0) {
+                    val count=minOf(left,block.size.toLong()).toInt();out.write(block,0,count);left-=count
+                } }
+            })
+        val extra=File(source,"$prefix-offline.txt").apply { writeText("offline "+prefix) }
+        val occupied=mutableListOf<ServerSocket>()
+        var pin=""
+        var previousEndpoint:String?=null
+        var hintUsed=false
+        val manager=(rule.activity.application as FileManagerApp).container.transfer
+        fun receiverAddress():String=runBlocking(Dispatchers.IO) {
+            withTimeout(12_000){while(fixture.state.value.addresses.isEmpty())delay(20)}
+            fixture.state.value.addresses.first()
+        }
+        fun makeAvailable():String {
+            fixture.foregroundOpened()
+            val address=receiverAddress()
+            assertEquals(pin,TransferClient(address).inspect(1500))
+            // A single disposable AVD may suppress self-advertisements. Use
+            // the actual live listener's endpoint as the discovery fixture,
+            // never as trusted identity; production must still verify its pin.
+            if(manager.discovery.peers.value.none {it.address==address}) {
+                hintUsed=true
+                rule.runOnIdle { manager.discovery.peers.value = listOf(TransferDiscovery.Peer("Мои файлы $label",address)) }
+            }
+            return address
+        }
+        fun stopAndOccupy(address:String) {
+            fixture.stop()
+            val port=android.net.Uri.parse(address).port
+            occupied+=ServerSocket().apply { reuseAddress=true;bind(InetSocketAddress(port)) }
+            rule.runOnIdle { manager.discovery.peers.value=emptyList() }
+        }
+        fun clickText(text:String) {
+            val match=hasText(text,substring=true) and hasClickAction()
+            rule.waitUntil(10_000) {
+                if(rule.onAllNodes(match).fetchSemanticsNodes().isNotEmpty()) true
+                else {
+                    runCatching { rule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(match) }
+                    rule.onAllNodes(match).fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            val node=rule.onNode(match)
+            if(!node.isDisplayed())node.performScrollTo()
+            node.performClick()
+        }
+        fun choose(files:List<File>) {
+            rule.onNodeWithTag("transfer.mode.send").performClick()
+            rule.onNodeWithTag("transfer-source-local").performClick()
+            rule.onNodeWithTag("transfer-local-picker").assertExists()
+            clickText("Встроенная память")
+            clickText("Download")
+            clickText(source.name)
+            files.forEach { clickText(it.name) }
+            rule.onNodeWithTag("transfer-picker-confirm").performClick()
+        }
+        fun sha(file:File):ByteArray {
+            val digest=java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer=ByteArray(128*1024)
+                while(true){val n=input.read(buffer);if(n<0)break;if(n>0)digest.update(buffer,0,n)}
+            }
+            return digest.digest()
+        }
+        fun verifyDelivered(files:List<File>) {
+            rule.waitUntil(180_000) {
+                files.all { File(fixture.receivedDirectory,it.name).exists() } &&
+                    manager.peerSession.queue==null && manager.selectedFiles().isEmpty()
+            }
+            for(f in files) {
+                val delivered=File(fixture.receivedDirectory,f.name)
+                assertEquals(f.length(),delivered.length())
+                assertArrayEquals("SHA256 "+f.name,sha(f),sha(delivered))
+                val names=fixture.receivedDirectory.listFiles().orEmpty().filter { it.name.startsWith(f.nameWithoutExtension) }
+                assertEquals("No duplicate of "+f.name,1,names.size)
+            }
+        }
+        try {
+            runBlocking(Dispatchers.IO) {
+                fixture.start()
+                val address=receiverAddress()
+                pin=fixture.state.value.fingerprint;previousEndpoint=ep.getString(pin,null)
+                val peer=TransferClient(address,pin)
+                val auth=async{peer.pairTrusted(ctx,Build.MODEL)}
+                withTimeout(12_000){while(!auth.isCompleted&&fixture.state.value.approvals.isEmpty())delay(20)
+                    fixture.state.value.approvals.firstOrNull()?.let { fixture.approve(it.id,true) };auth.await()}
+                check(peer.trusted)
+                prefs.edit().putString(label,pin).commit();ep.edit().putString(pin,address).commit()
+                fixture.stop()
+            }
+            rule.waitUntil(20_000){rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty()}
+            val begin=SystemClock.elapsedRealtime()
+            makeAvailable()
+            rule.onNodeWithTag("hub-tab-TRANSFER").performClick()
+            val row=hasText(label) and hasClickAction()
+            rule.waitUntil(12_000){rule.onAllNodes(row and hasText("В сети",substring=true)).fetchSemanticsNodes().isNotEmpty()}
+            val online=SystemClock.elapsedRealtime()-begin
+            rule.onNode(row).performScrollTo().performClick()
+            rule.waitUntil(12_000){runCatching { rule.onNode(row).assertIsSelected() }.isSuccess && manager.peerSession.client?.token?.isNotEmpty()==true}
+            val stale=requireNotNull(manager.peerSession.client)
+            stopAndOccupy(stale.base)
+            val replacement=makeAvailable()
+            assertNotEquals(stale.base,replacement)
+            assertSame(stale,manager.peerSession.client)
+            val sendStarted=SystemClock.elapsedRealtime()
+            choose(mixed)
+            verifyDelivered(mixed)
+            File(fixture.receivedDirectory,"$prefix-package.apk").copyTo(File("/sdcard/Download/pfm-verified-qa.apk"),overwrite=true)
+            val mixedMs=SystemClock.elapsedRealtime()-sendStarted
+            assertEquals(replacement,manager.peerSession.client?.base)
+            assertEquals(pin,manager.peerSession.client?.pin)
+            assertTrue(fixture.state.value.approvals.isEmpty())
+
+            // An offline selection becomes a real durable queue, not vanished consent.
+            stopAndOccupy(replacement)
+            choose(listOf(extra))
+            rule.waitUntil(20_000) {
+                !manager.peerSession.busy && manager.peerSession.queue?.pending?.size==1
+            }
+            assertEquals(extra.name,manager.peerSession.queue?.pending?.single()?.name)
+            assertFalse(File(fixture.receivedDirectory,extra.name).exists())
+            val second=makeAvailable()
+            assertNotEquals(replacement,second)
+            clickText("Повторить неотправленные")
+            verifyDelivered(listOf(extra))
+            assertEquals(second,manager.peerSession.client?.base)
+            assertEquals(pin,manager.peerSession.client?.pin)
+            assertTrue(fixture.state.value.approvals.isEmpty())
+            InstrumentationRegistry.getInstrumentation().sendStatus(2,android.os.Bundle().apply {
+                putString("metrics","ui_online_ms=$online picker_and_mixed_send_ms=$mixedMs discovery_fixture=$hintUsed mixed_exact=5 mixed_bytes=${mixed.sumOf { it.length() }} offline_retry_exact=1")
+            })
+        } finally {
+            fixture.stop();occupied.forEach{runCatching{it.close()}}
+            (mixed+extra).forEach { f ->
+                f.delete();fixture.receivedDirectory.listFiles().orEmpty().filter{it.name.startsWith(f.nameWithoutExtension)}.forEach{it.delete()}
+            }
+            source.delete()
+            prefs.edit().remove(label).commit()
+            if(pin.isNotBlank()) { val e=ep.edit();if(previousEndpoint==null)e.remove(pin)else e.putString(pin,previousEndpoint);e.commit() }
+        }
+    }
+}

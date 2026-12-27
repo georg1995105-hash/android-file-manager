@@ -31,6 +31,18 @@ class TrustedPeerProbeTest {
     private val unknown = (64..95).joinToString(":") { "%02X".format(it) }
     private fun address(i: Int) = "https://192.168.77." + i + ":40000"
 
+    @Test fun staleEndpointRefreshAcceptsOnlySavedCertificate() = runBlocking {
+        val stale=address(1);val wrong=address(2);val replacement=address(3)
+        var available=listOf(stale,wrong)
+        var refreshed=0
+        val found=findTrustedEndpoint(known,{available},{refreshed++;available=listOf(wrong,replacement)},
+            inspect={it->when(it){wrong->unknown;replacement->known;else->null}},timeoutMillis=1500)
+        assertEquals(replacement,found?.address)
+        assertEquals(known,found?.expectedPin)
+        assertEquals(1,refreshed)
+        assertNull(findTrustedEndpoint(known,{listOf(wrong)},{},inspect={unknown},timeoutMillis=400))
+    }
+
     /**
      * Same ordered fixture, no real network in this scheduler test. One fast
      * known identity completes; the rest block on a controlled barrier, so

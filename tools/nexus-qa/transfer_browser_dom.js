@@ -19,7 +19,7 @@ const assert=require("node:assert/strict");
     await page.locator("#pick").setInputFiles(file);
     assert.match(await page.locator("#chosen").textContent(),/Выбрано: 1/);
     await page.locator("#send").click();
-    await page.waitForFunction(()=>document.querySelector("#status")?.textContent.startsWith("Готово."),{},{timeout:30000});
+    await page.waitForFunction(()=>document.querySelector("#job")?.dataset.state==="done",{},{timeout:30000});
     assert.match(await page.locator("#jobinfo").textContent(),/Отправлено: 1/);
     assert.deepEqual(errors,[]);
     await page.screenshot({path:capture,fullPage:true});

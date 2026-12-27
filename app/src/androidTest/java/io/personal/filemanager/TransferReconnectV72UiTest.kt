@@ -50,7 +50,7 @@ class TransferReconnectV72UiTest {
             fixture.foregroundOpened()
             rule.onNodeWithTag("hub-tab-TRANSFER").performClick()
             val row=hasText(label) and hasClickAction()
-            rule.waitUntil(12_000){runCatching {rule.onNode(row).assertIsEnabled()}.isSuccess}
+            rule.waitUntil(12_000){rule.onAllNodes(row and hasText("В сети",substring=true)).fetchSemanticsNodes().isNotEmpty()}
             val online=SystemClock.elapsedRealtime()-begin
             rule.onNode(row).performScrollTo().performClick()
             rule.waitUntil(12_000){runCatching {rule.onNode(row).assertIsSelected()}.isSuccess}

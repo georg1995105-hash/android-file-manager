@@ -1,8 +1,8 @@
 """Protected Nexus release identities read from the exact checkout, never an artifact claim."""
 import re
 
-PROTECTED_RELEASES = {68: "0.13.20", 69: "0.13.21", 70: "0.13.22", 71: "0.13.23", 72: "0.13.24", 73: "0.13.25"}
-CURRENT_CODE = 73
+PROTECTED_RELEASES = {68: "0.13.20", 69: "0.13.21", 70: "0.13.22", 71: "0.13.23", 72: "0.13.24", 73: "0.13.25", 74: "0.13.26", 75: "0.13.27"}
+CURRENT_CODE = 75
 CURRENT_VERSION = PROTECTED_RELEASES[CURRENT_CODE]
 
 

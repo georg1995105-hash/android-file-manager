@@ -32,36 +32,54 @@ if(typeof document!=='undefined'){
    status('Время ожидания истекло. Обновите страницу для повторного запроса.');
   }catch(e){status((e.message||'Нет связи')+'. Для повторного запроса обновите страницу.');}
  }
+ let pendingBatch=null;
  const chosen=()=>[...$('pick').files,...$('folder').files];
- function showChosen(){const f=chosen();$('chosen').textContent=f.length?'Выбрано: '+f.length+' · '+size(f.reduce((a,x)=>a+x.size,0)):'Ничего не выбрано';$('send').disabled=busy||!f.length;
-  for(const input of [$('pick'),$('folder')]){input.disabled=busy;input.parentElement.classList.toggle('is-disabled',busy);}}
- function selectionChanged(){if(!busy)$('job').hidden=true;showChosen();}
+ const sendLabel=$('send').textContent;
+ function showChosen(){const f=pendingBatch?.files||chosen();$('chosen').textContent=f.length?'Выбрано: '+f.length+' · '+size(f.reduce((a,x)=>a+x.size,0)):'Ничего не выбрано';$('send').disabled=busy||!f.length;$('send').textContent=pendingBatch&&!busy?'Продолжить':sendLabel;
+  for(const input of [$('pick'),$('folder')]){input.disabled=busy||!!pendingBatch;input.parentElement.classList.toggle('is-disabled',input.disabled);}}
+ function selectionChanged(){if(!busy&&!pendingBatch)$('job').hidden=true;showChosen();}
  $('pick').onchange=selectionChanged;$('folder').onchange=selectionChanged;
  async function list(){const data=await api('/files');$('files').replaceChildren();if(!data.files.length){const p=document.createElement('p');p.textContent='На устройстве ничего не выбрано для отправки.';$('files').append(p);}for(const f of data.files){const button=document.createElement('button');button.textContent='Скачать '+f.name+' · '+size(f.size);button.onclick=async()=>{try{const ticket=await api('/ticket/'+f.id,'POST');const a=document.createElement('a');a.href=ticket.url;a.download=f.name.replaceAll('/','_');document.body.append(a);a.click();a.remove();status('Скачивание: '+f.name);}catch(e){status(e.message);}};$('files').append(button);}}
  $('refresh').onclick=()=>list().catch(e=>status(e.message));
  // Блоки по 4 МиБ прямо из файла, без пересчёта сумм в JS (это и тормозило); после обрыва отправка сама продолжается.
  const CHUNK=4194304;
- async function upload(c,shown){let s=await api('/upload/'+c.id);if(s.done)return;let offset=s.offset,failures=0;
+ async function upload(c,shown){let s=await api('/upload/'+c.id);if(s.done){shown(c.file.size);return;}let offset=s.offset,failures=0;shown(offset);
   while(offset<c.file.size){if(cancelled)throw Error('cancel');
    try{const r=await api('/upload/'+c.id,'PUT',c.file.slice(offset,offset+CHUNK),{'X-Offset':String(offset)});offset=r.offset;failures=0;shown(offset);}
-   catch(e){if(cancelled)throw Error('cancel');if(++failures>30)throw Error('Связь потеряна. Проверьте Wi-Fi и отправьте снова.');status('Связь прервалась — продолжаю…');await pause(2000);try{offset=(await api('/upload/'+c.id)).offset;}catch(_){}}}
+   catch(e){while(true){if(cancelled)throw Error('cancel');if(++failures>6)throw Error('Связь потеряна. Проверьте Wi-Fi.');status('Связь прервалась — продолжаю…');await pause(1500);try{const state=await api('/upload/'+c.id);if(state.done){shown(c.file.size);return;}offset=state.offset;shown(offset);break;}catch(_){}}}}
   for(let attempt=0;;attempt++){
    if(cancelled)throw Error('cancel');
    try{await api('/upload/'+c.id,'POST');return;}
    catch(e){if(cancelled||attempt>=4)throw e;try{if((await api('/upload/'+c.id)).done)return;}catch(_){}await pause(1000);}
   }}
- $('send').onclick=async()=>{const files=chosen();if(busy||!files.length)return;busy=true;cancelled=false;abort=new AbortController();showChosen();$('job').hidden=false;$('job').dataset.state='active';$('cancel').hidden=false;$('progress').value=0;$('jobname').textContent='Подготовка отправки…';$('jobinfo').textContent='';status('Подготовка отправки…');
-  const total=files.reduce((a,f)=>a+f.size,0);let before=0;const started=Date.now();
-  function showProgress(all){const sec=Math.max((Date.now()-started)/1000,0.5),speed=all/sec;$('progress').value=all/Math.max(total,1);
-   $('jobinfo').textContent=Math.floor(all*100/Math.max(total,1))+'% · '+size(all)+' из '+size(total)+(all<total?' · '+size(speed)+'/с · осталось '+time((total-all)/Math.max(speed,1)):' · Завершение…');}
-  try{const batch=(await api('/batch','POST')).id;
-   for(let i=0;i<files.length;i++){const file=files[i],name=file.webkitRelativePath||file.name,label=(files.length>1?'Файл '+(i+1)+' из '+files.length+': ':'')+name;
-    const offer=await api('/offer','POST',JSON.stringify({name,size:file.size,sha256:'',batch}));current={id:offer.id};$('jobname').textContent=label;status('Отправка…');
-    await upload({id:offer.id,file},sent=>{status('Отправка…');showProgress(before+sent);});
-    before+=file.size;showProgress(before);current=null;}
-   $('progress').value=1;$('job').dataset.state='done';$('jobname').textContent='Готово';$('jobinfo').textContent='Отправлено: '+files.length+' · '+size(total);status('Устройство подтвердило получение файлов.');$('pick').value='';$('folder').value='';}
-  catch(e){const c=current;if(c){try{await fetch('/upload/'+c.id,{method:'DELETE',headers:{Authorization:'Bearer '+token}});}catch(_){}}status(cancelled?'Отправка отменена':e.message);$('job').dataset.state=cancelled?'cancelled':'error';$('jobname').textContent=cancelled?'Отменено':'Ошибка';$('jobinfo').textContent=cancelled?'':e.message;}
-  finally{busy=false;abort=null;current=null;$('cancel').hidden=true;showChosen();}};
- $('cancel').onclick=async()=>{cancelled=true;abort?.abort();const c=current;current=null;if(c){try{await fetch('/upload/'+c.id,{method:'DELETE',headers:{Authorization:'Bearer '+token}});}catch(_){}}};
+ $('send').onclick=async()=>{
+  if(busy)return;const files=pendingBatch?.files||chosen();if(!files.length)return;
+  const state=pendingBatch||(pendingBatch={files,batch:null,index:0,before:0,current:null});
+  busy=true;cancelled=false;abort=new AbortController();showChosen();$('job').hidden=false;$('job').dataset.state='active';$('cancel').hidden=false;$('jobname').textContent='Подготовка отправки…';$('jobinfo').textContent='';status('Подготовка отправки…');
+  const total=files.reduce((a,f)=>a+f.size,0),started=Date.now();let baseline=null;
+  function showProgress(all){if(baseline===null)baseline=all;const speed=Math.max(0,all-baseline)/Math.max((Date.now()-started)/1000,0.5);$('progress').value=all/Math.max(total,1);$('jobinfo').textContent=Math.floor(all*100/Math.max(total,1))+'% · '+size(all)+' из '+size(total)+(all<total&&speed>0?' · '+size(speed)+'/с':'');}
+  $('progress').value=state.before/Math.max(total,1);
+  try{
+   if(!state.batch)state.batch=(await api('/batch','POST')).id;
+   while(state.index<files.length){
+    if(cancelled)throw Error('cancel');
+    const i=state.index,file=files[i],name=file.webkitRelativePath||file.name;
+    $('jobname').textContent=(files.length>1?'Файл '+(i+1)+' из '+files.length+': ':'')+name;
+    if(!state.current){const offer=await api('/offer','POST',JSON.stringify({name,size:file.size,sha256:'',batch:state.batch}));state.current={id:offer.id,file};}
+    current=state.current;
+    await upload(current,sent=>{status('Отправка…');showProgress(state.before+sent);});
+    state.before+=file.size;state.index++;state.current=null;current=null;showProgress(state.before);
+   }
+   pendingBatch=null;$('progress').value=1;$('job').dataset.state='done';$('jobname').textContent='Готово';$('jobinfo').textContent='Отправлено: '+files.length+' · '+size(total);status('Устройство подтвердило получение файлов.');$('pick').value='';$('folder').value='';
+  }catch(e){
+   if(cancelled){pendingBatch=null;$('pick').value='';$('folder').value='';status('Отправка отменена');$('job').dataset.state='cancelled';$('jobname').textContent='Отменено';$('jobinfo').textContent='';}
+   else{status('Передача прервана. Нажмите «Продолжить».');$('job').dataset.state='error';$('jobname').textContent='Приостановлено';$('jobinfo').textContent='Проверьте связь с устройством.';}
+  }finally{busy=false;abort=null;current=null;$('cancel').hidden=!pendingBatch;showChosen();}
+ };
+ $('cancel').onclick=async()=>{
+  cancelled=true;abort?.abort();const c=pendingBatch?.current||current;pendingBatch=null;current=null;$('pick').value='';$('folder').value='';
+  if(!busy){$('cancel').hidden=true;$('job').dataset.state='cancelled';$('jobname').textContent='Отменено';$('jobinfo').textContent='';status('Отправка отменена');showChosen();}
+  if(c){try{await fetch('/upload/'+c.id,{method:'DELETE',headers:{Authorization:'Bearer '+token}});}catch(_){}}
+ };
  showChosen();connect();
 }

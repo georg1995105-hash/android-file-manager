@@ -65,9 +65,9 @@ class TvNavigationTest {
         rule.waitUntil(20_000) {
             rule.onAllNodesWithTag("hub-tab-SETTINGS").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithTag("hub-tab-LINKS").assertIsDisplayed()
-        remoteCenterOnTag("hub-tab-LINKS")
-        rule.onNodeWithTag("hub-tab-LINKS").assertIsSelected()
+        rule.onNodeWithTag("hub-tab-LINKS").assertDoesNotExist()
+        remoteCenterOnTag("hub-tab-TRANSFER")
+        rule.onNodeWithTag("hub-tab-TRANSFER").assertIsSelected()
         remoteCenterOnTag("hub-tab-SETTINGS")
         rule.onNodeWithTag("hub-tab-SETTINGS").assertIsSelected()
         remoteCenterOnTag("hub-tab-STORAGE")

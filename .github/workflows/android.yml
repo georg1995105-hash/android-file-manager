@@ -78,7 +78,7 @@ jobs:
         run: |
           set -o pipefail
           tasks=(testDebugUnitTest assembleDebug)
-          if { [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v72-fast-trusted-reconnect" ]] && grep -Eq '^val appVersionCode = 72$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v73-tv-receive" ]] && grep -Eq '^val appVersionCode = 73$' app/build.gradle.kts; }; then
+          if { [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v72-fast-trusted-reconnect" ]] && grep -Eq '^val appVersionCode = 72$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v74-tv-lifecycle" ]] && grep -Eq '^val appVersionCode = 74$' app/build.gradle.kts; }; then
             tasks+=(assembleDebugAndroidTest)
           fi
           ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee build.log
@@ -137,10 +137,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Verify focused v70 instrumentation identity
-        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73')
+        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v74-tv-lifecycle' && steps.apk.outputs.version_code == '74')
         run: bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - uses: actions/upload-artifact@v4
-        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73')
+        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v74-tv-lifecycle' && steps.apk.outputs.version_code == '74')
         with:
           name: transfer-batch-tests-${{ github.sha }}
           path: |
@@ -496,8 +496,8 @@ jobs:
           path: transfer-v72-evidence/
           retention-days: 10
 
-  tv-receive-v73:
-    if: github.ref == 'refs/heads/agent/transfer-v73-tv-receive'
+  tv-receive-v74:
+    if: github.ref == 'refs/heads/agent/transfer-v74-tv-lifecycle'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -532,14 +532,17 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: API_LEVEL=28 TV_TEST_CLASSES=io.personal.filemanager.TransferUiTest,io.personal.filemanager.TvMediaTest,io.personal.filemanager.TvNavigationTest#tvLauncherAndTopTabsRespondToRemote,io.personal.filemanager.ui.hub.NexusStorageDashboardTest#tvUsesCompactRecentDestination bash tools/tv_acceptance.sh
+          script: API_LEVEL=28 TV_TEST_CLASSES=io.personal.filemanager.TvMediaTest#closeAfterOpeningReceivedDoesNotCrash,io.personal.filemanager.TvMediaTest#thumbnailsAndRemoteNextPrevious,io.personal.filemanager.TransferUiTest#receivedFilesAppearImmediatelyAndOpenFromRemote,io.personal.filemanager.TransferUiTest#transferButtonsRespondToRemoteCenter,io.personal.filemanager.TvNavigationTest#tvLauncherAndTopTabsRespondToRemote,io.personal.filemanager.ui.hub.NexusStorageDashboardTest#tvUsesCompactRecentDestination bash tools/tv_acceptance.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tv-receive-v73-proof-${{ github.sha }}
+          name: tv-receive-v74-proof-${{ github.sha }}
           path: |
             tv-test.log
             tv-activity.txt
             tv-screen.png
             tv-logcat.txt
+            tv-case-*.log
+            tv-case-*.png
+            tv-case-*-logcat.txt
           retention-days: 10

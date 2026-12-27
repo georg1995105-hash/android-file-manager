@@ -209,6 +209,7 @@ internal fun HubHome() {
     val receivedLabel = receivedSummary?.takeIf { it.first > 0 }
         ?.let { "${it.first} · ${formatSize(it.second)}" }.orEmpty()
     val scope = rememberCoroutineScope()
+    val inboxLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val openReceived: () -> Unit = {
         scope.launch {
             val path = withContext(Dispatchers.IO) {
@@ -217,6 +218,7 @@ internal fun HubHome() {
                     if (dir.isDirectory || dir.mkdirs()) dir.absolutePath else null
                 } catch (_: SecurityException) { null }
             }
+            if (television && !inboxLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
             if (path != null) nav.open(Routes.browser(path))
             else container.operations.notify("Не удалось открыть папку полученных файлов")
         }

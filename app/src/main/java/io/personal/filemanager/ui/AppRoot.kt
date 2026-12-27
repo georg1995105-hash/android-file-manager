@@ -192,8 +192,15 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
     val widthClass = minOf(window.screenWidthDp, window.smallestScreenWidthDp.takeIf { it > 0 } ?: window.screenWidthDp)
     val chrome = nexusChromeMode(tvUi, widthClass)
     val wide = chrome != NexusChrome.Phone
+    // A slow file-system reply or a repeated remote key must not add an entry
+    // while Android TV is leaving the Activity or its current destination.
+    val hostLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    fun allowTvNavigation(): Boolean = !tvUi || (
+        hostLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            nav.currentBackStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED
+    )
     val selectHub: (HubTab) -> Unit = { tab ->
-        if (tab in hubTabs && tab != currentTab) {
+        if (allowTvNavigation() && tab in hubTabs && tab != currentTab) {
             if (tab == HubTab.STORAGE) nav.popBackStack(Routes.HOME, false)
             else nav.navigate(tab.route) { popUpTo(Routes.HOME); launchSingleTop = true }
         }
@@ -213,13 +220,15 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
         }
     }
 
-    val navigator = remember(nav) {
+    val navigator = remember(nav, tvUi, hostLifecycle) {
         object : AppNavigator {
             override fun openSection(id: SectionId) {
+                if (!allowTvNavigation()) return
                 nav.navigate(Routes.section(id)) { launchSingleTop = true }
             }
 
             override fun openFile(entry: FileEntry, siblings: List<FileEntry>) {
+                if (!allowTvNavigation()) return
                 when (entry.kind) {
                     FileKind.IMAGE, FileKind.VIDEO -> {
                         // Соседние фото и видео листаются в одном просмотре.
@@ -248,22 +257,27 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
             }
 
             override fun openSearch() {
+                if (!allowTvNavigation()) return
                 nav.navigate(Routes.SEARCH) { launchSingleTop = true }
             }
 
             override fun openTileSettings() {
+                if (!allowTvNavigation()) return
                 nav.navigate(Routes.SETTINGS_TILES) { launchSingleTop = true }
             }
 
             override fun openTabSettings() {
+                if (!allowTvNavigation()) return
                 nav.navigate(Routes.SETTINGS_TABS) { launchSingleTop = true }
             }
 
             override fun open(route: String) {
+                if (!allowTvNavigation()) return
                 nav.navigate(route) { launchSingleTop = true }
             }
 
             override fun back() {
+                if (!allowTvNavigation()) return
                 if (!nav.popBackStack()) context.findActivity()?.finish()
             }
         }
@@ -339,10 +353,12 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                     navController = nav,
                     startDestination = Routes.HOME,
                     // Короткий cross-fade: переход остаётся быстрым, но не выглядит резким.
-                    enterTransition = { fadeIn(animationSpec = tween(durationMillis = 120)) },
-                    exitTransition = { fadeOut(animationSpec = tween(durationMillis = 80)) },
-                    popEnterTransition = { fadeIn(animationSpec = tween(durationMillis = 120)) },
-                    popExitTransition = { fadeOut(animationSpec = tween(durationMillis = 80)) },
+                    // On TV complete destination transitions without keeping an
+                    // INITIALIZED back-stack entry alive during Activity teardown.
+                    enterTransition = { if (tvUi) androidx.compose.animation.EnterTransition.None else fadeIn(animationSpec = tween(durationMillis = 120)) },
+                    exitTransition = { if (tvUi) androidx.compose.animation.ExitTransition.None else fadeOut(animationSpec = tween(durationMillis = 80)) },
+                    popEnterTransition = { if (tvUi) androidx.compose.animation.EnterTransition.None else fadeIn(animationSpec = tween(durationMillis = 120)) },
+                    popExitTransition = { if (tvUi) androidx.compose.animation.ExitTransition.None else fadeOut(animationSpec = tween(durationMillis = 80)) },
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) {
                     composable(Routes.HOME) { HubHome() }

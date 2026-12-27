@@ -22,6 +22,16 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class TvMediaTest {
     @get:Rule val rule=createAndroidComposeRule<MainActivity>()
+    @Test fun closeAfterOpeningReceivedDoesNotCrash() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        rule.waitUntil(15000) { rule.activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) }
+        val tile=rule.onNodeWithTag("nexus-storage-received")
+        if (!tile.isDisplayed()) tile.performScrollTo()
+        tile.performSemanticsAction(SemanticsActions.RequestFocus)
+        tile.performKeyInput{pressKey(Key.DirectionCenter)}
+        rule.activityRule.scenario.close()
+    }
+
     @Test fun thumbnailsAndRemoteNextPrevious() {
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         val context=rule.activity.applicationContext
@@ -51,6 +61,7 @@ class TvMediaTest {
                 val node=rule.onAllNodesWithText(text).onFirst()
                 if (!node.isDisplayed()) node.performScrollTo()
                 node.performSemanticsAction(SemanticsActions.RequestFocus)
+                node.assertIsFocused()
                 node.performKeyInput { pressKey(Key.DirectionCenter) }
                 rule.waitForIdle()
             }

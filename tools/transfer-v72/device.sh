@@ -21,9 +21,15 @@ old,new,out=map(pathlib.Path,sys.argv[1:])
 def meta(f,src,v):return {"source":src,"version":v,"sha256":hashlib.sha256(f.read_bytes()).hexdigest()}
 (out/"identity.json").write_text(json.dumps({"old":meta(old,"28babb7b2459c969cf93e526ca1d61759c6d38c4",71),"new":meta(new,os.environ["GITHUB_SHA"],72)},indent=2))
 PY
+cert_ok(){
+  local path="$1"; local -a unique
+  grep -Fxq 'Number of signers: 1' "$path" || return 1
+  mapfile -t unique < <(sed -nE 's/^(Signer #1|V[1-4](\.[0-9]+)? Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\3/p' "$path" | tr '[:upper:]' '[:lower:]' | sort -u)
+  [[ ${#unique[@]} == 1 && "${unique[0]}" == "$cert" ]]
+}
 for pair in "71:$old" "72:$newsigned";do
   code=${pair%%:*};file=${pair#*:};"$bt/apksigner" verify --verbose --print-certs "$file" >"$out/sign-$code.txt"
-  grep -Fq "Signer #1 certificate SHA-256 digest: $cert" "$out/sign-$code.txt"
+  cert_ok "$out/sign-$code.txt"
   "$bt/aapt2" dump badging "$file" >"$out/pkg-$code.txt"
   grep -Fq "package: name='$pkg' versionCode='$code'" "$out/pkg-$code.txt"
   sha256sum "$file" >>"$out/apk-sha256.txt"

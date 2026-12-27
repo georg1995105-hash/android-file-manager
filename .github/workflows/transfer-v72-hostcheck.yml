@@ -8,6 +8,63 @@ env:
   CANDIDATE_APK_SHA: 876c5032e4e96e4fa0c2db56ff64a35021dbbdd6efad000d81625349c0352347
   SOURCE_RUN: '52029950407'
 jobs:
+  core-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Fetch candidate signed and instrumentable APKs from this build
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52029950407
+          path: qa/new
+      - name: Fetch exact baseline signed artifact
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51840562117
+          artifact-ids: 17870331158
+          path: qa/old-signed
+      - name: Fetch companion from same baseline run
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51840562117
+          name: transfer-batch-tests-28babb7b2459c969cf93e526ca1d61759c6d38c4
+          path: qa/old-debug
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Transfer on one disposable API35 AVD, exact baseline and candidate
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-v72/device.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reconnect-evidence-${{ github.sha }}
+          path: transfer-v72-evidence/
+          retention-days: 10
+
   signed-peer:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -34,10 +91,16 @@ jobs:
           set -euo pipefail
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           cert=d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7
+          cert_ok(){
+            local path="$1"; local -a unique
+            grep -Fxq 'Number of signers: 1' "$path" || return 1
+            mapfile -t unique < <(sed -nE 's/^(Signer #1|V[1-4](\.[0-9]+)? Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\3/p' "$path" | tr '[:upper:]' '[:lower:]' | sort -u)
+            [[ ${#unique[@]} == 1 && "${unique[0]}" == "$cert" ]]
+          }
           for d in qa/old qa/new;do
             file=$(find "$d" -name '*.apk' -type f);[[ -f "$file" ]]
             "$bt/apksigner" verify --verbose --print-certs "$file" > "$RUNNER_TEMP/cert.txt"
-            grep -Fq "Signer #1 certificate SHA-256 digest: $cert" "$RUNNER_TEMP/cert.txt"
+            cert_ok "$RUNNER_TEMP/cert.txt"
           done
           grep -Fq 'com.google.zxing:core:3.5.3' app/build.gradle.kts
           base=https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar
@@ -68,7 +131,7 @@ jobs:
           retention-days: 7
 
   deliver-private-draft:
-    needs: signed-peer
+    needs: [core-replay, signed-peer]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions: {contents: write, actions: read}
@@ -84,13 +147,11 @@ jobs:
         run: |
           set -euo pipefail
           r="$GITHUB_REPOSITORY"; tag="manual-transfer-0.13.24-vc72-5794f60a"
-          for try in $(seq 1 36);do
-            state=$(gh api "repos/$r/actions/runs/$SOURCE_RUN" --jq '[.head_sha,.status,(.conclusion // "-")]|join(" ")')
-            read -r sha status conclusion <<<"$state"; [[ "$sha" == "$CANDIDATE_SHA" ]]
-            if [[ "$status" == completed ]];then [[ "$conclusion" == success ]];break;fi
-            sleep 25
-          done
-          [[ "$status" == completed && "$conclusion" == success ]]
+          # Original build artifacts are immutable. Re-run the exact failed A/B/upgrade gate here:
+          # newer apksigner prints "V2 Signer:" rather than "Signer #1"; the cert is unchanged.
+          src=$(gh api "repos/$r/actions/runs/$SOURCE_RUN" --jq .head_sha);[[ "$src" == "$CANDIDATE_SHA" ]]
+          jobs=$(gh api "repos/$r/actions/runs/$SOURCE_RUN/jobs")
+          jq -e '[.jobs[]|select(.name=="build" and .conclusion=="success")]|length==1' <<<"$jobs" >/dev/null
           file=$(find qa/new -type f -name '*.apk'); [[ -f "$file" && $(sha256sum "$file" | cut -d' ' -f1) == "$CANDIDATE_APK_SHA" ]]
           name=Peredacha-0.13.24-5794f60a.apk;cp "$file" "$name"
           if ! gh release view "$tag" --repo "$r" >/dev/null 2>&1;then

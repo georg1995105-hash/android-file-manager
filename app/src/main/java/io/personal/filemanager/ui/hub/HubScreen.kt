@@ -221,7 +221,9 @@ internal fun HubHome() {
             else container.operations.notify("Не удалось открыть папку полученных файлов")
         }
     }
-    val recentFeed by produceState(HubRecentFeed(), revision, opsVersion) {
+    val largeDevice = television || androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val recentFeed by produceState(HubRecentFeed(), revision, opsVersion, largeDevice) {
+        if (largeDevice) return@produceState
         value = withContext(Dispatchers.IO) {
             if (!container.storage.hasAllFilesAccess()) HubRecentFeed(message = "Нет доступа к файлам устройства")
             else try {
@@ -239,6 +241,7 @@ internal fun HubHome() {
         onReceive = openReceived,
         onCloud = { nav.open(Routes.CLOUD) },
         onSearch = { nav.openSearch() },
+        onRecent = { nav.openSection(SectionId.RECENT) },
         recent = { compactPreview ->
             HubRecentItems(entries = recentFeed.entries, emptyLabel = recentFeed.message, tv = television, compactPreview = compactPreview,
                 onOpen = { e -> if (e.isDirectory) nav.open(Routes.browser(e.path)) else nav.openFile(e, recentFeed.entries) },

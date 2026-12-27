@@ -37,6 +37,86 @@ class TransferUiTest {
         rule.waitText("Принять", 15000)
     }
 
+    @Test fun receivedFilesAppearImmediatelyAndOpenFromRemote() {
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        val app = rule.activity.application as FileManagerApp
+        val manager = app.container.transfer
+        val prefix = "tv-live-" + java.util.UUID.randomUUID().toString().take(8)
+        val image = android.graphics.Bitmap.createBitmap(320,240,android.graphics.Bitmap.Config.ARGB_8888)
+        image.eraseColor(android.graphics.Color.CYAN)
+        val bytes = java.io.ByteArrayOutputStream().also {
+            check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it))
+        }.toByteArray()
+        image.recycle()
+        val payloads = listOf(
+            "$prefix-original.jpg" to bytes,
+            "$prefix-video.mp4" to java.io.File("/sdcard/Download/pfm-tv-test.mp4").readBytes(),
+            "$prefix-notes.txt" to "Real received file".toByteArray(),
+            "$prefix-latest.jpg" to bytes,
+        )
+        rule.waitUntil(20000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("hub-tab-TRANSFER").performSemanticsAction(SemanticsActions.RequestFocus)
+        rule.onNodeWithTag("hub-tab-TRANSFER").performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.waitText("Принять",15000)
+        rule.remoteCenter("Принять")
+        rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("QR подключения").fetchSemanticsNodes().isNotEmpty() }
+        rule.remoteCenter("Готово")
+        rule.waitText("Готов к приёму",15000)
+        val address = java.net.URI(manager.state.value.browserAddresses.first())
+        fun request(method: String, path: String, body: ByteArray = byteArrayOf(),
+                    headers: Map<String,String> = emptyMap()): String {
+            return java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress(address.host,address.port),5000)
+                socket.soTimeout=15000
+                val head=buildString {
+                    append("$method $path HTTP/1.1\r\nHost: ${address.host}:${address.port}\r\n")
+                    append("Content-Length: ${body.size}\r\nConnection: close\r\n")
+                    headers.forEach { (key,value) -> append("$key: $value\r\n") }
+                    append("\r\n")
+                }
+                socket.getOutputStream().apply { write(head.toByteArray(Charsets.US_ASCII));write(body);flush() }
+                val result=socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+                assertTrue(result.take(150), result.startsWith("HTTP/1.1 200 "))
+                result.substringAfter("\r\n\r\n")
+            }
+        }
+        try {
+            val pair=org.json.JSONObject(request("POST","/pair","""{"name":"TV receive acceptance"}""".toByteArray())).getString("id")
+            assertTrue(org.json.JSONObject(request("GET","/pair/$pair")).isNull("token"))
+            manager.approve(pair,true)
+            val accessToken=org.json.JSONObject(request("GET","/pair/$pair")).getString("token")
+            val auth=mapOf("Authorization" to "Bearer $accessToken")
+            val batch=org.json.JSONObject(request("POST","/batch",headers=auth)).getString("id")
+            for ((name,data) in payloads) {
+                val offer=org.json.JSONObject().put("name",name).put("size",data.size).put("batch",batch)
+                val id=org.json.JSONObject(request("POST","/offer",offer.toString().toByteArray(),auth)).getString("id")
+                val uploaded=org.json.JSONObject(request("PUT","/upload/$id",data,auth+("X-Offset" to "0")))
+                assertEquals(data.size.toLong(),uploaded.getLong("offset"))
+                request("POST","/upload/$id",headers=auth)
+                val output=java.io.File(manager.receivedDirectory,name)
+                assertArrayEquals(data,output.readBytes())
+                rule.waitUntil(15000) { rule.onAllNodesWithTag("transfer.received."+output.canonicalPath).fetchSemanticsNodes().isNotEmpty() }
+            }
+            val first=java.io.File(manager.receivedDirectory,payloads.first().first)
+            rule.onNodeWithTag("transfer.received."+first.canonicalPath).assertDoesNotExist()
+            val more=rule.onNodeWithTag("transfer.received.all")
+            more.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
+            more.performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.onNodeWithTag("transfer.received.full."+first.canonicalPath).performScrollTo().assertExists()
+            rule.remoteCenter("Закрыть")
+            val last=java.io.File(manager.receivedDirectory,payloads.last().first)
+            val card=rule.onNodeWithTag("transfer.received."+last.canonicalPath)
+            card.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
+            card.performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.onNodeWithTag("tv-media-surface").assertExists()
+            rule.back()
+            rule.onNodeWithTag("transfer.received."+last.canonicalPath).assertExists()
+        } finally {
+            manager.stop()
+            payloads.forEach { java.io.File(manager.receivedDirectory,it.first).delete() }
+        }
+    }
+
     private fun MainRule.remoteCenter(text: String) {
         onNodeWithText(text).performScrollTo()
         onNodeWithText(text).performSemanticsAction(SemanticsActions.RequestFocus)

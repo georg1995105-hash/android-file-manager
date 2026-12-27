@@ -133,6 +133,7 @@ fun TransferScreen(
         onDismiss = { scannerOpen = false },
     )
     val compact = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
+    var pickReceiveFolder by rememberSaveable { mutableStateOf(false) }
     val receiveStatus: @Composable () -> Unit = {
         val receiving = state.receiving
         if (receiving.isNotEmpty()) {
@@ -269,7 +270,7 @@ fun TransferScreen(
                         }
                     }
                     TransferActionPair(receive = ::receive, send = ::chooseFiles, canSend = canChoose,
-                        canReceive = !manager.peerSession.busy && !manager.peerSession.preparingSelection)
+                        canReceive = !manager.peerSession.busy && !manager.peerSession.preparingSelection, largeDevice = !compact)
                     if (shareChoice && incomingShared.isNotEmpty()) AlertDialog(
                         onDismissRequest = { shareChoice = false; onSharedConsumed() },
                         title = { Text("Как отправить файлы?") },
@@ -290,11 +291,15 @@ fun TransferScreen(
                     TransferStoragePanel(manager.history, tileLayout = compact,
                         onCloud = if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) {
                             { nav.open(Routes.CLOUD); Unit }
-                        } else null)
+                        } else null, showFolder = compact)
                 },
+                recentReceived = { if (!compact) TransferReceivedPreview(manager.history) },
                 extraContent = {
-                    TextButton(onClick = { additional = false; openInbox() }, modifier = Modifier.tvRemoteFocus()) {
+                    if (compact) TextButton(onClick = { additional = false; openInbox() }, modifier = Modifier.tvRemoteFocus()) {
                         Text("Полученные файлы")
+                    }
+                    else TextButton(onClick = { additional = false; pickReceiveFolder = true }, modifier = Modifier.tvRemoteFocus()) {
+                        Text("Папка приёма")
                     }
                     if (state.receiving.size > 1) state.receiving.forEach { a ->
                         TextButton(onClick = { manager.cancel(a.id) }, modifier = Modifier.tvRemoteFocus()) {
@@ -310,6 +315,7 @@ fun TransferScreen(
             )
         }
     }
+    if (pickReceiveFolder) FolderDialog(manager.history) { pickReceiveFolder = false }
     if (qrOpen) AlertDialog(
         onDismissRequest = { qrOpen = false }, title = { Text("Приём файлов") },
         text = { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -327,7 +333,7 @@ fun TransferScreen(
 }
 
 @Composable
-private fun TransferActionPair(receive: () -> Unit, send: () -> Unit, canSend: Boolean, canReceive: Boolean) {
+private fun TransferActionPair(receive: () -> Unit, send: () -> Unit, canSend: Boolean, canReceive: Boolean, largeDevice: Boolean = false) {
     val shape = RoundedCornerShape(20.dp)
     val button: @Composable (Boolean, Modifier) -> Unit = { outgoing, m ->
         val color = if (outgoing) AppColors.Background else AppColors.TextPrimary
@@ -337,11 +343,12 @@ private fun TransferActionPair(receive: () -> Unit, send: () -> Unit, canSend: B
                 .tvRemoteFocus(shape).testTag(if (outgoing) "transfer.mode.send" else "transfer.mode.receive")
                 .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button,
                     onClick = if (outgoing) send else receive)
+                .then(if (largeDevice) Modifier.heightIn(min = 88.dp) else Modifier)
                 .padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            androidx.compose.foundation.Canvas(Modifier.size(29.dp)) {
+            androidx.compose.foundation.Canvas(Modifier.size(if (largeDevice) 36.dp else 29.dp)) {
                 val w = size.width; val h = size.height
                 val ink = color.copy(alpha = if (enabled) 1f else .50f)
                 val tip = if (outgoing) .1f else .68f
@@ -355,7 +362,8 @@ private fun TransferActionPair(receive: () -> Unit, send: () -> Unit, canSend: B
                 line(.12f,.78f,.12f,.94f); line(.12f,.94f,.88f,.94f); line(.88f,.94f,.88f,.78f)
             }
             Text(if (outgoing) "Отправить" else "Принять", color = color.copy(alpha = if (enabled) 1f else .55f),
-                style = MaterialTheme.typography.titleMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                style = if (largeDevice) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {

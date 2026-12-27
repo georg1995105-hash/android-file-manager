@@ -54,11 +54,13 @@ internal fun StorageDashboard(
     onReceive: () -> Unit,
     onCloud: () -> Unit,
     onSearch: () -> Unit,
+    onRecent: () -> Unit,
     recent: @Composable ColumnScope.(Boolean) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().then(if (television) Modifier else Modifier.statusBarsPadding()),
         contentAlignment = Alignment.TopCenter) {
         val scale = LocalDensity.current.fontScale
+        val largeDevice = television || androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
         val wide = maxWidth >= 640.dp && scale < 1.4f
         val landscapeBand = wide && (television || (maxWidth >= 720.dp && maxWidth >= maxHeight))
         // Use the actually available dp constraints; never infer a device class from pixels/dpi.
@@ -97,38 +99,52 @@ internal fun StorageDashboard(
                         TransferActionPanel(onSend, receiving = false, Modifier.weight(1f).fillMaxWidth(), 56.dp)
                     }
                 }
-                // A long recent filename must not stretch two unrelated shortcuts.
-                // Portrait tablets place the feed below, so filenames retain their measure.
-                val shortcuts: @Composable (Modifier) -> Unit = { m ->
-                    Row(m.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                if (largeDevice) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, true, dense = compactBento)
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, true,
+                            compactRow = true, dense = true)
                         ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
-                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, true, dense = compactBento)
-                    }
-                }
-                if (landscapeBand) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
-                        if (compactBento) {
-                            // With the extra Home previews removed, stack the two
-                            // compact shortcuts in this lane. Keep independent
-                            // content heights; never stretch them to the feed.
-                            Column(Modifier.weight(1.63f), verticalArrangement = Arrangement.spacedBy(gap)) {
-                                ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
-                                    Modifier.fillMaxWidth().testTag("nexus-storage-received"), onReceive, true,
-                                    compactRow = true, dense = true)
-                                ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
-                                    Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, true,
-                                    compactRow = true, dense = true)
-                            }
-                        } else {
-                            shortcuts(Modifier.weight(1.63f))
-                        }
-                        RecentPanel(Modifier.weight(1f), recent, true, compactPreview)
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, true,
+                            compactRow = true, dense = true)
+                        ActionPanel("Недавние файлы", "", Icons.Outlined.Schedule,
+                            Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-recent"), onRecent, true,
+                            compactRow = true, dense = true)
                     }
                 } else {
-                    shortcuts(Modifier.fillMaxWidth())
-                    RecentPanel(Modifier.fillMaxWidth(), recent, true, compactPreview)
+                    // A long recent filename must not stretch two unrelated shortcuts.
+                    // Portrait tablets place the feed below, so filenames retain their measure.
+                    val shortcuts: @Composable (Modifier) -> Unit = { m ->
+                        Row(m.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
+                                Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-received"), onReceive, true, dense = compactBento)
+                            ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
+                                Modifier.weight(1f).fillMaxHeight().testTag("nexus-storage-cloud"), onCloud, true, dense = compactBento)
+                        }
+                    }
+                    if (landscapeBand) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
+                            if (compactBento) {
+                                // With the extra Home previews removed, stack the two
+                                // compact shortcuts in this lane. Keep independent
+                                // content heights; never stretch them to the feed.
+                                Column(Modifier.weight(1.63f), verticalArrangement = Arrangement.spacedBy(gap)) {
+                                    ActionPanel("Полученные файлы", receivedLabel, Icons.Outlined.Folder,
+                                        Modifier.fillMaxWidth().testTag("nexus-storage-received"), onReceive, true,
+                                        compactRow = true, dense = true)
+                                    ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
+                                        Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, true,
+                                        compactRow = true, dense = true)
+                                }
+                            } else {
+                                shortcuts(Modifier.weight(1.63f))
+                            }
+                            RecentPanel(Modifier.weight(1f), recent, true, compactPreview)
+                        }
+                    } else {
+                        shortcuts(Modifier.fillMaxWidth())
+                        RecentPanel(Modifier.fillMaxWidth(), recent, true, compactPreview)
+                    }
                 }
             } else {
                 MemoryPanel(storage, onFiles, Modifier.fillMaxWidth(), false, television, hero)
@@ -154,7 +170,9 @@ internal fun StorageDashboard(
                     ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
                         Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, false, compactRow = true)
                 }
-                RecentPanel(Modifier.fillMaxWidth(), recent, false, compactPreview)
+                if (largeDevice) ActionPanel("Недавние файлы", "", Icons.Outlined.Schedule,
+                    Modifier.fillMaxWidth().testTag("nexus-storage-recent"), onRecent, false, compactRow = true)
+                else RecentPanel(Modifier.fillMaxWidth(), recent, false, compactPreview)
             }
         }
     }

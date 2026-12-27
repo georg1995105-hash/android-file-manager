@@ -45,6 +45,10 @@ object FileActions {
         try {
             context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
+            if ((context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK) == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION) {
+                toast(context, "На телевизоре нет приложения для открытия этого файла")
+                return
+            }
             // Неизвестный тип: даём выбрать любое приложение.
             val generic = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, "*/*")
@@ -55,6 +59,8 @@ object FileActions {
                 )
             } catch (_: ActivityNotFoundException) {
                 toast(context, "Нет приложения для открытия этого файла. Его можно отправить через «Поделиться».")
+            } catch (_: SecurityException) {
+                toast(context, "Android не разрешил открыть файл")
             }
         } catch (e: SecurityException) {
             toast(context, "Android не разрешил открыть файл: ${e.message ?: ""}".trim())

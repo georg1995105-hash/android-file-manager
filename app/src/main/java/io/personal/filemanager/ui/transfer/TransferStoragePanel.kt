@@ -50,11 +50,17 @@ internal fun TransferStoragePanel(
     history: TransferHistory,
     tileLayout: Boolean = false,
     onCloud: (() -> Unit)? = null,
+    showFolder: Boolean = true,
 ) {
     var picking by remember { mutableStateOf(false) }
     LifecycleResumeEffect(history) {
         history.refreshDefault()
         onPauseOrDispose { }
+    }
+    if (!showFolder) {
+        if (onCloud != null) TransferShortcut("Google Диск", Icons.Outlined.Cloud, onClick = onCloud,
+            modifier = Modifier.fillMaxWidth(), vertical = false)
+        return
     }
     val shapeAction: @Composable (Modifier, Boolean) -> Unit = { modifier, vertical ->
         TransferShortcut("Папка приёма", Icons.Outlined.Folder,
@@ -242,7 +248,7 @@ internal fun TransferFilesDialog(
 }
 
 @Composable
-private fun FolderDialog(history: TransferHistory, onPick: ((File) -> Unit)? = null, close: () -> Unit) {
+internal fun FolderDialog(history: TransferHistory, onPick: ((File) -> Unit)? = null, close: () -> Unit) {
     TransferPathDialog(history, onPick, null, close)
 }
 

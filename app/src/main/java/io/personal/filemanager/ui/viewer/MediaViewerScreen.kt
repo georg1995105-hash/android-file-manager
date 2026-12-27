@@ -144,6 +144,7 @@ fun MediaViewerScreen(path: String) {
     val tv = isTelevisionUi()
     val remoteSurface=remember{FocusRequester()}
     val remoteControls=remember{FocusRequester()}
+    val remoteTop=remember{FocusRequester()}
     val activity = remember(context) { context.findActivity() }
     val container = appContainer()
     val vm = appViewModel(key = "media-$path") { MediaViewerViewModel(it, path) }
@@ -169,6 +170,8 @@ fun MediaViewerScreen(path: String) {
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
+    var tvControlFocusPending by remember { mutableStateOf(false) }
+    var tvTopFocusPending by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var customizeOpen by remember { mutableStateOf(false) }
     var videoInfoOpen by remember { mutableStateOf(false) }
@@ -243,9 +246,14 @@ fun MediaViewerScreen(path: String) {
         }
     }
     // Автоскрытие панелей (ТЗ: 2–3 с), пока пользователь не работает с меню, диалогом или ползунком.
-    LaunchedEffect(controlsVisible, interaction, holdControls) {
-        if (!tv && controlsVisible && !holdControls) {
-            delay(VIEWER_AUTO_HIDE_MS)
+    LaunchedEffect(controlsVisible, interaction, holdControls, if (tv) currentIsVideo else false) {
+        if (controlsVisible && !holdControls) {
+            delay(if (tv) { if (currentIsVideo) 2000L else 3000L } else VIEWER_AUTO_HIDE_MS)
+            if (tv) {
+                remoteSurface.requestFocus()
+                tvControlFocusPending = false
+                tvTopFocusPending = false
+            }
             controlsVisible = false
         }
     }
@@ -255,6 +263,7 @@ fun MediaViewerScreen(path: String) {
         onDispose { view.keepScreenOn = false }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.pause() }
+    DisposableEffect(vm) { onDispose { if (tv) vm.stopVideo() } }
     // Позиция для ползунка опрашивается, только когда он виден.
     LaunchedEffect(videoActive, controlsVisible) {
         if (!videoActive || !controlsVisible) return@LaunchedEffect
@@ -279,7 +288,10 @@ fun MediaViewerScreen(path: String) {
         else (config?.viewerControls ?: UiConfig.defaultViewerControls()).filter { it.visible }.mapNotNull { ViewerControl.fromKey(it.id) }
     fun entryOf(p: String) = FileEntry.from(File(p))
     fun goTo(index: Int) {
-        if (index in items.indices) scope.launch { pagerState.animateScrollToPage(index) }
+        if (index in items.indices) {
+            if (tv) { controlsVisible = true; touch() }
+            scope.launch { pagerState.animateScrollToPage(index) }
+        }
     }
 
     Box(
@@ -287,6 +299,7 @@ fun MediaViewerScreen(path: String) {
             .fillMaxSize()
             .background(Color.Black)
             .then(if(tv) Modifier.onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) touch()
                 if(event.type != KeyEventType.KeyDown) false
                 else when(event.key) {
                     Key.MediaPlayPause -> { if(videoActive && video.error==null) {vm.togglePlay();true}else false }
@@ -304,7 +317,7 @@ fun MediaViewerScreen(path: String) {
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
             key = { items[it] },
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = if (tv) 0 else 1,
             userScrollEnabled = !tv,
         ) { page ->
             val pagePath = items[page]
@@ -346,8 +359,13 @@ fun MediaViewerScreen(path: String) {
                     if(e.type!=KeyEventType.KeyDown) false else when(e.key) {
                         Key.DirectionLeft -> {goTo(currentIndex-1);true}
                         Key.DirectionRight -> {goTo(currentIndex+1);true}
-                        Key.DirectionCenter,Key.Enter -> {if(videoActive && video.error==null)vm.togglePlay();true}
-                        Key.DirectionDown -> {remoteControls.requestFocus();true}
+                        Key.DirectionCenter,Key.Enter -> {
+                            if(videoActive && video.error==null) { controlsVisible = true; vm.togglePlay() }
+                            else controlsVisible = !controlsVisible
+                            touch(); true
+                        }
+                        Key.DirectionDown -> { controlsVisible = true; tvControlFocusPending = true; touch(); true }
+                        Key.DirectionUp -> { controlsVisible = true; tvTopFocusPending = true; touch(); true }
                         else -> false
                     }
                 }.focusable())
@@ -372,6 +390,13 @@ fun MediaViewerScreen(path: String) {
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
+            LaunchedEffect(tvTopFocusPending, controlsVisible) {
+                if (tv && controlsVisible && tvTopFocusPending) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    remoteTop.requestFocus()
+                    tvTopFocusPending = false
+                }
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -380,7 +405,7 @@ fun MediaViewerScreen(path: String) {
                     .padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { navigator.back() }) {
+                IconButton(onClick = { navigator.back() }, modifier = if (tv) Modifier.focusRequester(remoteTop).focusProperties { down = remoteSurface } else Modifier) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = Color.White)
                 }
                 Column(Modifier.weight(1f)) {
@@ -415,6 +440,13 @@ fun MediaViewerScreen(path: String) {
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
+            LaunchedEffect(tvControlFocusPending, controlsVisible) {
+                if (tv && controlsVisible && tvControlFocusPending) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    remoteControls.requestFocus()
+                    tvControlFocusPending = false
+                }
+            }
             Column(
                 Modifier
                     .fillMaxWidth()

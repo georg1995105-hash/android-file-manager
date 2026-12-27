@@ -61,6 +61,7 @@ internal fun TransferPeerPanel(
     actions: @Composable (Boolean, (suspend () -> List<java.io.File>) -> Unit) -> Unit,
     idleOperation: @Composable () -> Unit,
     shortcuts: @Composable () -> Unit,
+    recentReceived: @Composable () -> Unit = {},
     extraContent: @Composable ColumnScope.() -> Unit,
 ) {
     val context = LocalContext.current
@@ -530,6 +531,7 @@ internal fun TransferPeerPanel(
                 operation(); devices(); shortcuts()
             }
         }
+        recentReceived()
     }
     if (addOpen) AlertDialog(
         onDismissRequest = { addOpen = false }, title = { Text("Подключить устройство") },

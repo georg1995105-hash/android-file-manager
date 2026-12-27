@@ -53,22 +53,43 @@ class TvMediaTest {
             rule.onAllNodesWithText(first.name).onFirst().performClick()
             rule.waitText("1 из 3")
             val surface=rule.onNodeWithTag("tv-media-surface")
+            fun waitHidden() {
+                rule.waitUntil(7000) {
+                    rule.onAllNodesWithContentDescription("Назад").fetchSemanticsNodes().isEmpty() &&
+                        rule.onAllNodesWithContentDescription("Ещё").fetchSemanticsNodes().isEmpty()
+                }
+                surface.assertIsFocused()
+            }
             surface.assertIsFocused()
+            waitHidden()
+            surface.performKeyInput{pressKey(Key.DirectionDown)}
+            rule.onNodeWithContentDescription("Сведения").assertIsFocused()
+            waitHidden()
             surface.performKeyInput{pressKey(Key.DirectionRight)}
             rule.waitText("2 из 3")
             surface.performKeyInput{pressKey(Key.DirectionRight)}
             rule.waitText("3 из 3")
             rule.waitText("0:04",15000)
+            waitHidden()
+            surface.performKeyInput{pressKey(Key.DirectionDown)}
+            rule.waitUntil(1800) {
+                rule.onAllNodesWithContentDescription("Пауза").fetchSemanticsNodes().isNotEmpty() ||
+                    rule.onAllNodesWithContentDescription("Воспроизвести").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithContentDescription(if(rule.onAllNodesWithContentDescription("Пауза").fetchSemanticsNodes().isNotEmpty())
+                "Пауза" else "Воспроизвести").assertIsFocused()
+            waitHidden()
             surface.performKeyInput{pressKey(Key.DirectionCenter)}
             surface.performKeyInput{pressKey(Key.DirectionLeft)}
             rule.waitText("2 из 3")
-            surface.performKeyInput{pressKey(Key.DirectionDown)}
-            rule.onNodeWithContentDescription("Сведения").assertIsFocused()
-            rule.onNodeWithContentDescription("Сведения").performKeyInput{pressKey(Key.DirectionUp)}
-            surface.assertIsFocused()
+            waitHidden()
+            surface.performKeyInput{pressKey(Key.DirectionUp)}
+            rule.onNodeWithContentDescription("Назад").assertIsFocused()
+            waitHidden()
             surface.performKeyInput{pressKey(Key.DirectionLeft)}
             rule.waitText("1 из 3")
             rule.back()
+            rule.waitText(first.name)
         }finally{dir.deleteRecursively()}
     }
 }

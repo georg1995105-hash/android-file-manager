@@ -18,7 +18,7 @@ ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x240:rate=24
 adb push "$fixture/pfm-tv-test.mp4" /sdcard/Download/pfm-tv-test.mp4
 # Catch instrumentation failure even when piped through tee.
 set +e
-adb shell am instrument -w -r -e class "$PKG.TvNavigationTest,$PKG.TransferUiTest,$PKG.TransferIntegrationTest,$PKG.TvMediaTest,$PKG.OtaInstallTest" \
+adb shell am instrument -w -r -e class "${TV_TEST_CLASSES:-$PKG.TvNavigationTest,$PKG.TransferUiTest,$PKG.TransferIntegrationTest,$PKG.TvMediaTest,$PKG.OtaInstallTest}" \
   "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee tv-test.log
 rc=${PIPESTATUS[0]}
 set -e

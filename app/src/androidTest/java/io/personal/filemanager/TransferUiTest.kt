@@ -99,10 +99,15 @@ class TransferUiTest {
             }
             val first=java.io.File(manager.receivedDirectory,payloads.first().first)
             rule.onNodeWithTag("transfer.received."+first.canonicalPath).assertDoesNotExist()
+            payloads.drop(1).forEach { (name,_) ->
+                rule.onNodeWithTag("transfer.received."+java.io.File(manager.receivedDirectory,name).canonicalPath).assertExists()
+            }
             val more=rule.onNodeWithTag("transfer.received.all")
             more.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
             more.performKeyInput { pressKey(Key.DirectionCenter) }
-            rule.onNodeWithTag("transfer.received.full."+first.canonicalPath).performScrollTo().assertExists()
+            val older=rule.onNodeWithTag("transfer.received.full."+first.canonicalPath)
+            if (!older.isDisplayed()) older.performScrollTo()
+            older.assertIsDisplayed()
             rule.remoteCenter("Закрыть")
             val last=java.io.File(manager.receivedDirectory,payloads.last().first)
             val card=rule.onNodeWithTag("transfer.received."+last.canonicalPath)
@@ -112,14 +117,16 @@ class TransferUiTest {
             rule.back()
             rule.onNodeWithTag("transfer.received."+last.canonicalPath).assertExists()
         } finally {
+            app.stopService(Intent(app, io.personal.filemanager.data.transfer.TransferService::class.java))
             manager.stop()
             payloads.forEach { java.io.File(manager.receivedDirectory,it.first).delete() }
         }
     }
 
     private fun MainRule.remoteCenter(text: String) {
-        onNodeWithText(text).performScrollTo()
-        onNodeWithText(text).performSemanticsAction(SemanticsActions.RequestFocus)
-        onNodeWithText(text).performKeyInput { pressKey(Key.DirectionCenter) }
+        val button=onNodeWithText(text)
+        if (!button.isDisplayed()) button.performScrollTo()
+        button.performSemanticsAction(SemanticsActions.RequestFocus)
+        button.performKeyInput { pressKey(Key.DirectionCenter) }
     }
 }

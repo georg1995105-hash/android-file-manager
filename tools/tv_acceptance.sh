@@ -18,11 +18,24 @@ ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x240:rate=24
 adb push "$fixture/pfm-tv-test.mp4" /sdcard/Download/pfm-tv-test.mp4
 # Catch instrumentation failure even when piped through tee.
 set +e
-adb shell am instrument -w -r -e class "${TV_TEST_CLASSES:-$PKG.TvNavigationTest,$PKG.TransferUiTest,$PKG.TransferIntegrationTest,$PKG.TvMediaTest,$PKG.OtaInstallTest}" \
-  "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee tv-test.log
-rc=${PIPESTATUS[0]}
+rc=0
+: > tv-test.log
+IFS=',' read -ra classes <<< "${TV_TEST_CLASSES:-$PKG.TvNavigationTest,$PKG.TransferUiTest,$PKG.TransferIntegrationTest,$PKG.TvMediaTest,$PKG.OtaInstallTest}"
+for testClass in "${classes[@]}"; do
+  # Each case starts a fresh process, but data and the exact installed APK are preserved.
+  adb shell am force-stop "$PKG"
+  echo "=== $testClass ===" | tee -a tv-test.log
+  adb shell am instrument -w -r -e class "$testClass" "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee "tv-case-${testClass##*.}.log"
+  case_rc=${PIPESTATUS[0]}
+  cat "tv-case-${testClass##*.}.log" >> tv-test.log
+  if [[ "$case_rc" != 0 ]] || ! grep -q 'OK (' "tv-case-${testClass##*.}.log" || grep -q 'FAILURES' "tv-case-${testClass##*.}.log"; then
+    rc=1
+    adb exec-out screencap -p > "tv-case-${testClass##*.}.png" || true
+    adb logcat -d -t 3000 > "tv-case-${testClass##*.}-logcat.txt" || true
+  fi
+done
 set -e
-if [[ "$rc" != 0 ]] || ! grep -q 'OK (' tv-test.log || grep -q 'FAILURES' tv-test.log; then
+if [[ "$rc" != 0 ]]; then
   adb exec-out screencap -p > tv-screen.png || true
   adb logcat -d -t 3000 > tv-logcat.txt || true
   echo "::error::Android TV D-pad instrumentation failed"

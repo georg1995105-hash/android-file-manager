@@ -45,12 +45,18 @@ class TvMediaTest {
                     assertTrue("Thumbnail failed: "+file.name,SingletonImageLoader.get(context).execute(request) is SuccessResult)
                 }
             }
-            rule.waitText("Полученные файлы")
-            rule.onAllNodesWithText("Полученные файлы").onFirst().performClick()
-            rule.waitText(dir.name)
-            rule.onAllNodesWithText(dir.name).onFirst().performClick()
-            rule.waitText(first.name)
-            rule.onAllNodesWithText(first.name).onFirst().performClick()
+            rule.waitUntil(15000) { rule.activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) }
+            fun remoteOpen(text: String) {
+                rule.waitText(text)
+                val node=rule.onAllNodesWithText(text).onFirst()
+                if (!node.isDisplayed()) node.performScrollTo()
+                node.performSemanticsAction(SemanticsActions.RequestFocus)
+                node.performKeyInput { pressKey(Key.DirectionCenter) }
+                rule.waitForIdle()
+            }
+            remoteOpen("Полученные файлы")
+            remoteOpen(dir.name)
+            remoteOpen(first.name)
             rule.waitText("1 из 3")
             val surface=rule.onNodeWithTag("tv-media-surface")
             fun waitHidden() {
@@ -69,9 +75,9 @@ class TvMediaTest {
             rule.waitText("2 из 3")
             surface.performKeyInput{pressKey(Key.DirectionRight)}
             rule.waitText("3 из 3")
-            rule.waitText("0:04",15000)
             waitHidden()
             surface.performKeyInput{pressKey(Key.DirectionDown)}
+            rule.waitText("0:04",15000)
             rule.waitUntil(1800) {
                 rule.onAllNodesWithContentDescription("Пауза").fetchSemanticsNodes().isNotEmpty() ||
                     rule.onAllNodesWithContentDescription("Воспроизвести").fetchSemanticsNodes().isNotEmpty()

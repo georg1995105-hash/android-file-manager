@@ -29,6 +29,7 @@ class TransferReconnectV75UiTest {
     @get:Rule val rule=createAndroidComposeRule<MainActivity>()
 
     @Test fun rememberedPeerChangedPortAndMixedFilesRetriedExactlyOnce() {
+        val offlineOnly=InstrumentationRegistry.getArguments().getString("offlineOnly")=="true"
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val fixtureContext=ctx.createDeviceProtectedStorageContext()
         val fixture=TransferManager(fixtureContext)
@@ -37,7 +38,7 @@ class TransferReconnectV75UiTest {
         val label="QA reconnect receiver"
         val prefix="qa75-"+UUID.randomUUID().toString().take(8)
         val source=File(Environment.getExternalStorageDirectory(),"Download/$prefix").apply { check(mkdirs()) }
-        val mixed=listOf(File(source,"$prefix-document.txt").apply { writeText("document "+prefix) },
+        val mixed=if(offlineOnly) emptyList() else listOf(File(source,"$prefix-document.txt").apply { writeText("document "+prefix) },
             File(source,"$prefix-archive.zip").apply { ZipOutputStream(outputStream()).use { z -> z.putNextEntry(ZipEntry("fixture.txt"));z.write(prefix.toByteArray());z.closeEntry() } },
             File(source,"$prefix-package.apk").also { File("/sdcard/Download/pfm-known-qa.apk").copyTo(it) },
             File(source,"$prefix-audio.mp3").apply { writeBytes(ByteArray(4099) { (it%251).toByte() }) },
@@ -210,19 +211,23 @@ class TransferReconnectV75UiTest {
             rule.waitUntil(12_000){runCatching { rule.onNode(row).assertIsSelected() }.isSuccess && manager.peerSession.client?.token?.isNotEmpty()==true}
             val stale=requireNotNull(manager.peerSession.client)
             report("known-authenticated")
-            stopAndRotate(stale.base)
-            val replacement=makeAvailable()
-            assertNotEquals(stale.base,replacement)
-            assertSame(stale,manager.peerSession.client)
-            report("stale-selected-replacement-live")
-            val sendStarted=SystemClock.elapsedRealtime()
-            choose(mixed)
-            verifyDelivered(mixed)
-            File(fixture.receivedDirectory,"$prefix-package.apk").copyTo(File("/sdcard/Download/pfm-verified-qa.apk"),overwrite=true)
-            val mixedMs=SystemClock.elapsedRealtime()-sendStarted
-            assertEquals(replacement,manager.peerSession.client?.base)
-            assertEquals(pin,manager.peerSession.client?.pin)
-            assertTrue(fixture.state.value.approvals.isEmpty())
+            var mixedMs=0L
+            if(!offlineOnly) {
+                stopAndRotate(stale.base)
+                val replacement=makeAvailable()
+                assertNotEquals(stale.base,replacement)
+                assertSame(stale,manager.peerSession.client)
+                report("stale-selected-replacement-live")
+                val sendStarted=SystemClock.elapsedRealtime()
+                choose(mixed)
+                verifyDelivered(mixed)
+                File(fixture.receivedDirectory,"$prefix-package.apk").copyTo(File("/sdcard/Download/pfm-verified-qa.apk"),overwrite=true)
+                mixedMs=SystemClock.elapsedRealtime()-sendStarted
+                assertEquals(replacement,manager.peerSession.client?.base)
+                assertEquals(pin,manager.peerSession.client?.pin)
+                assertTrue(fixture.state.value.approvals.isEmpty())
+            }
+            val replacement=requireNotNull(manager.peerSession.client).base
 
             // An offline selection becomes a real durable queue, not vanished consent.
             stopAndRotate(replacement)
@@ -234,13 +239,17 @@ class TransferReconnectV75UiTest {
             assertFalse(File(fixture.receivedDirectory,extra.name).exists())
             val second=makeAvailable()
             assertNotEquals(replacement,second)
-            clickText("Повторить неотправленные")
+            // This pending queue failed before any payload, so there are no
+            // per-file failures. The actual compact phone action is "Продолжить".
+            assertTrue(manager.peerSession.queue?.failures?.isEmpty()==true)
+            clickText("Продолжить")
+            report("actual-continue-clicked")
             verifyDelivered(listOf(extra))
             assertEquals(second,manager.peerSession.client?.base)
             assertEquals(pin,manager.peerSession.client?.pin)
             assertTrue(fixture.state.value.approvals.isEmpty())
             InstrumentationRegistry.getInstrumentation().sendStatus(2,android.os.Bundle().apply {
-                putString("metrics","ui_online_ms=$online picker_and_mixed_send_ms=$mixedMs discovery_fixture=$hintUsed fixture_refills=${discoveryRefills.get()} mixed_exact=5 mixed_bytes=${mixed.sumOf { it.length() }} offline_retry_exact=1")
+                putString("metrics","ui_online_ms=$online picker_and_mixed_send_ms=$mixedMs discovery_fixture=$hintUsed fixture_refills=${discoveryRefills.get()} mixed_exact=${mixed.size} mixed_bytes=${mixed.sumOf { it.length() }} offline_retry_exact=1")
             })
         } finally {
             availableEndpoint.set(null);feeder.cancel();feedScope.cancel()

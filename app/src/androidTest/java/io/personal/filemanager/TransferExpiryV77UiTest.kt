@@ -35,30 +35,80 @@ class TransferExpiryV77UiTest {
         val prefix = "qa77-ui-" + UUID.randomUUID().toString().take(8)
         val label = "QA expiry receiver $prefix"
         val sourceDir = File(Environment.getExternalStorageDirectory(), "Download/$prefix").apply { check(mkdirs()) }
-        val photo = File(sourceDir, "$prefix.jpg")
+        // The folder label and the photo label must not overlap.
+        val photo = File(sourceDir, "photo-expiry-" + UUID.randomUUID().toString().take(8) + ".jpg")
         val image = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
         try {
             image.eraseColor(android.graphics.Color.rgb(24, 132, 89))
             photo.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
         } finally { image.recycle() }
+        val rootCanonical = Environment.getExternalStorageDirectory().canonicalFile
+        assertTrue("fixture photo must be a readable canonical picker file",
+            TransferPickerPolicy.readableFile(photo.canonicalFile, listOf(rootCanonical)))
         val output = File(fixture.receivedDirectory, photo.name)
         val primary = randomKey()
         var pin = ""
         var previousEndpoint: String? = null
         var previousKey: String? = null
         var previousDecision: String? = null
-        fun clickText(text: String) {
-            val match = hasText(text, substring = true) and hasClickAction()
-            rule.waitUntil(10_000) {
-                if (rule.onAllNodes(match).fetchSemanticsNodes().isNotEmpty()) true
-                else {
-                    runCatching { rule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(match) }
-                    rule.onAllNodes(match).fetchSemanticsNodes().isNotEmpty()
+        fun pickerDiagnostics(stage: String) {
+            val state = "stage=$stage sourceDir=${sourceDir.path} canonical=${photo.canonicalPath} " +
+                "exists=${photo.exists()} length=${photo.length()} readable=${photo.canRead()} " +
+                "children=${sourceDir.list()?.joinToString()}"
+            android.util.Log.e("QA77Picker", state)
+            InstrumentationRegistry.getInstrumentation().sendStatus(2, android.os.Bundle().apply {
+                putString("picker_state", state)
+            })
+            for (unmerged in listOf(false, true)) {
+                runCatching {
+                    val roots = rule.onAllNodes(isRoot(), useUnmergedTree = unmerged)
+                    val count = roots.fetchSemanticsNodes().size
+                    for (i in 0 until count) {
+                        val tree = roots[i].printToString()
+                        tree.chunked(2800).forEach { android.util.Log.e("QA77Picker", "unmerged=$unmerged root=$i $it") }
+                        InstrumentationRegistry.getInstrumentation().sendStatus(2, android.os.Bundle().apply {
+                            putString("picker_semantics", "unmerged=$unmerged root=$i " + tree.take(10000))
+                        })
+                    }
                 }
             }
-            val node = rule.onNode(match)
-            if (!node.isDisplayed()) node.performScrollTo()
-            node.performClick()
+        }
+        fun awaitPickerPath(relative: String) {
+            try {
+                rule.waitUntil(15_000) {
+                    rule.onAllNodes(hasText(relative, substring = true) and !hasClickAction())
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (e: Throwable) {
+                pickerDiagnostics("breadcrumb:$relative")
+                throw e
+            }
+        }
+        fun clickPickerRow(text: String) {
+            // TransferPathDialog renders exact "Папка · NAME" folder rows,
+            // exact file names and a plain volume label. Never substring-match
+            // a parent folder, breadcrumb or unrelated thumbnail.
+            val exact = hasText(text, substring = false)
+            val merged = hasClickAction() and exact
+            val unmerged = hasClickAction() and (exact or hasAnyDescendant(exact))
+            try {
+                rule.waitUntil(15_000) {
+                    if (rule.onAllNodes(merged).fetchSemanticsNodes().size == 1) true
+                    else if (rule.onAllNodes(unmerged, useUnmergedTree = true).fetchSemanticsNodes().size == 1) true
+                    else {
+                        runCatching { rule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(merged) }
+                        rule.onAllNodes(merged).fetchSemanticsNodes().size == 1 ||
+                            rule.onAllNodes(unmerged, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+                    }
+                }
+                val node = if (rule.onAllNodes(merged).fetchSemanticsNodes().size == 1) rule.onNode(merged)
+                    else rule.onNode(unmerged, useUnmergedTree = true)
+                if (!node.isDisplayed()) node.performScrollTo()
+                node.performClick()
+            } catch (e: Throwable) {
+                pickerDiagnostics("row:$text")
+                throw e
+            }
         }
         try {
             val address = runBlocking(Dispatchers.IO) {
@@ -111,11 +161,17 @@ class TransferExpiryV77UiTest {
             rule.onNodeWithTag("transfer.mode.send").performClick()
             rule.onNodeWithTag("transfer-source-local").performClick()
             rule.onNodeWithTag("transfer-local-picker").assertExists()
-            clickText("Встроенная память")
-            clickText("Download")
-            clickText(sourceDir.name)
-            clickText(photo.name)
-            rule.onNodeWithTag("transfer-picker-confirm").performClick()
+            clickPickerRow("Встроенная память")
+            clickPickerRow("Папка · Download")
+            awaitPickerPath(" / Download")
+            clickPickerRow("Папка · ${sourceDir.name}")
+            awaitPickerPath(" / Download / ${sourceDir.name}")
+            clickPickerRow(photo.name)
+            // Confirm genuine selection before leaving the picker.
+            rule.waitUntil(5_000) {
+                rule.onAllNodes(hasText("✓ ${photo.name}", substring = false)).fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithTag("transfer-picker-confirm").assertIsEnabled().performClick()
             rule.waitUntil(45_000) {
                 output.isFile && manager.peerSession.queue == null && manager.selectedFiles().isEmpty()
             }

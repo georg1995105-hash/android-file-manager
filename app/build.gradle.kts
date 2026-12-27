@@ -7,8 +7,8 @@ plugins {
 }
 
 // ЕДИНСТВЕННОЕ место версий приложения. versionCode только растёт.
-val appVersionCode = 76
-val appVersionName = "0.13.28"
+val appVersionCode = 77
+val appVersionName = "0.13.29"
 // Optional Google Drive integration. Android OAuth client is registered by package and SHA-1.
 // TV limited-input credentials identify a public native client, not a confidential server.
 val driveEnabled = providers.environmentVariable("PFM_DRIVE_ENABLED").orElse("false").get() == "true"

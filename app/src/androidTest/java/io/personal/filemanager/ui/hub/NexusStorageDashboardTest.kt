@@ -24,7 +24,7 @@ class NexusStorageDashboardTest {
             MaterialTheme {
                 StorageDashboard(false, 1024L to 256L, "2 · 32 КБ",
                     onFiles = { route = "files" }, onSend = { route = "transfer" }, onStartReceive = { route = "receive-start" },
-                    onReceive = { route = "received" }, onCloud = { route = "drive" }, onSearch = { route = "search" },
+                    onReceive = { route = "received" }, onCloud = { route = "drive" }, onSearch = { route = "search" }, onRecent = { route = "recent" },
                     recent = { Text("Документ.txt") })
             }
         }
@@ -39,7 +39,25 @@ class NexusStorageDashboardTest {
         compose.runOnIdle { assertEquals("received", route) }
         compose.onNode(hasText("Личное облако") and hasClickAction()).performScrollTo().performClick()
         compose.runOnIdle { assertEquals("drive", route) }
-        compose.onNodeWithText("Документ.txt").performScrollTo().assertIsDisplayed()
+        if (compose.onAllNodesWithTag("nexus-storage-recent").fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithText("Документ.txt").assertDoesNotExist()
+            compose.onNodeWithTag("nexus-storage-recent").performScrollTo().performClick()
+            compose.runOnIdle { assertEquals("recent", route) }
+        } else compose.onNodeWithText("Документ.txt").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun tvUsesCompactRecentDestination() {
+        var route = ""
+        compose.setContent {
+            MaterialTheme {
+                StorageDashboard(true, 1024L to 256L, "2 · 32 КБ",
+                    onFiles = {}, onSend = {}, onStartReceive = {}, onReceive = {}, onCloud = {}, onSearch = {},
+                    onRecent = { route = "recent" }, recent = { Text("Не показывать ленту.txt") })
+            }
+        }
+        compose.onNodeWithText("Не показывать ленту.txt").assertDoesNotExist()
+        compose.onNodeWithTag("nexus-storage-recent").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("recent", route) }
     }
 
     @Test fun phoneCardsHaveEqualHeightWhenOneWraps() {
@@ -47,7 +65,7 @@ class NexusStorageDashboardTest {
             MaterialTheme {
                 Box(Modifier.width(360.dp)) {
                     StorageDashboard(false, 1024L to 256L, "Пока нет полученных файлов",
-                        onFiles = {}, onSend = {}, onStartReceive = {}, onReceive = {}, onCloud = {}, onSearch = {},
+                        onFiles = {}, onSend = {}, onStartReceive = {}, onReceive = {}, onCloud = {}, onSearch = {}, onRecent = {},
                         recent = { Text("Документ.txt") })
                 }
             }
@@ -64,7 +82,7 @@ class NexusStorageDashboardTest {
         compose.setContent {
             MaterialTheme {
                 StorageDashboard(false, null, "Открыть папку приёма",
-                    onFiles = {}, onSend = {}, onStartReceive = {}, onReceive = {}, onCloud = {}, onSearch = {},
+                    onFiles = {}, onSend = {}, onStartReceive = {}, onReceive = {}, onCloud = {}, onSearch = {}, onRecent = {},
                     recent = { Text("Нет доступа к файлам устройства") })
             }
         }

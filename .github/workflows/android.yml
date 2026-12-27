@@ -532,7 +532,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: API_LEVEL=28 TV_TEST_CLASSES=io.personal.filemanager.TransferUiTest,io.personal.filemanager.TvMediaTest,io.personal.filemanager.TvNavigationTest#tvLauncherAndTopTabsRespondToRemote bash tools/tv_acceptance.sh
+          script: API_LEVEL=28 TV_TEST_CLASSES=io.personal.filemanager.TransferUiTest,io.personal.filemanager.TvMediaTest,io.personal.filemanager.TvNavigationTest#tvLauncherAndTopTabsRespondToRemote,io.personal.filemanager.ui.hub.NexusStorageDashboardTest#tvUsesCompactRecentDestination bash tools/tv_acceptance.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -30,7 +30,8 @@ class TransferReconnectV75UiTest {
 
     @Test fun rememberedPeerChangedPortAndMixedFilesRetriedExactlyOnce() {
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
-        val fixture=TransferManager(ctx.createDeviceProtectedStorageContext())
+        val fixtureContext=ctx.createDeviceProtectedStorageContext()
+        val fixture=TransferManager(fixtureContext)
         val prefs=ctx.getSharedPreferences("transfer-trusted-certificates",Context.MODE_PRIVATE)
         val ep=ctx.getSharedPreferences("transfer-peer-endpoints",Context.MODE_PRIVATE)
         val label="QA reconnect receiver"
@@ -48,7 +49,6 @@ class TransferReconnectV75UiTest {
                 } }
             })
         val extra=File(source,"$prefix-offline.txt").apply { writeText("offline "+prefix) }
-        val occupied=mutableListOf<ServerSocket>()
         var pin=""
         var previousEndpoint:String?=null
         var hintUsed=false
@@ -103,12 +103,26 @@ class TransferReconnectV75UiTest {
             }
             return address
         }
-        fun stopAndOccupy(address:String) {
+        fun stopAndRotate(address:String) {
             availableEndpoint.set(null)
             fixture.stop()
-            val port=android.net.Uri.parse(address).port
-            occupied+=ServerSocket().apply { reuseAddress=true;bind(InetSocketAddress(port)) }
+            val oldPort=android.net.Uri.parse(address).port
+            // Do not race Android TIME_WAIT / linger sockets by attempting to
+            // bind the just-closed old port. Choose a genuinely free new port
+            // for the isolated receiver's existing preferred-port setting.
+            runBlocking(Dispatchers.IO) {
+                withTimeout(5000) {
+                    while(runCatching { TransferClient(address).inspect(400) }.isSuccess) delay(100)
+                }
+                check(fixture.state.value.addresses.isEmpty())
+                var next=oldPort
+                repeat(6) { if(next==oldPort)next=ServerSocket(0).use { it.localPort } }
+                check(next!=oldPort && next in 1024..65535)
+                check(fixtureContext.getSharedPreferences("transfer-local-listener",Context.MODE_PRIVATE).edit().putInt("nativePort",next).commit())
+                android.util.Log.i("QA75Transfer","QA75 fixture old TLS inaccessible; next preferred port="+next)
+            }
             rule.runOnIdle { manager.discovery.peers.value=emptyList() }
+            report("old-listener-inaccessible")
         }
         fun clickText(text:String) {
             val match=hasText(text,substring=true) and hasClickAction()
@@ -196,7 +210,7 @@ class TransferReconnectV75UiTest {
             rule.waitUntil(12_000){runCatching { rule.onNode(row).assertIsSelected() }.isSuccess && manager.peerSession.client?.token?.isNotEmpty()==true}
             val stale=requireNotNull(manager.peerSession.client)
             report("known-authenticated")
-            stopAndOccupy(stale.base)
+            stopAndRotate(stale.base)
             val replacement=makeAvailable()
             assertNotEquals(stale.base,replacement)
             assertSame(stale,manager.peerSession.client)
@@ -211,7 +225,7 @@ class TransferReconnectV75UiTest {
             assertTrue(fixture.state.value.approvals.isEmpty())
 
             // An offline selection becomes a real durable queue, not vanished consent.
-            stopAndOccupy(replacement)
+            stopAndRotate(replacement)
             choose(listOf(extra))
             rule.waitUntil(20_000) {
                 !manager.peerSession.busy && manager.peerSession.queue?.pending?.size==1
@@ -230,7 +244,7 @@ class TransferReconnectV75UiTest {
             })
         } finally {
             availableEndpoint.set(null);feeder.cancel();feedScope.cancel()
-            fixture.stop();occupied.forEach{runCatching{it.close()}}
+            fixture.stop()
             (mixed+extra).forEach { f ->
                 f.delete();fixture.receivedDirectory.listFiles().orEmpty().filter{it.name.startsWith(f.nameWithoutExtension)}.forEach{it.delete()}
             }

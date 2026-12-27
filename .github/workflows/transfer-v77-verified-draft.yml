@@ -1,0 +1,115 @@
+name: Transfer v77 verified private manual APK (no OTA)
+on:
+  push:
+    branches: ['transfer-v77-deliver-7ca19877']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  verified-manual-draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CANDIDATE_SHA: 7ca1987729f5da7f11e765d051731af3abdbc231
+      SOURCE_RUN: '52177237511'
+      CANDIDATE_APK_SHA: 91dfbe304b7a5cbb23eaef7a09efecf009c76af46ef80bb11a5850071f32fb21
+      UI_QA_SHA: 1b904663d3f4cea2681b04aaa6ead3276ade3bcb
+      UI_QA_RUN: '52179470331'
+      STABLE_REF_SHA: 8b0149dbcc6eee65ad749295c62afea0ba99582c
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-file-manager-0.13.29-vc77-7ca1987
+          run-id: 52177237511
+          github-token: ${{ github.token }}
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-expiry-v77-proof-7ca1987729f5da7f11e765d051731af3abdbc231
+          run-id: 52177237511
+          github-token: ${{ github.token }}
+          path: native-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: tv-zoom-v77-proof-7ca1987729f5da7f11e765d051731af3abdbc231
+          run-id: 52177237511
+          github-token: ${{ github.token }}
+          path: tv-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-v77-expiry-proof-1b904663d3f4cea2681b04aaa6ead3276ade3bcb
+          run-id: 52179470331
+          github-token: ${{ github.token }}
+          path: ui-proof
+      - name: Gate exact product APK and relevant successful proofs
+        run: |
+          set -euo pipefail
+          r="$GITHUB_REPOSITORY"
+          run=$(gh api "repos/$r/actions/runs/$SOURCE_RUN")
+          jq -e --arg sha "$CANDIDATE_SHA" '.head_sha==$sha and .status=="completed"' <<<"$run" >/dev/null
+          jobs=$(gh api "repos/$r/actions/runs/$SOURCE_RUN/jobs")
+          jq -e '[.jobs[]|select(.name=="build" or .name=="tv-zoom-v77")]|length==2 and all(.[];.conclusion=="success")' <<<"$jobs" >/dev/null
+          qa=$(gh api "repos/$r/actions/runs/$UI_QA_RUN")
+          jq -e --arg sha "$UI_QA_SHA" '.head_sha==$sha and .status=="completed" and .conclusion=="success"' <<<"$qa" >/dev/null
+          gh api "repos/$r/actions/runs/$UI_QA_RUN/jobs" | jq -e '[.jobs[]|select(.name=="exact-candidate-ui" and .conclusion=="success")]|length==1'
+          # Native protocol in the original run passed; only its separate UI
+          # fixture locator failed. The exact unchanged product debug APK has
+          # separately passed the corrected actual UI test, no release rebuild.
+          nlog=$(find native-proof -name native-reciprocal.log -type f -print -quit)
+          ulog=$(find ui-proof -name expired-user-ui.log -type f -print -quit)
+          test -f "$nlog" && test -f "$ulog"
+          grep -F 'test=signedMutualGrantPartialResumeReceiptAndRevocation' "$nlog"
+          grep -F 'OK (1 test)' "$nlog"
+          ! grep -F 'FAILURES!!!' "$nlog"
+          grep -F 'test=expiredKnownSessionPhotoDeliveredExactlyOnceWithoutQr' "$ulog"
+          grep -F 'OK (1 test)' "$ulog"
+          ! grep -F 'FAILURES!!!' "$ulog"
+          grep -F "$CANDIDATE_SHA" "$(find ui-proof -name source.txt -type f -print -quit)"
+          grep -F 'PASS exact signed .28 -> .29 install without uninstall, same userId' "$(find tv-proof -name overlay.txt -type f -print -quit)"
+          grep -F 'PASS: real API28 double OK zoom, native horizontal/vertical pan, fit restore, next/previous, controls and Back; screenshot pixel checks.' "$(find tv-proof -name result.txt -type f -print -quit)"
+          grep -F "$CANDIDATE_APK_SHA" "$(find tv-proof -name new-sha256.txt -type f -print -quit)"
+          file=$(find candidate -type f -name personal-file-manager-0.13.29-release-vc77-universal.apk -print -quit)
+          test -f "$file"
+          echo "$CANDIDATE_APK_SHA  $file" | sha256sum -c
+          manifest=$(find candidate -type f -name RELEASE_IDENTITY.json -print -quit)
+          jq -e --arg sha "$CANDIDATE_APK_SHA" 'length==1 and (.[0] | .package=="io.personal.filemanager" and .version_code==77 and .version_name=="0.13.29" and .abi=="universal" and .sha256==$sha and .certificate_sha256=="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7" and .signature_verified==true and .debuggable==false and .zipalign_16k==true)' "$manifest"
+          mkdir -p delivery-proof
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -printf '%h\n' | sort -V | tail -1)
+          "$tools/apksigner" verify --min-sdk-version 28 --print-certs "$file" | tee delivery-proof/signer-proof.txt
+          grep -Fi 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7' delivery-proof/signer-proof.txt
+          "$tools/aapt2" dump badging "$file" > delivery-proof/badging-proof.txt
+          grep -F "package: name='io.personal.filemanager' versionCode='77' versionName='0.13.29'" delivery-proof/badging-proof.txt
+          grep -Fx "application-label:'Передача'" delivery-proof/badging-proof.txt
+          "$tools/zipalign" -c -P 16 4 "$file"
+          name=Peredacha-0.13.29-7ca19877.apk
+          cp "$file" "$name"
+          echo "APK_NAME=$name" >> "$GITHUB_ENV"
+      - name: Publish only to owner-visible draft, retrieve exact served bytes
+        run: |
+          set -euo pipefail
+          r="$GITHUB_REPOSITORY"
+          before=$(gh api "repos/$r/git/ref/heads/apk-downloads" --jq .object.sha)
+          test "$before" = "$STABLE_REF_SHA"
+          tag="manual-transfer-0.13.29-vc77-7ca19877"
+          found=$(gh api "repos/$r/releases?per_page=100" | jq -r --arg t "$tag" '[.[]|select(.tag_name==$t)]|length')
+          if [ "$found" = 0 ]; then
+            gh release create "$tag" "$APK_NAME" --repo "$r" --target "$CANDIDATE_SHA" --draft --title 'Передача 0.13.29 · ручная проверка' --notes 'Подпись сохранена. Проверенные отправка, восстановление сеанса и управление фото на Android TV 9. Установка поверх 0.13.28; OTA не опубликовано.'
+          elif [ "$found" != 1 ]; then
+            echo 'Unexpected duplicate release records'; exit 1
+          fi
+          release=$(gh api "repos/$r/releases?per_page=100" | jq -ce --arg t "$tag" --arg s "$CANDIDATE_SHA" '[.[]|select(.draft==true and .target_commitish==$s and .tag_name==$t)]|if length==1 then .[0] else error("unverified manual draft") end')
+          a=$(jq -ce --arg n "$APK_NAME" --arg h "sha256:$CANDIDATE_APK_SHA" '[.assets[]|select(.name==$n and .digest==$h)]|if length==1 then .[0] else error("asset mismatch") end' <<<"$release")
+          id=$(jq -er .id <<<"$a")
+          gh api -H 'Accept: application/octet-stream' "repos/$r/releases/assets/$id" >"$RUNNER_TEMP/served.apk"
+          echo "$CANDIDATE_APK_SHA  $RUNNER_TEMP/served.apk" | sha256sum -c
+          cmp "$APK_NAME" "$RUNNER_TEMP/served.apk"
+          after=$(gh api "repos/$r/git/ref/heads/apk-downloads" --jq .object.sha)
+          test "$before" = "$after"
+          jq -c --argjson asset "$a" --arg stable "$after" '{release_id:.id,draft,target_commitish,tag_name,asset:($asset|{id,name,size,browser_download_url,digest}),stable_ref:$stable}' <<<"$release" | tee delivery-proof/manual-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transfer-v77-manual-delivery-proof
+          path: delivery-proof/
+          retention-days: 10

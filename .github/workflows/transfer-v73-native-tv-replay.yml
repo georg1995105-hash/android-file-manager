@@ -1,0 +1,54 @@
+name: Transfer v73 native Android TV replay, no build
+on:
+  push:
+    branches: [transfer-v73-native-tv-replay]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-tv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52138639780
+          name: transfer-batch-tests-47c63bd4a8c2c8f09bc792209d42fd393b9f4909
+          path: original-debug
+      - name: Pin existing successful build and configure AVD
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          r="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$r/actions/runs/52138639780" --jq .head_sha)" = 47c63bd4a8c2c8f09bc792209d42fd393b9f4909
+          gh api "repos/$r/actions/runs/52138639780/jobs" | jq -e '[.jobs[]|select(.name=="build" and .conclusion=="success")]|length==1'
+          test "$(find original-debug -type f -name app-universal-debug.apk | wc -l)" = 1
+          APK_PATH=$(find "$PWD/original-debug" -type f -name app-universal-debug.apk -print -quit)
+          echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
+          sha256sum "$APK_PATH"
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y ffmpeg; fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Real native D-pad and immediate Back on Android TV 9
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 tools/tv_v73_live_probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tv-v73-native-proof
+          path: tv-live-proof/
+          retention-days: 7

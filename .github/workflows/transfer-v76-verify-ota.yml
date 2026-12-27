@@ -1,0 +1,51 @@
+name: Verify live Transfer v76 OTA feed and exact downloads
+on:
+  push:
+    branches: ['transfer-v76-verify-ota']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-live-ota:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      EXPECT_SHA: 3a01cb593eded53e1eb93139650517dcc8813d96bf8fa614c2c9ab6f9534d414
+      SOURCE_SHA: e593eca913e856fefc684dbbae1c570e1b3d7be0
+      OTA_SHA: 8b0149dbcc6eee65ad749295c62afea0ba99582c
+      PUBLISH_RUN: '52165483918'
+    steps:
+      - name: Verify published source, unchanged version identity, both actual public downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          run=$(gh api "repos/$repo/actions/runs/$PUBLISH_RUN")
+          jq -e --arg sha "$SOURCE_SHA" '.head_sha==$sha and .conclusion=="success" and .head_branch=="feature/compact-create-files-20261110"' <<<"$run" >/dev/null
+          test "$(gh api "repos/$repo/git/ref/heads/apk-downloads" --jq .object.sha)" = "$OTA_SHA"
+          base="https://raw.githubusercontent.com/$repo/apk-downloads"
+          name=personal-file-manager-0.13.28-release-vc76-universal.apk
+          # Request the exact ordinary live metadata URL (no cache bypass URL).
+          # Briefly wait for CDN propagation, never claim publication from stale feed.
+          for attempt in 1 2 3 4 5 6; do
+            if curl --proto '=https' -fsSL --retry 2 "$base/RELEASE_IDENTITY.json" -o identity.json &&
+               curl --proto '=https' -fsSL --retry 2 "$base/SHA256SUMS.txt" -o SHA256SUMS.txt &&
+               jq -e --arg hash "$EXPECT_SHA" --arg name "$name" 'length==1 and (.[0] | .package=="io.personal.filemanager" and .version_code==76 and .version_name=="0.13.28" and .sha256==$hash and .file==$name and .certificate_sha256=="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7" and .signature_verified==true and .debuggable==false and .zipalign_16k==true)' identity.json >/dev/null &&
+               grep -F "$EXPECT_SHA  $name" SHA256SUMS.txt; then break; fi
+            test "$attempt" != 6
+            sleep 15
+          done
+          for attempt in 1 2 3 4 5 6; do
+            if curl --proto '=https' -fsSL --retry 2 "$base/$name" -o versioned.apk &&
+               curl --proto '=https' -fsSL --retry 2 "$base/file-manager-stable.apk" -o stable.apk &&
+               printf '%s  %s\n%s  %s\n' "$EXPECT_SHA" versioned.apk "$EXPECT_SHA" stable.apk | sha256sum -c -; then break; fi
+            test "$attempt" != 6
+            sleep 15
+          done
+          cmp versioned.apk stable.apk
+          jq -c '.[0]' identity.json
+          printf 'APK bytes=%s\nversioned=%s/%s\nstable=%s/file-manager-stable.apk\n' "$(wc -c < versioned.apk)" "$base" "$name" "$base"
+          # Preserve rollback baseline artifact path; no writes to the OTA branch.
+          test -n "$(gh api "repos/$repo/git/trees/$OTA_SHA" --jq '.tree[]|select(.path=="personal-file-manager-0.13.21-release-vc69-universal.apk")|.sha')"
+          test "$(gh api "repos/$repo/git/ref/heads/apk-downloads" --jq .object.sha)" = "$OTA_SHA"

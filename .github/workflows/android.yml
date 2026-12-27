@@ -78,7 +78,7 @@ jobs:
         run: |
           set -o pipefail
           tasks=(testDebugUnitTest assembleDebug)
-          if { [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v72-fast-trusted-reconnect" ]] && grep -Eq '^val appVersionCode = 72$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v73-tv-receive" ]] && grep -Eq '^val appVersionCode = 73$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v75-trusted-send" ]] && grep -Eq '^val appVersionCode = 75$' app/build.gradle.kts; }; then
+          if { [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v72-fast-trusted-reconnect" ]] && grep -Eq '^val appVersionCode = 72$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v73-tv-receive" ]] && grep -Eq '^val appVersionCode = 73$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v75-trusted-send" ]] && grep -Eq '^val appVersionCode = 75$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v77-mutual" ]] && grep -Eq '^val appVersionCode = 77$' app/build.gradle.kts; }; then
             tasks+=(assembleDebugAndroidTest)
           fi
           ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee build.log
@@ -137,10 +137,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Verify focused v70 instrumentation identity
-        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75')
+        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75') || (github.ref == 'refs/heads/agent/transfer-v77-mutual' && steps.apk.outputs.version_code == '77')
         run: bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - uses: actions/upload-artifact@v4
-        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75')
+        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75') || (github.ref == 'refs/heads/agent/transfer-v77-mutual' && steps.apk.outputs.version_code == '77')
         with:
           name: transfer-batch-tests-${{ github.sha }}
           path: |
@@ -614,4 +614,103 @@ jobs:
         with:
           name: browser-v75-proof-${{ github.sha }}
           path: browser-v75-proof/
+          retention-days: 10
+
+  native-expiry-v77:
+    if: github.ref == 'refs/heads/agent/transfer-v77-mutual'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {contents: read, actions: read}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-batch-tests-${{ github.sha }}
+          path: candidate-debug
+      - name: Pin APK paths and enable KVM
+        run: |
+          set -euo pipefail
+          debug=$(find "$PWD/candidate-debug" -name app-universal-debug.apk -type f -print -quit)
+          testapk=$(find "$PWD/candidate-debug" -name app-debug-androidTest.apk -type f -print -quit)
+          test -f "$debug" && test -f "$testapk"
+          printf 'APP_APK=%s\nTEST_APK=%s\n' "$debug" "$testapk" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Native receiver, mutual proof, typed expiry, resume receipts, and actual user send UI
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disk-size: 6144M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-tests/v77-native.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-expiry-v77-proof-${{ github.sha }}
+          path: native-expiry-v77-proof/
+          retention-days: 10
+
+  tv-zoom-v77:
+    if: github.ref == 'refs/heads/agent/transfer-v77-mutual'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {contents: read, actions: read}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: personal-file-manager-0.13.29-vc77-*
+          path: candidate-signed
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-file-manager-0.13.28-vc76-e593eca
+          run-id: 52163638724
+          github-token: ${{ github.token }}
+          path: prior-signed
+      - name: Verify the exact prior APK and both release certificate identities
+        run: |
+          set -euo pipefail
+          new=$(find "$PWD/candidate-signed" -type f -name personal-file-manager-0.13.29-release-vc77-universal.apk -print -quit)
+          old=$(find "$PWD/prior-signed" -type f -name personal-file-manager-0.13.28-release-vc76-universal.apk -print -quit)
+          test -f "$new" && test -f "$old"
+          echo '3a01cb593eded53e1eb93139650517dcc8813d96bf8fa614c2c9ab6f9534d414  '"$old" | sha256sum -c
+          verifier=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -printf '%p\n' | sort -V | tail -1)
+          mkdir -p tv-zoom-proof
+          for pair in "old:$old" "new:$new"; do
+            label=${pair%%:*}; apk=${pair#*:}
+            "$verifier" verify --min-sdk-version 28 --print-certs "$apk" > "tv-zoom-proof/$label-sig.txt"
+            grep -q 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7' "tv-zoom-proof/$label-sig.txt"
+          done
+          sha256sum "$new" | tee tv-zoom-proof/new-sha256.txt
+          printf 'NEW_APK=%s\nOLD_APK=%s\n' "$new" "$old" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Android TV 9 signed in-place install and actual D-pad photo zoom
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-tests/v77-tv.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tv-zoom-v77-proof-${{ github.sha }}
+          path: tv-zoom-proof/
           retention-days: 10

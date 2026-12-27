@@ -1,0 +1,79 @@
+name: v75 exact previously-built sender diagnostics
+on:
+  push:
+    branches: [transfer-v75-diagnostic-qa]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sender-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52147576387
+          name: transfer-batch-tests-d7198fc6baeb45a4f4cc53a2a55a45527638c2bd
+          path: candidate-debug
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52147576387
+          name: personal-file-manager-0.13.27-vc75-d7198fc
+          path: candidate-signed
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: pfm-debug-keystore-v1
+      - name: Restore test debug certificate
+        env:
+          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
+        run: bash tools/restore_debug_keystore.sh
+      - name: Compile only updated diagnostic test companion
+        run: ./gradlew --no-daemon :app:assembleDebugAndroidTest
+      - name: Pin original APKs and updated test APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52147576387" --jq .head_sha)" = d7198fc6baeb45a4f4cc53a2a55a45527638c2bd
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52147576387/jobs" | jq -e '[.jobs[]|select(.name=="build" and .conclusion=="success")]|length==1'
+          debug=$(find "$PWD/candidate-debug" -name app-universal-debug.apk -type f -print -quit)
+          testapk=$(find "$PWD/app/build/outputs/apk/androidTest" -name app-debug-androidTest.apk -type f -print -quit)
+          signed=$(find "$PWD/candidate-signed" -name personal-file-manager-0.13.27-release-vc75-universal.apk -type f -print -quit)
+          test -f "$debug" && test -f "$testapk" && test -f "$signed"
+          echo "c0166a87b4735335296ad75fca81d9742825250b1b1b76328980fd58d8679495  $signed" | sha256sum -c
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -printf '%h\n' | sort -V | tail -1)
+          sig1=$("$tools/apksigner" verify --print-certs "$debug" | grep 'certificate SHA-256 digest:')
+          sig2=$("$tools/apksigner" verify --print-certs "$testapk" | grep 'certificate SHA-256 digest:')
+          test "$sig1" = "$sig2"
+          printf 'APP_APK=%s\nTEST_APK=%s\nSIGNED_APK=%s\n' "$debug" "$testapk" "$signed" >> "$GITHUB_ENV"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Real mixed sender and receiver, explicit full diagnostic
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disk-size: 6144M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-tests/v75-sender.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sender-v75-diagnostic-proof
+          path: sender-v75-proof/
+          retention-days: 10

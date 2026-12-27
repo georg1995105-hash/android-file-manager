@@ -18,6 +18,9 @@ import java.io.File
 import java.net.ServerSocket
 import java.net.InetSocketAddress
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.update
 import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
 
@@ -50,6 +53,37 @@ class TransferReconnectV75UiTest {
         var previousEndpoint:String?=null
         var hintUsed=false
         val manager=(rule.activity.application as FileManagerApp).container.transfer
+        val availableEndpoint=AtomicReference<String?>(null)
+        val discoveryRefills=AtomicInteger()
+        fun evidence(phase:String) : String {
+            val queue=manager.peerSession.queue
+            val state=fixture.state.value
+            val sizes=(mixed+extra).joinToString(","){ f -> f.name.substringAfter(prefix+"-")+":"+File(fixture.receivedDirectory,f.name).let {if(it.exists())it.length() else -1L} }
+            val q=queue?.let { "pending="+it.pending.map { f -> f.name }+" running="+it.running+" uncertain="+it.uncertain.size+" failures="+it.failures.values+" done="+it.done+" total="+it.total+" remoteFree="+it.remoteFree } ?: "none"
+            return "QA75 phase=$phase busy="+manager.peerSession.busy+" preparing="+manager.peerSession.preparingSelection+" selected="+manager.selectedFiles().size+" message="+manager.peerSession.message+" queue="+q+" discovered="+manager.discovery.peers.value.map { it.address }+" fixture="+state.addresses+" receiving="+state.receiving.toString()+" exact_dest_sizes=$sizes"
+        }
+        fun report(phase:String) {
+            val line=evidence(phase)
+            android.util.Log.i("QA75Transfer",line)
+            InstrumentationRegistry.getInstrumentation().sendStatus(2,android.os.Bundle().apply { putString("diagnostic",line) })
+        }
+        // Same-process DNS-SD can suppress our own service. Only the test
+        // supplies a live endpoint advertisement, and only while fixture is
+        // actually listening. Production must still inspect TLS and pair.
+        val feedScope=CoroutineScope(SupervisorJob()+Dispatchers.Default)
+        val feeder=feedScope.launch {
+            while(isActive) {
+                val address=availableEndpoint.get()
+                if(address!=null && address in fixture.state.value.addresses &&
+                    address !in manager.state.value.addresses &&
+                    manager.discovery.peers.value.none {it.address==address}) {
+                    val count=discoveryRefills.incrementAndGet()
+                    android.util.Log.i("QA75Transfer","QA75 fixture_advertisement_lost refill=$count live=$address")
+                    manager.discovery.peers.update { old -> if(old.any {it.address==address})old else old+TransferDiscovery.Peer("Мои файлы $label",address) }
+                }
+                delay(300)
+            }
+        }
         fun receiverAddress():String=runBlocking(Dispatchers.IO) {
             withTimeout(12_000){while(fixture.state.value.addresses.isEmpty())delay(20)}
             fixture.state.value.addresses.first()
@@ -58,6 +92,8 @@ class TransferReconnectV75UiTest {
             fixture.foregroundOpened()
             val address=receiverAddress()
             assertEquals(pin,TransferClient(address).inspect(1500))
+            availableEndpoint.set(address)
+            report("fixture-live")
             // A single disposable AVD may suppress self-advertisements. Use
             // the actual live listener's endpoint as the discovery fixture,
             // never as trusted identity; production must still verify its pin.
@@ -68,6 +104,7 @@ class TransferReconnectV75UiTest {
             return address
         }
         fun stopAndOccupy(address:String) {
+            availableEndpoint.set(null)
             fixture.stop()
             val port=android.net.Uri.parse(address).port
             occupied+=ServerSocket().apply { reuseAddress=true;bind(InetSocketAddress(port)) }
@@ -95,6 +132,7 @@ class TransferReconnectV75UiTest {
             clickText(source.name)
             files.forEach { clickText(it.name) }
             rule.onNodeWithTag("transfer-picker-confirm").performClick()
+            report("picker-confirmed")
         }
         fun sha(file:File):ByteArray {
             val digest=java.security.MessageDigest.getInstance("SHA-256")
@@ -105,10 +143,27 @@ class TransferReconnectV75UiTest {
             return digest.digest()
         }
         fun verifyDelivered(files:List<File>) {
-            rule.waitUntil(180_000) {
-                files.all { File(fixture.receivedDirectory,it.name).exists() } &&
-                    manager.peerSession.queue==null && manager.selectedFiles().isEmpty()
-            }
+            val begin=SystemClock.elapsedRealtime()
+            var last=0L
+            var terminalSince=0L
+            try {
+                rule.waitUntil(120_000) {
+                    val now=SystemClock.elapsedRealtime()
+                    if(now-last>5000){last=now;report("await-exact-"+(now-begin))}
+                    val q=manager.peerSession.queue
+                    val complete=files.all { File(fixture.receivedDirectory,it.name).exists() } &&
+                        q==null && manager.selectedFiles().isEmpty()
+                    // Fail fast only when UI/preparation/network are idle and
+                    // the terminal pending state is stable for 6s.
+                    val idle=!manager.peerSession.busy && !manager.peerSession.preparingSelection && q?.running!=true
+                    if(!complete && idle) {
+                        if(terminalSince==0L)terminalSince=now
+                        if(now-terminalSince>6000)throw AssertionError(evidence("terminal-incomplete"))
+                    } else terminalSince=0L
+                    complete
+                }
+            } catch(e:Throwable) { report("failure-before-cleanup");throw e }
+            report("exact-delivered")
             for(f in files) {
                 val delivered=File(fixture.receivedDirectory,f.name)
                 assertEquals(f.length(),delivered.length())
@@ -140,10 +195,12 @@ class TransferReconnectV75UiTest {
             rule.onNode(row).performScrollTo().performClick()
             rule.waitUntil(12_000){runCatching { rule.onNode(row).assertIsSelected() }.isSuccess && manager.peerSession.client?.token?.isNotEmpty()==true}
             val stale=requireNotNull(manager.peerSession.client)
+            report("known-authenticated")
             stopAndOccupy(stale.base)
             val replacement=makeAvailable()
             assertNotEquals(stale.base,replacement)
             assertSame(stale,manager.peerSession.client)
+            report("stale-selected-replacement-live")
             val sendStarted=SystemClock.elapsedRealtime()
             choose(mixed)
             verifyDelivered(mixed)
@@ -169,9 +226,10 @@ class TransferReconnectV75UiTest {
             assertEquals(pin,manager.peerSession.client?.pin)
             assertTrue(fixture.state.value.approvals.isEmpty())
             InstrumentationRegistry.getInstrumentation().sendStatus(2,android.os.Bundle().apply {
-                putString("metrics","ui_online_ms=$online picker_and_mixed_send_ms=$mixedMs discovery_fixture=$hintUsed mixed_exact=5 mixed_bytes=${mixed.sumOf { it.length() }} offline_retry_exact=1")
+                putString("metrics","ui_online_ms=$online picker_and_mixed_send_ms=$mixedMs discovery_fixture=$hintUsed fixture_refills=${discoveryRefills.get()} mixed_exact=5 mixed_bytes=${mixed.sumOf { it.length() }} offline_retry_exact=1")
             })
         } finally {
+            availableEndpoint.set(null);feeder.cancel();feedScope.cancel()
             fixture.stop();occupied.forEach{runCatching{it.close()}}
             (mixed+extra).forEach { f ->
                 f.delete();fixture.receivedDirectory.listFiles().orEmpty().filter{it.name.startsWith(f.nameWithoutExtension)}.forEach{it.delete()}

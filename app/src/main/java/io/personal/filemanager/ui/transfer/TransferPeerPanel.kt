@@ -1,5 +1,7 @@
 package io.personal.filemanager.ui.transfer
 import io.personal.filemanager.data.transfer.probeTrustedEndpoints
+import io.personal.filemanager.data.transfer.findTrustedEndpoint
+import io.personal.filemanager.data.transfer.TransferHttpException
 import io.personal.filemanager.data.transfer.PeerProbeTarget
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.foundation.verticalScroll
@@ -85,6 +87,7 @@ internal fun TransferPeerPanel(
     var foreground by remember { mutableStateOf(false) }
     var proofEpoch by remember { mutableLongStateOf(-1L) }
     var proofResume by remember { mutableIntStateOf(-1) }
+    var staleRefreshResume by remember { mutableIntStateOf(-1) }
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> knownPins = readKnownPins() }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -106,12 +109,18 @@ internal fun TransferPeerPanel(
     fun runTransfer(action: suspend () -> Unit) {
         if (busy) return
         runCatching { context.startForegroundService(android.content.Intent(context, io.personal.filemanager.data.transfer.TransferService::class.java)) }
-            .onFailure { message = "Не удалось включить фоновую передачу: ${it.message}"; return }
+            .onFailure { message = "Не удалось включить передачу"; return }
         busy = true
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try { withContext(Dispatchers.IO) { action() } }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { message = e.message ?: "Ошибка подключения" }
+            catch (e: Exception) {
+                message = when {
+                    e is IOException -> "Не удалось подключиться. Проверьте, что устройство в сети"
+                    e is TransferHttpException && e.status in listOf(401, 403) -> "Не удалось подтвердить доверенное подключение. Подключите устройство заново"
+                    else -> e.message ?: "Ошибка подключения"
+                }
+            }
             finally { busy = false }
         }
     }
@@ -127,20 +136,20 @@ internal fun TransferPeerPanel(
         receipts = emptyList()
         val pending = TransferQueue(context.applicationContext, session, name, peer.base, requireNotNull(peer.pin),
             peer.trusted, selected)
-        pending.measure(peer, manager)
         currentCoroutineContext().ensureActive()
-        check(manager.selectionMatches(authorized)) { "Выбор файлов изменился" }
+        check(manager.selectionMatches(authorized))
+        if (!session.consumeSendConsent(authorized, requireNotNull(peer.pin))) return null { "Выбор файлов изменился" }
         queue = pending
         pending.save()
         return pending
     }
     suspend fun connect(name: String, rawAddress: String, previous: TransferQueue? = null, automatic: Boolean = false,
-                        expectedPin: String? = null): TransferClient {
+                        expectedPin: String? = null, freshProof: String? = null): TransferClient {
         message = "Подключение к «$name»…"
         val probe = TransferClient(rawAddress)
         session.connectingClient = probe
         try {
-            val fingerprint = probe.inspect(timeoutMillis = if (expectedPin != null) 2500 else 10_000)
+            val fingerprint = freshProof ?: probe.inspect(timeoutMillis = if (expectedPin != null) 2500 else 10_000)
             currentCoroutineContext().ensureActive()
             if (expectedPin != null) check(matchesTransferPin(expectedPin, fingerprint)) {
                 "Сертификат не соответствует QR или знакомому устройству"
@@ -160,6 +169,7 @@ internal fun TransferPeerPanel(
             if (peer.trusted) {
                 prefs.edit().putString(name, fingerprint).apply()
                 endpointPrefs.edit().putString(fingerprint, peer.base).apply()
+                normalizeTransferPin(fingerprint)?.let { verifiedNearby = verifiedNearby + (peer.base to it) }
             }
             // Never replace an authorized session with an unapproved or failed attempt.
             if (client?.pin != peer.pin) receipts = emptyList()
@@ -170,35 +180,99 @@ internal fun TransferPeerPanel(
             session.connectingClient = null
         }
     }
+    fun recoverableBeforePayload(error: Exception): Boolean =
+        error is IOException || (error is TransferHttpException && error.status in listOf(401, 403))
+
+    suspend fun resolveKnown(name: String, expectedPin: String, hint: String?): PeerProbeTarget {
+        val pin = requireNotNull(normalizeTransferPin(expectedPin))
+        check(matchesTransferPin(prefs.getString(name, null).orEmpty(), pin)) {
+            "Устройство больше не доверенное. Подключите его заново"
+        }
+        manager.discovery.discover()
+        val found = findTrustedEndpoint(
+            pin = pin,
+            candidates = {
+                val live = manager.discovery.peers.value
+                    .filterNot { it.address in manager.state.value.addresses }
+                buildList {
+                    // New discovered exact-name endpoints and fresh certificate evidence
+                    // precede cached hints, but the cert, not the name, awards trust.
+                    addAll(verifiedNearby.filterValues { matchesTransferPin(pin, it) }.keys)
+                    addAll(live.filter { it.name.removePrefix("Мои файлы ") == name }.map { it.address })
+                    hint?.let { add(it) }
+                    endpointPrefs.getString(pin, null)?.let { add(it) }
+                    addAll(live.map { it.address })
+                }.filterNot { it in manager.state.value.addresses }
+            },
+            refresh = manager.discovery::refreshAfterStale,
+            inspect = { address -> withContext(identityProbeDispatcher) {
+                TransferClient(address).inspect(timeoutMillis = 1200)
+            } },
+        )
+        return found ?: throw IOException("Устройство не в сети")
+    }
+
+    suspend fun connectKnown(name: String, pin: String, hint: String?, previous: TransferQueue? = null): TransferClient {
+        val endpoint = resolveKnown(name, pin, hint)
+        return connect(name, endpoint.address, previous, automatic = true, expectedPin = pin, freshProof = endpoint.expectedPin)
+    }
+
+    fun markUnavailable(peer: TransferClient?) {
+        peer?.let { verifiedNearby = verifiedNearby - it.base }
+    }
+
     suspend fun resume(pending: TransferQueue, automatic: Boolean) {
         try {
             if (!automatic) pending.pause(false)
-            val current = client
-            // Prefer a currently advertised endpoint verified against the
-            // queued certificate, not an advertised name or an old address.
-            // connect() still re-inspects TLS and enforces previous.pin/prefs.
-            val discovered = manager.discovery.peers.value
-            val pendingPin = normalizeTransferPin(pending.pin)
-            val verified = verifiedNearby
-            val target = verified.entries.firstOrNull { pendingPin != null && it.value == pendingPin }?.key ?: discovered.firstOrNull {
-                it.name.removePrefix("Мои файлы ") == pending.device
-            }?.address ?: pending.address
-            val peer = if (!pending.reconnect && current != null && current.pin == pending.pin && current.token.isNotEmpty())
-                current else connect(pending.device, target, pending, automatic)
-            if (pending.trusted) check(peer.trusted) { "Подключите доверенное устройство заново" }
-            pending.measure(peer, manager)
+            val existing = client?.takeIf { it.token.isNotEmpty() && matchesTransferPin(pending.pin, it.pin.orEmpty()) }
+            var peer = existing?.takeIf { !pending.reconnect }
+            // A currently verified moved endpoint is faster than touching the old socket.
+            val replacement = verifiedNearby.entries.firstOrNull {
+                matchesTransferPin(pending.pin, it.value) && it.key != existing?.base &&
+                    manager.discovery.peers.value.any { live -> live.address == it.key }
+            }?.key
+            if (pending.trusted && replacement != null) peer = null
+            val measured = peer
+            if (measured != null) {
+                try {
+                    // Harmless pinned/authenticated proof; short timeout, NO payload.
+                    pending.measure(measured, manager)
+                    if (measured.trusted) normalizeTransferPin(pending.pin)?.let { verifiedNearby = verifiedNearby + (measured.base to it) }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (!pending.trusted || !recoverableBeforePayload(e)) throw e
+                    markUnavailable(measured)
+                    peer = null
+                }
+            }
+            if (peer == null) {
+                val fresh = if (pending.trusted)
+                    connectKnown(pending.device, pending.pin, replacement ?: existing?.base ?: pending.address, pending)
+                else connect(pending.device, pending.address, pending, automatic, expectedPin = pending.pin)
+                pending.measure(fresh, manager)
+                peer = fresh
+            }
+            val active = requireNotNull(peer)
+            if (pending.trusted) check(active.trusted) { "Подключите доверенное устройство заново" }
             currentCoroutineContext().ensureActive()
             if (queue !== pending || (automatic && pending.paused.value)) return
-            pending.send(manager, peer)
+            if (pending.remoteFree in 0 until pending.pending.sumOf { it.size }) {
+                message = "У получателя недостаточно места"
+                return
+            }
+            // Never restart this call automatically: its own durable per-file
+            // commit/uncertain markers are the only authority for partial retries.
+            pending.send(manager, active)
             if (pending.pending.isEmpty() && pending.uncertain.isEmpty() && queue === pending) queue = null
         } catch (_: IOException) {
             currentCoroutineContext().ensureActive()
+            markUnavailable(client)
             pending.reconnect = pending.trusted
             pending.save()
-            message = "Устройство недоступно. Проверьте очередь перед повтором."
+            message = "Устройство не в сети. Повторите отправку, когда оно доступно"
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            pending.reconnect = false
+            pending.reconnect = pending.trusted && e is TransferHttpException && e.status in listOf(401, 403)
             pending.save()
             throw e
         }
@@ -216,7 +290,7 @@ internal fun TransferPeerPanel(
 
 
     LaunchedEffect(own.running, resumeRevision) {
-        manager.discovery.discover()
+        manager.discovery.discover(refreshKnown = true)
     }
     // Saved endpoints are hints only; verify their pinned cert anew even if
     // mDNS has not finished resolving. Never keep an address marked online
@@ -257,6 +331,13 @@ internal fun TransferPeerPanel(
                     else verifiedNearby = verifiedNearby - result.target.address
                 },
             )
+            // One fresh mDNS discovery per foreground resume when every cached
+            // certificate proof misses. Do not wait for a long DNS-SD TTL or
+            // restart discovery on each regular probe/epoch.
+            if (verifiedNearby.isEmpty() && cachedTargets.isNotEmpty() && staleRefreshResume != resumeRevision) {
+                staleRefreshResume = resumeRevision
+                manager.discovery.refreshAfterStale()
+            }
             // The partner may still be opening its receiver. Give it bounded short,
             // foreground-only retries; established/idle polling keeps its prior rate.
             if (verifiedNearby.isEmpty() && missDelay < 6000L) {
@@ -267,42 +348,22 @@ internal fun TransferPeerPanel(
     }
 
     fun sameEndpoint(left: String, right: String) = left.trimEnd('/') == right.trimEnd('/')
-    // Discovery is evidence only after certificate verification. A manually connected
-    // peer with no discovery advertisement is not assumed to be disconnected.
-    fun verifiedReplacement(peer: TransferClient): String? {
-        val pin = peer.pin ?: return null
-        val live = observed
-        val candidates = verifiedNearby.filter { (address, fingerprint) ->
-            address in live && matchesTransferPin(pin, fingerprint)
-        }.keys
-        if (candidates.any { sameEndpoint(it, peer.base) }) return null
-        return candidates.minOrNull()
-    }
-    val reconnectNotice = "Адрес устройства изменился. Нажмите на получателя, чтобы подключиться заново."
-
     // Prepare and send only a snapshot bound to a real picker/peer action, never on a state replay.
-    suspend fun sendConsented(peer: TransferClient, name: String, items: List<TransferManager.Shared>?,
-                              explicitTarget: Boolean = false) {
+    suspend fun sendConsented(peer: TransferClient, name: String, items: List<TransferManager.Shared>?) {
         val pin = peer.pin ?: return
-        // Preserve the current selection and one-shot consent. Do not prepare or
-        // offer to a superseded address without a new, explicit recipient tap.
-        if (!explicitTarget && verifiedReplacement(peer) != null) {
-            message = reconnectNotice
-            return
-        }
         if (items.isNullOrEmpty() || !manager.selectionMatches(items) ||
-            !session.consumeSendConsent(items, pin)) return
+            !session.hasSendConsent(items)) return
         val prepared = prepare(peer, name, items) ?: return
-        if (prepared.remoteFree in 0 until prepared.pending.sumOf { it.size }) {
-            message = "У получателя недостаточно места"
-        } else resume(prepared, false)
+        resume(prepared, false)
     }
-    fun selectPeer(name: String, endpoint: String, expectedPin: String? = null, automaticKnown: Boolean = false) {
+
+    fun selectPeer(name: String, endpoint: String?, expectedPin: String? = null, automaticKnown: Boolean = false) {
         if (busy || session.preparingSelection || !session.queueLoaded || queue != null) return
         val intended = manager.selectedFiles().takeIf { it.isNotEmpty() && session.hasSendConsent(it) }
         runTransfer {
-            val peer = connect(name, endpoint, expectedPin = expectedPin, automatic = automaticKnown)
-            sendConsented(peer, name, intended, explicitTarget = true)
+            val peer = if (automaticKnown && expectedPin != null) connectKnown(name, expectedPin, endpoint)
+                else connect(name, requireNotNull(endpoint), expectedPin = expectedPin)
+            sendConsented(peer, name, intended)
         }
     }
     fun submitFiles(source: suspend () -> List<java.io.File>) {
@@ -329,17 +390,9 @@ internal fun TransferPeerPanel(
                 val peer = session.client
                 if (pickedFor != null && peer != null && peer.token.isNotEmpty() &&
                     matchesTransferPin(pickedFor, peer.pin.orEmpty()) && !busy && queue == null) {
-                    val replacement = verifiedReplacement(peer)
                     session.preparingSelection = false
                     message = "Подготовка отправки…"
-                    runTransfer {
-                        // A fresh endpoint for the exact consent-bound pin is
-                        // safe to reconnect; never switch to a different identity.
-                        val active = if (replacement != null && peer.trusted)
-                            connect(pickedForName, replacement, expectedPin = pickedFor, automatic = true)
-                        else peer
-                        sendConsented(active, pickedForName, items, explicitTarget = active !== peer)
-                    }
+                    runTransfer { sendConsented(peer, pickedForName, items) }
                 }
             } catch (e: CancellationException) {
                 // Hashing is service-scoped, not a child of this picker job. Revoke
@@ -347,7 +400,7 @@ internal fun TransferPeerPanel(
                 hashing?.let { manager.abandonPreparation(it) }
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "Не удалось прочитать выбранные файлы"
+                message = "Не удалось прочитать выбранные файлы"
             } finally {
                 session.preparingSelection = false
             }
@@ -412,13 +465,11 @@ internal fun TransferPeerPanel(
                     rows.forEachIndexed { index, row ->
                         val (pin, name, endpoint, selected) = row
                         key(pin) {
-                            val reconnect = selected && endpoint != null && currentPeer != null &&
-                                !sameEndpoint(endpoint, currentPeer.base)
-                            val mayClick = canConnect && endpoint != null
+                            val mayClick = canConnect
                             Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
                                 .semantics { this.selected = selected }
                                 .clickable(enabled = mayClick, role = Role.Button) {
-                                    if (endpoint != null) selectPeer(name, endpoint, pin, automaticKnown = true)
+                                    selectPeer(name, endpoint, pin, automaticKnown = true)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -429,9 +480,8 @@ internal fun TransferPeerPanel(
                                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyLarge)
                                     Text(when {
-                                        reconnect -> "Выбрано · Переподключить"
                                         selected && endpoint != null -> "Выбрано · В сети"
-                                        selected -> "Выбрано"
+                                        selected -> "Выбрано · Не в сети"
                                         endpoint != null -> "В сети"
                                         else -> "Не в сети"
                                     }, style = MaterialTheme.typography.labelMedium,

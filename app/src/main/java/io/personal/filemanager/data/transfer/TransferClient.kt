@@ -17,6 +17,8 @@ internal fun confirmedDelivery(result: JSONObject?, key: String, hash: String, s
     result?.let { it.optString("id") == key && it.optString("sha256") == hash &&
         it.optLong("size", -1L) == size && it.optBoolean("done") } == true
 
+internal class TransferHttpException(val status: Int, message: String) : IllegalArgumentException(message)
+
 /** Native Android/TV client of exactly the same API used by the browser. */
 class TransferClient(address: String, internal val pin: String? = null) {
     val base: String
@@ -60,20 +62,24 @@ class TransferClient(address: String, internal val pin: String? = null) {
         return actual
     }
     fun cancel() { active?.disconnect() }
-    private fun connection(path: String, method: String): HttpsURLConnection {
+    private fun connection(path: String, method: String, quickTimeoutMillis: Int? = null): HttpsURLConnection {
         require(pin != null)
         return (URL(base + path).openConnection() as HttpsURLConnection).apply {
             sslSocketFactory = pinnedFactory
             // The exact certificate pin, approved by the user, replaces hostname PKI for numeric LAN addresses.
             hostnameVerifier = HostnameVerifier { name, _ -> name == host }
-            instanceFollowRedirects = false; connectTimeout = 10_000; readTimeout = if (path.startsWith("/verify/") || path.startsWith("/remote/") || path == "/offer") 600_000 else 30_000
+            instanceFollowRedirects = false
+            connectTimeout = quickTimeoutMillis ?: 10_000
+            readTimeout = quickTimeoutMillis ?: if (path.startsWith("/verify/") || path.startsWith("/remote/") || path == "/offer") 600_000 else 30_000
             requestMethod = method; useCaches = false
             if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
             active = this
         }
     }
-    fun api(path: String, method: String = "GET", value: JSONObject? = null, bytes: ByteArray? = null, headers: Map<String, String> = emptyMap()): JSONObject {
-        val c = connection(path, method)
+    fun api(path: String, method: String = "GET", value: JSONObject? = null, bytes: ByteArray? = null,
+            headers: Map<String, String> = emptyMap(), quickTimeoutMillis: Int? = null): JSONObject {
+        require(quickTimeoutMillis == null || quickTimeoutMillis in 250..5000)
+        val c = connection(path, method, quickTimeoutMillis)
         try {
             headers.forEach { (key, v) -> c.setRequestProperty(key, v) }
             if (method in listOf("POST", "PUT")) {
@@ -85,10 +91,13 @@ class TransferClient(address: String, internal val pin: String? = null) {
             val input = if (status in 200..299) c.inputStream else c.errorStream
             val data = input?.use { it.boundedBytes(1024 * 1024 + 1) } ?: byteArrayOf()
             require(data.size <= 1024 * 1024) { "Слишком большой ответ" }
-            val result = JSONObject(data.toString(Charsets.UTF_8))
             if (status == 429 || status >= 500) throw IOException("Временная ошибка HTTP $status")
-            require(status in 200..299) { result.optString("error", "Ошибка HTTP $status") }
-            return result
+            if (status !in 200..299) {
+                val detail = runCatching { JSONObject(data.toString(Charsets.UTF_8)).optString("error", "Ошибка HTTP $status") }
+                    .getOrDefault("Ошибка HTTP $status")
+                throw TransferHttpException(status, detail)
+            }
+            return JSONObject(data.toString(Charsets.UTF_8))
         } finally { c.disconnect(); active = null }
     }
     suspend fun pairTrusted(context: android.content.Context, name: String, automatic: Boolean = false,
@@ -99,33 +108,34 @@ class TransferClient(address: String, internal val pin: String? = null) {
             check(!automatic) { "Подключите устройство заново" }
             randomKey()
         }
-        pairRequest(JSONObject().put("name", name).put("deviceKey", secret).put("automatic", automatic), showCode)
+        pairRequest(JSONObject().put("name", name).put("deviceKey", secret).put("automatic", automatic), showCode, automatic)
         check(!automatic || trusted) { "Устройство больше не доверенное" }
         currentCoroutineContext().ensureActive()
         if (trusted) prefs.edit().putString(fingerprint, secret).apply()
     }
 
     suspend fun pair(code: String, name: String) =
-        pairRequest(JSONObject().put("code", code).put("name", name)) {}
+        pairRequest(JSONObject().put("code", code).put("name", name), {})
 
-    private suspend fun pairRequest(value: JSONObject, showCode: (String) -> Unit) {
+    private suspend fun pairRequest(value: JSONObject, showCode: (String) -> Unit, automatic: Boolean = false) {
         token = ""
         trusted = false
-        val pending = api("/pair", "POST", value).getString("id")
+        val quick = if (automatic) 2000 else null
+        val pending = api("/pair", "POST", value, quickTimeoutMillis = quick).getString("id")
         require(pending.matches(Regex("[a-f0-9]{64}")))
-        repeat(120) {
+        repeat(if (automatic) 4 else 120) {
             currentCoroutineContext().ensureActive()
-            val result = api("/pair/$pending")
+            val result = api("/pair/$pending", quickTimeoutMillis = quick)
             if (!result.isNull("token")) {
                 trusted = result.optBoolean("trusted")
                 sessionCode = pending.pairCode()
                 token = result.getString("token")
                 return
             }
-            if (it == 0) showCode(pending.pairCode())
-            delay(1000)
+            if (!automatic && it == 0) showCode(pending.pairCode())
+            delay(if (automatic) 250L else 1000L)
         }
-        error("Подключение не подтверждено")
+        error(if (automatic) "Не удалось подтвердить доверенное подключение" else "Подключение не подтверждено")
     }
     suspend fun send(item: TransferManager.Shared, checkpoint: suspend () -> Unit = {},
                      onBytes: (Long) -> Unit = {}, beforeCommit: () -> Unit = {},

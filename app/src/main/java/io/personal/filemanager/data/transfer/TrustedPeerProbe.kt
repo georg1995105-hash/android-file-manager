@@ -66,3 +66,39 @@ internal suspend fun <T> probeTrustedEndpoints(
         channel.cancel()
     }
 }
+
+/** A user-initiated retry may re-resolve addresses, but can never widen the
+ * certificate identity. The first matching result is returned within a
+ * bounded foreground attempt. Existing discovery/polling is unchanged. */
+internal suspend fun findTrustedEndpoint(
+    pin: String,
+    candidates: () -> List<String>,
+    refresh: () -> Unit,
+    inspect: suspend (String) -> String?,
+    timeoutMillis: Long = 5500,
+): PeerProbeTarget? {
+    val expected = normalizeTransferPin(pin) ?: return null
+    return withTimeoutOrNull(timeoutMillis) {
+        var refreshed = false
+        val tried = mutableSetOf<String>()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val addresses = candidates().distinct().take(12)
+            val fresh = addresses.filterNot { it in tried }
+            val round = (if (fresh.isNotEmpty()) fresh else addresses).take(4)
+            tried.addAll(round)
+            var found: PeerProbeTarget? = null
+            probeTrustedEndpoints(
+                targets = round.map { PeerProbeTarget(it, expected) }, trustedPins = setOf(expected),
+                parallelism = 4, inspect = inspect,
+                authenticate = { address, proved -> PeerProbeTarget(address, proved) },
+                onResult = { result -> if (found == null) found = result.authenticated },
+            )
+            found?.let { return@withTimeoutOrNull it }
+            if (!refreshed) { refreshed = true; refresh() }
+            delay(if (fresh.isEmpty()) 400L else 150L)
+        }
+        @Suppress("UNREACHABLE_CODE")
+        null
+    }
+}

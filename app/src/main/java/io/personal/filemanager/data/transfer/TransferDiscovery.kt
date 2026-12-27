@@ -32,6 +32,8 @@ class TransferDiscovery(context: Context) {
     private val retry = mutableMapOf<String, Int>()
     private var resolving: String? = null
     private var resolveVersion = 0L
+    private var lastExplicitRefresh = -5000L
+    private var lastForegroundRefresh = -5000L
     private var watching = false
     private val links = mutableMapOf<Network, String>()
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -116,11 +118,34 @@ class TransferDiscovery(context: Context) {
     fun advertise(value: Int) {
         handler.post { port = value; watchNetwork(); register(value) }
     }
-    fun discover() {
+    fun discover(refreshKnown: Boolean = false) {
         handler.post {
             listening = true
             watchNetwork()
             if (discovery == null) startDiscovery()
+            else if (refreshKnown && android.os.SystemClock.elapsedRealtime() - lastForegroundRefresh >= 2000) {
+                lastForegroundRefresh = android.os.SystemClock.elapsedRealtime()
+                // Foreground re-resolve, without dropping a live proof or advertisement.
+                found.forEach { (name, info) -> if (name != resolving) backlog[name] = info }
+                resolveNext()
+            }
+        }
+    }
+
+    /** At most one explicit discovery restart within two seconds, only on
+     * an unavailable saved LAN endpoint. Keep our receiver advertisement. */
+    fun refreshAfterStale() {
+        handler.post {
+            val now = android.os.SystemClock.elapsedRealtime()
+            listening = true
+            watchNetwork()
+            if (discovery == null) startDiscovery()
+            else if (now - lastExplicitRefresh >= 2000L) {
+                lastExplicitRefresh = now
+                epoch.value++
+                clearDiscovery()
+                startDiscovery()
+            }
         }
     }
     private fun startDiscovery() {

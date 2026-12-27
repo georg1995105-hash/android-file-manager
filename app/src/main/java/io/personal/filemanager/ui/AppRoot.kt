@@ -141,7 +141,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
     // operation does not create/register an HTTP(S) listener or grant access.
     // Active foreground receiver/transfer still owns its discovery lifecycle.
     LifecycleStartEffect(container.transfer) {
-        container.transfer.discovery.discover()
+        container.transfer.discovery.discover(refreshKnown = true)
         container.transfer.foregroundOpened()
         onStopOrDispose {
             container.transfer.foregroundClosed()

@@ -334,7 +334,17 @@ private fun TransferPathDialog(
                 .padding(if (compactSend) 12.dp else 16.dp),
                 verticalArrangement = Arrangement.spacedBy(if (compactSend) 6.dp else 8.dp)) {
                 Text(if (onFiles != null) "Файлы для отправки" else if (onPick == null) "Папка приёма" else "Доступ с телефона", style = MaterialTheme.typography.titleLarge)
-                if (current != null) Text(current.path, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (current != null) {
+                    val displayPath = if (onFiles == null) current.path else {
+                        val origin = root ?: current
+                        val title = if (origin.path == storage.rootPath) "Встроенная память"
+                            else origin.name.ifBlank { "Накопитель" }
+                        val relative = runCatching { origin.toPath().relativize(current.toPath()).joinToString(" / ") }
+                            .getOrDefault(current.name)
+                        listOf(title, relative).filter { it.isNotBlank() }.joinToString(" / ")
+                    }
+                    Text(displayPath, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 val choices by produceState<List<TransferPathChoice>?>(null, current, access, onFiles != null, storageRevision) {
                     value = null

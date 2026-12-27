@@ -59,7 +59,7 @@ internal class TransferQueue(
         check(peer.pin == pin)
         val root = manager.receivedDirectory
         localFree = (if (root.exists()) root else root.parentFile)?.usableSpace ?: -1
-        remoteFree = try { peer.api("/space").getLong("free") }
+        remoteFree = try { peer.api("/space", quickTimeoutMillis = 1800).getLong("free") }
         catch (e: IllegalArgumentException) { if (trusted) throw e else -1L }
     }
 

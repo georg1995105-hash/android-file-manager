@@ -27,7 +27,7 @@ private object LegacyQA {
     val inst get() = InstrumentationRegistry.getInstrumentation()
     val ctx get() = inst.targetContext
     val manager get() = (ctx.applicationContext as FileManagerApp).container.transfer
-    val files get() = File("/sdcard/Download/transfer-legacy-qa")
+    val files get() = File(android.os.Environment.getExternalStorageDirectory(), "Download/transfer-legacy-qa")
     val prefs get() = ctx.getSharedPreferences("transfer-trusted-certificates", Context.MODE_PRIVATE)
     val endpoints get() = ctx.getSharedPreferences("transfer-peer-endpoints", Context.MODE_PRIVATE)
     val outbound get() = ctx.getSharedPreferences("transfer-outbound", Context.MODE_PRIVATE)

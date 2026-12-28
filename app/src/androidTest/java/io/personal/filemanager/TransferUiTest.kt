@@ -1,6 +1,9 @@
 package io.personal.filemanager
 
 import android.content.Intent
+import android.view.KeyEvent
+import androidx.lifecycle.Lifecycle
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -80,7 +83,10 @@ class TransferUiTest {
                 result.substringAfter("\r\n\r\n")
             }
         }
+        fun stage(name:String){android.util.Log.i("TVLifecycleProof","stage=$name")}
+        var phase="receiving"
         try {
+            stage(phase)
             val pair=org.json.JSONObject(request("POST","/pair","""{"name":"TV receive acceptance"}""".toByteArray())).getString("id")
             assertTrue(org.json.JSONObject(request("GET","/pair/$pair")).isNull("token"))
             manager.approve(pair,true)
@@ -102,20 +108,96 @@ class TransferUiTest {
             payloads.drop(1).forEach { (name,_) ->
                 rule.onNodeWithTag("transfer.received."+java.io.File(manager.receivedDirectory,name).canonicalPath).assertExists()
             }
+            phase="opening-full-browser";stage(phase)
             val more=rule.onNodeWithTag("transfer.received.all")
             more.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
-            more.performKeyInput { pressKey(Key.DirectionCenter) }
-            val older=rule.onNodeWithTag("transfer.received.full."+first.canonicalPath)
-            if (!older.isDisplayed()) older.performScrollTo()
+            // Inject the real D-pad event instead of Compose's clock-controlled key queue.
+            more.assertIsFocused()
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            phase="waiting-full-browser";stage(phase)
+            // Since v76 "Все файлы" enters the actual BrowserScreen; the
+            // old modal and its full.* test tags were intentionally removed.
+            // Wait for this live route, not a stale dialog or a timing sleep.
+            rule.waitText("Файлы с ваших устройств",15000)
+            phase="locating-older-file-in-real-browser";stage(phase)
+            val actualRow=hasTestTag("local-file-row-"+first.name) or hasContentDescription(first.name)
+            rule.waitUntil(15000){rule.onAllNodes(actualRow).fetchSemanticsNodes().isNotEmpty()}
+            val older=rule.onAllNodes(actualRow).onFirst()
+            if(!older.isDisplayed()) older.performScrollTo()
             older.assertIsDisplayed()
-            rule.remoteCenter("Закрыть")
+            phase="returning-from-browser";stage(phase)
+            val inst=InstrumentationRegistry.getInstrumentation()
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(15000){rule.onAllNodesWithTag("transfer.received.all").fetchSemanticsNodes().isNotEmpty()}
+            rule.waitForIdle()
+            phase="opening-real-received-media";stage(phase)
             val last=java.io.File(manager.receivedDirectory,payloads.last().first)
             val card=rule.onNodeWithTag("transfer.received."+last.canonicalPath)
             card.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
-            card.performKeyInput { pressKey(Key.DirectionCenter) }
-            rule.onNodeWithTag("tv-media-surface").assertExists()
-            rule.back()
-            rule.onNodeWithTag("transfer.received."+last.canonicalPath).assertExists()
+            card.assertIsFocused()
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            rule.waitUntil(15000){rule.onAllNodesWithTag("tv-media-surface").fetchSemanticsNodes().isNotEmpty()}
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(15000){rule.onAllNodesWithTag("transfer.received."+last.canonicalPath).fetchSemanticsNodes().isNotEmpty()}
+
+            // Back while the asynchronous storage check is pending may
+            // legitimately leave Transfer for HOME; if the browser opened
+            // first, Back instead returns to Transfer. No stale callback may
+            // navigate into the browser after the user has left.
+            fun selectedTab(tab:String)=runCatching {
+                rule.onNodeWithTag("hub-tab-$tab").assertIsDisplayed().assertIsSelected()
+                true
+            }.getOrDefault(false)
+            fun rootTab():String?=when {
+                selectedTab("TRANSFER")->"TRANSFER"
+                selectedTab("STORAGE")->"HOME"
+                else ->null
+            }
+            phase="asynchronous-received-open-cancel";stage(phase)
+            rule.waitForIdle()
+            val control=rule.onNodeWithTag("transfer.received.all")
+            if(!control.isDisplayed())control.performScrollTo()
+            control.performSemanticsAction(SemanticsActions.RequestFocus)
+            control.assertIsFocused()
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(15000){rootTab()!=null}
+            rule.waitForIdle()
+            val returned=requireNotNull(rootTab())
+            android.util.Log.i("TVLifecycleProof","immediate Back settled on $returned")
+            // Observe for a bounded real second after a valid route; this
+            // detects a late IO callback jumping forward, not an app delay.
+            val until=android.os.SystemClock.elapsedRealtime()+1000
+            while(android.os.SystemClock.elapsedRealtime()<until) {
+                rule.waitForIdle()
+                assertEquals("Unexpected stale navigation after Back",returned,rootTab())
+                assertFalse(rule.textShown("Файлы с ваших устройств"))
+                android.os.SystemClock.sleep(60)
+            }
+            if(returned=="HOME") {
+                val transfer=rule.onNodeWithTag("hub-tab-TRANSFER")
+                transfer.performSemanticsAction(SemanticsActions.RequestFocus)
+                transfer.assertIsFocused()
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            }
+            rule.waitUntil(15000){rule.onAllNodesWithTag("transfer.received.all").fetchSemanticsNodes().isNotEmpty()}
+            val reopened=rule.onNodeWithTag("transfer.received.all")
+            if(!reopened.isDisplayed()) reopened.performScrollTo()
+            reopened.assertIsDisplayed()
+            rule.waitForIdle()
+            assertTrue(selectedTab("TRANSFER"))
+            assertTrue(manager.state.value.running)
+            for((name,data) in payloads) {
+                val file=java.io.File(manager.receivedDirectory,name)
+                assertArrayEquals(data,file.readBytes())
+                assertEquals(1,manager.history.entries.value.count{it.received&&it.path==file.canonicalPath})
+            }
+            android.util.Log.i("TVLifecycleProof","Actual received browser and media, immediate Back valid root, no delayed navigation, re-entered same four exact files")
+        } catch(failure:Throwable) {
+            // Preserve the actual failing assertion before ActivityScenarioRule.after
+            // can mask it with the AndroidX lifecycle exception.
+            android.util.Log.e("TVLifecycleProof","original failure stage=$phase",failure)
+            throw failure
         } finally {
             app.stopService(Intent(app, io.personal.filemanager.data.transfer.TransferService::class.java))
             manager.stop()

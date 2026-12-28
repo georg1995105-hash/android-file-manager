@@ -18,10 +18,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p v78-picker-evidence
-          git diff --quiet 94add064acec3704f7224e8a791ab4962e86194f HEAD -- app/src/main app/build.gradle.kts
-          git diff --name-only 7ca1987729f5da7f11e765d051731af3abdbc231 94add064acec3704f7224e8a791ab4962e86194f > v78-picker-evidence/product-diff.txt
+          git diff --quiet 7fe42c42a1672ff556b39724252964a3f1f38f8b HEAD -- app/src/main app/build.gradle.kts
+          git diff --name-only 7ca1987729f5da7f11e765d051731af3abdbc231 7fe42c42a1672ff556b39724252964a3f1f38f8b > v78-picker-evidence/product-diff.txt
           grep -Fxq 'app/src/main/java/io/personal/filemanager/ui/transfer/TransferStoragePanel.kt' v78-picker-evidence/product-diff.txt
-          echo 'old 7ca1987729f5da7f11e765d051731af3abdbc231; candidate 94add064acec3704f7224e8a791ab4962e86194f' | tee v78-picker-evidence/source.txt
+          echo 'old 7ca1987729f5da7f11e765d051731af3abdbc231; candidate 7fe42c42a1672ff556b39724252964a3f1f38f8b' | tee v78-picker-evidence/source.txt
       - uses: actions/download-artifact@v4
         with:
           name: transfer-batch-tests-7ca1987729f5da7f11e765d051731af3abdbc231

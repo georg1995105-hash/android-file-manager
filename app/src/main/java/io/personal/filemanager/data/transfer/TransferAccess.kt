@@ -138,7 +138,7 @@ internal class TransferAccess(private val context: Context) {
             require(accepted == claim) { "Запрос уже использован" }
             return requireNotNull(s.reciprocalAck)
         }
-        val mode = TransferMutualConsent.acceptOutbound(context, binding.senderPin, s.name, reverseKey, binding.endpoint)
+        val mode = TransferMutualConsent.acceptOutbound(context, binding.senderPin, s.name, reverseKey, binding.endpoint, s.identity)
         val ack = JSONObject().put("mode", mode)
             .put("proof", TransferTls.signReciprocal(binding, "ack-$mode").toJson())
         s.reciprocalAccepted = claim

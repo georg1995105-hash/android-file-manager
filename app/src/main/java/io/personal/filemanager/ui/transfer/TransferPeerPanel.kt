@@ -104,20 +104,30 @@ internal fun TransferPeerPanel(
     // Incoming approval identifies a client secret, not its outbound TLS
     // certificate. Show remembered incoming names without authorizing sending.
     val inboundPrefs = remember { context.getSharedPreferences("transfer-inbound", Context.MODE_PRIVATE) }
-    fun readInboundNames(): Map<String, String> = if (wideLayout) inboundPrefs.all.mapNotNull { (id, value) ->
+    fun readInboundNames(): Map<String, String> = inboundPrefs.all.mapNotNull { (id, value) ->
         (value as? String)?.takeIf { it.isNotBlank() }?.let { id to it }
-    }.toMap() else emptyMap()
-    var inboundNames by remember(wideLayout) { mutableStateOf(readInboundNames()) }
-    DisposableEffect(inboundPrefs, wideLayout) {
+    }.toMap()
+    var inboundNames by remember { mutableStateOf(readInboundNames()) }
+    DisposableEffect(inboundPrefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             inboundNames = readInboundNames()
         }
-        if (wideLayout) inboundPrefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { if (wideLayout) inboundPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        inboundPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { inboundPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     var verifiedNearby by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var permissionProofs by remember { mutableStateOf<Map<String, PeerPermissionObservation>>(emptyMap()) }
-    var legacyOffer by remember { mutableStateOf<Pair<TransferClient, String>?>(null) }
+    var legacyOffer by remember { mutableStateOf<Triple<TransferClient, String, Boolean>?>(null) }
+    var inboundHelp by rememberSaveable { mutableStateOf<String?>(null) }
+    val mutualPrefs = remember { context.getSharedPreferences("transfer-mutual-v1", Context.MODE_PRIVATE) }
+    // Same durable event that creates the outbound row removes its legacy
+    // receive-only duplicate. Listen even when an existing outgoing pin stays.
+    var consentRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(mutualPrefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> consentRevision++ }
+        mutualPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { mutualPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var resumeRevision by remember { mutableIntStateOf(0) }
     var foreground by remember { mutableStateOf(false) }
     var proofEpoch by remember { mutableLongStateOf(-1L) }
@@ -532,19 +542,21 @@ internal fun TransferPeerPanel(
     }
 
     fun selectPeer(name: String, endpoint: String?, expectedPin: String? = null, automaticKnown: Boolean = false,
-                   mutualIntent: Boolean = false) {
+                   mutualIntent: Boolean = false, explicitMutual: Boolean = false) {
         if (busy || session.preparingSelection || !session.queueLoaded || queue != null) return
         val intended = manager.selectedFiles().takeIf { it.isNotEmpty() && session.hasSendConsent(it) }
         runTransfer {
             val peer = if (automaticKnown && expectedPin != null) connectKnown(name, expectedPin, endpoint)
                 else connect(name, requireNotNull(endpoint), expectedPin = expectedPin, mutualIntent = mutualIntent)
-            sendConsented(peer, name, intended)
+            if (!explicitMutual) sendConsented(peer, name, intended)
             val pin = normalizeTransferPin(peer.pin)
             // Legacy upgrade is offered only after a deliberate device-row action,
             // never from discovery, automatic recovery, or a fresh native QR scan.
             if (automaticKnown && !mutualIntent && pin != null && peer.trusted &&
                 peer.supportsReciprocal && session.client === peer &&
-                TransferMutualConsent.canOffer(context.applicationContext, pin)) legacyOffer = peer to name
+                (if (explicitMutual) TransferMutualConsent.canRequest(context.applicationContext, pin)
+                 else TransferMutualConsent.canOffer(context.applicationContext, pin)))
+                legacyOffer = Triple(peer, name, explicitMutual)
         }
     }
     fun submitFiles(source: suspend () -> List<java.io.File>) {
@@ -630,6 +642,14 @@ internal fun TransferPeerPanel(
     var dismissPending by remember { mutableStateOf<TransferQueue?>(null) }
     val selectedPin = if (connected) normalizeTransferPin(currentPeer?.pin) else null
     val rows = transferDeviceRows(knownPins, verifiedNearby, observed, selectedPin, connectedName)
+    val inboundOnly = remember(inboundNames, knownPins, consentRevision) {
+        inboundNames.filterKeys { id -> TransferMutualConsent.migratedPin(context.applicationContext, id)
+            ?.let { it in knownPins.values } != true }
+    }
+    fun ready(pin: String, endpoint: String?): Boolean = endpoint != null && foreground &&
+        permissionProofs[endpoint]?.takeIf { it.fresh(pin, networkEpoch, resumeRevision) }
+            ?.proof == TransferPermissionProof.AUTHORIZED
+    val readyCount = rows.count { ready(it.pin, it.endpoint) }
     val unknownNearby = visible.filterNot { it.address in verifiedNearby ||
         (selectedPin != null && it.address == currentPeer?.base) }.distinctBy { it.address }
     val devices: @Composable () -> Unit = {
@@ -637,7 +657,7 @@ internal fun TransferPeerPanel(
         Column(Modifier.fillMaxWidth().testTag("transfer.devices"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Устройства", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                if (!wideLayout) Text("${rows.count { it.endpoint != null }} в сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (!wideLayout) Text("${readyCount} в сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium)
             }
             if (rows.isNotEmpty()) {
@@ -673,6 +693,7 @@ internal fun TransferPeerPanel(
                             }
                             Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
                                 .semantics { this.selected = selected }
+                                .testTag("transfer-device-$pin")
                                 .heightIn(min = if (wideLayout) 52.dp else 0.dp)
                                 .clickable(enabled = mayClick, role = Role.Button) {
                                     selectPeer(name, endpoint, pin, automaticKnown = true)
@@ -690,21 +711,37 @@ internal fun TransferPeerPanel(
                                 if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = "Выбранное устройство",
                                     tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
                             }
+                            // A refusal is durable for automatic offers, not a
+                            // permanent dead end. The explicit action connects
+                            // to the same pinned FULL peer but never sends files.
+                            val canAskAgain = remember(pin, selected, consentRevision) {
+                                selected && TransferMutualConsent.canRequest(context.applicationContext, pin) &&
+                                    !TransferMutualConsent.canOffer(context.applicationContext, pin)
+                            }
+                            if (canAskAgain) TextButton(
+                                enabled = mayClick,
+                                onClick = { selectPeer(name, endpoint, pin, automaticKnown = true, explicitMutual = true) },
+                                modifier = Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
+                                    .testTag("transfer.mutual.explicit"),
+                            ) { Text("Разрешить приём от этого устройства") }
                             if (index < rows.size - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
                         }
                     }
                 }
             }
-            if (wideLayout && inboundNames.isNotEmpty()) {
+            if (inboundOnly.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("Могут отправлять сюда", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    inboundNames.entries.sortedBy { it.value.lowercase(java.util.Locale.ROOT) }
+                    inboundOnly.entries.sortedBy { it.value.lowercase(java.util.Locale.ROOT) }
                         .forEach { (id, name) ->
                             key(id) {
-                                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .tvRemoteFocus(rowShape).testTag("transfer.inbound.device")
+                                    .clickable(enabled = canConnect, role = Role.Button) { inboundHelp = name }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp),
@@ -712,9 +749,11 @@ internal fun TransferPeerPanel(
                                     Column(Modifier.weight(1f)) {
                                         Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                             style = MaterialTheme.typography.bodyLarge)
-                                        Text("Разрешён приём", style = MaterialTheme.typography.labelMedium,
+                                        Text("Только приём · настроить отправку", style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
+                                    Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "Настроить отправку",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -808,7 +847,7 @@ internal fun TransferPeerPanel(
                         modifier = Modifier.weight(1f),
                         enabled = canConnect,
                         tag = "transfer.add.device",
-                        supporting = "${rows.count { it.endpoint != null }} в сети",
+                        supporting = "${readyCount} в сети",
                     ) { modifier, tint -> Icon(Icons.Filled.Add, null, modifier, tint = tint) }
                 }
                 operation()
@@ -838,12 +877,21 @@ internal fun TransferPeerPanel(
         } },
         confirmButton = { TextButton(onClick = { addOpen = false }, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") } },
     )
+    inboundHelp?.let { name ->
+        AlertDialog(
+            onDismissRequest = { inboundHelp = null },
+            title = { Text("Отправка на «$name»") },
+            text = { Text("На этом устройстве пока разрешён только приём. Откройте «Передачу» на «$name», выберите это устройство и нажмите «Разрешить приём». Повторно сканировать QR не нужно.") },
+            confirmButton = { TextButton(onClick = { inboundHelp = null }, modifier = Modifier.tvRemoteFocus()) { Text("Понятно") } },
+        )
+    }
     val offer = legacyOffer?.takeIf { (peer, _) ->
         session.client === peer && canConnect && foreground && !additionalOpen && !addOpen
     }
-    offer?.let { (peer, name) ->
+    offer?.let { (peer, name, explicit) ->
         val pin = normalizeTransferPin(peer.pin)
-        if (pin != null && TransferMutualConsent.canOffer(context.applicationContext, pin)) {
+        if (pin != null && (if (explicit) TransferMutualConsent.canRequest(context.applicationContext, pin)
+            else TransferMutualConsent.canOffer(context.applicationContext, pin))) {
             fun decline() {
                 if (session.client === peer) TransferMutualConsent.defer(context.applicationContext, pin)
                 legacyOffer = null

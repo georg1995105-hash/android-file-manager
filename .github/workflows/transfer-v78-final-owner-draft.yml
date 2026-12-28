@@ -1,0 +1,77 @@
+name: Transfer v78 final exact owner draft only (no OTA)
+on:
+  push:
+    branches: ['deliver/transfer-v78-final-owner-20261228']
+permissions:
+  contents: read
+  actions: read
+env:
+  TARGET: 2dda126d7e14ea617d401dce408176a84b3d6f36
+  CERT: d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7
+  STABLE_REF_SHA: 8b0149dbcc6eee65ad749295c62afea0ba99582c
+  SIGNED_RUN: '52282009123'
+  SIGNED_QA_SHA: 272f7f5cc6137f308e8786f9e9ed8b78d3f61caf
+  CANCEL_RUN: '52282553349'
+  CANCEL_QA_SHA: 268a7d3a0ff49aeace7ecc3bdaab440f1f2d491c
+jobs:
+  verified-owner-draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {contents: write, actions: read}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Gate exact final signed build and real cancellation proof
+        run: |
+          set -euo pipefail
+          for pair in "$SIGNED_RUN:$SIGNED_QA_SHA" "$CANCEL_RUN:$CANCEL_QA_SHA"; do
+            run=${pair%%:*}; sha=${pair#*:}
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha==$sha and .status=="completed" and .conclusion=="success"'
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-signed-candidate
+          run-id: 52282009123
+          github-token: ${{ github.token }}
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-signed-tv-proof
+          run-id: 52282009123
+          github-token: ${{ github.token }}
+          path: proof
+      - name: Publish only private owner-visible draft, retrieve same served bytes
+        run: |
+          set -euo pipefail
+          r="$GITHUB_REPOSITORY"; mkdir -p delivery-proof
+          test "$(gh api "repos/$r/git/ref/heads/apk-downloads" --jq .object.sha)" = "$STABLE_REF_SHA"
+          grep -Fx 'PASS exact signed .29 -> .30, same UID, media fixture unchanged' proof/overlay.txt
+          grep -Fx 'PASS signed actual TV9 direct selection X/delete, exact return and normal photo open/back' proof/result.txt
+          new=$(find candidate -type f -name personal-file-manager-0.13.30-release-vc78-universal.apk -print -quit)
+          digest=$(cat proof/new-sha256.txt)
+          echo "$digest  $new" | sha256sum -c
+          verify=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -1)
+          "$verify" verify --min-sdk-version 28 --print-certs "$new" | tee delivery-proof/signer.txt
+          grep -Fqi "$CERT" delivery-proof/signer.txt
+          short=${TARGET:0:8}
+          tag="manual-transfer-0.13.30-vc78-$short"
+          name="Peredacha-0.13.30-$short.apk"
+          cp "$new" "$name"
+          count=$(gh api "repos/$r/releases?per_page=100" | jq -er --arg t "$tag" '[.[]|select(.tag_name==$t)]|length')
+          if [ "$count" = 0 ]; then
+            gh release create "$tag" "$name" --repo "$r" --target "$TARGET" --draft --title 'Передача 0.13.30 · ручная проверка' --notes 'Полноэкранный выбор файлов ТВ/планшета, реальное управление выделением и удалением пультом, существующее безопасное встречное разрешение отправки. Подпись сохранена. OTA не опубликовано.'
+          elif [ "$count" != 1 ]; then exit 1; fi
+          release=$(gh api "repos/$r/releases?per_page=100" | jq -ce --arg t "$tag" --arg s "$TARGET" '[.[]|select(.draft==true and .target_commitish==$s and .tag_name==$t)]|if length==1 then .[0] else error("unverified draft") end')
+          asset=$(jq -ce --arg n "$name" --arg sha "sha256:$digest" '[.assets[]|select(.name==$n and .digest==$sha)]|if length==1 then .[0] else error("asset mismatch") end' <<<"$release")
+          id=$(jq -er .id <<<"$asset")
+          gh api -H 'Accept: application/octet-stream' "repos/$r/releases/assets/$id" > "$RUNNER_TEMP/served.apk"
+          echo "$digest  $RUNNER_TEMP/served.apk" | sha256sum -c
+          cmp "$name" "$RUNNER_TEMP/served.apk"
+          test "$(gh api "repos/$r/git/ref/heads/apk-downloads" --jq .object.sha)" = "$STABLE_REF_SHA"
+          jq -c --argjson asset "$asset" --arg stable "$STABLE_REF_SHA" '{release_id:.id,draft,target_commitish,tag_name,asset:($asset|{id,name,size,browser_download_url,digest}),stable_ref:$stable}' <<<"$release" | tee delivery-proof/manual-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transfer-v78-delivery-proof
+          path: delivery-proof/
+          retention-days: 10

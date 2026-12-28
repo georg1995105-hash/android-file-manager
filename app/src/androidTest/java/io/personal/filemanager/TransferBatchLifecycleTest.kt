@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** Real native TLS protocol and actual local receiver bytes; disposable app test fixtures only. */
 @RunWith(AndroidJUnit4::class)
@@ -130,7 +131,9 @@ class TransferBatchLifecycleTest {
             val source = File(root, "fixture.bin").apply { writeBytes(ByteArray(65537) { (it % 251).toByte() }) }
             val hash = fileHashes(source).first
             val target = File(root, "destination").apply { mkdirs() }
-            val destination = File(target, source.name)
+            // The ungrouped fixture deliberately publishes into an isolated UUID
+            // directory. The receiver returns the real committed file.
+            val published = AtomicReference<File?>()
             val receiver = IncomingTransfer(File(root, ".staging").toPath(), target.toPath(), source.name,
                 source.length(), hash, source.length())
             val key = "a".repeat(64)
@@ -175,7 +178,7 @@ class TransferBatchLifecycleTest {
                                 // the marker was actually readable before commit.
                                 val restored = TransferQueue.load(context, session)
                                 marker.set(restored?.uncertain?.singleOrNull()?.hash == hash && restored?.pending?.isEmpty() == true)
-                                receiver.finish()
+                                published.set(receiver.finish().toFile())
                                 commits.incrementAndGet()
                             }
                         }
@@ -210,14 +213,19 @@ class TransferBatchLifecycleTest {
                     assertEquals(0, commits.get())
                     assertEquals(1, queue.pending.size)
                     assertTrue(queue.uncertain.isEmpty())
-                    assertFalse(destination.exists())
+                    assertNull(published.get())
+                    assertTrue(target.walkTopDown().none { it.isFile })
                 } else {
                     withTimeout(90000) { queue.send(manager, client) }
                     assertEquals(1, commits.get())
                     assertTrue(marker.get())
                     assertTrue(queue.pending.isEmpty())
                     assertEquals(0, manager.state.value.shared)
-                    assertArrayEquals(source.readBytes(), destination.readBytes())
+                    val committed = requireNotNull(published.get()).canonicalFile
+                    assertEquals(target.canonicalFile, committed.parentFile?.parentFile)
+                    assertEquals(source.name, committed.name)
+                    assertEquals(listOf(committed), target.walkTopDown().filter { it.isFile }.map { it.canonicalFile }.toList())
+                    assertArrayEquals(source.readBytes(), committed.readBytes())
                     assertEquals(0, deletes.get())
                     if (mode == "reconciled") {
                         assertEquals(1, queue.confirmedCount)

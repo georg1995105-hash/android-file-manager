@@ -49,86 +49,141 @@ def back_to(name):
   if target(v.ui(),name) is not None:return
   v.key("BACK",.25)
  raise AssertionError("Back route failed "+name)
-def mode(choice):
+failures=[]
+def capture(name):
  root=v.ui()
- want="Вид: "+choice.lower()
- if target(root,want) is not None:return
- for old in ("Вид: список","Вид: сетка"):
-  if target(root,old) is not None:
-   open_(old);break
- else:raise AssertionError("No current file-view control")
- open_(choice)
- v.waitnode(want)
-def long_ok(name):
- reach(name);v.adb("shell","input","keyevent","--longpress","KEYCODE_DPAD_CENTER")
- v.waitnode("Выбрано: 1",5)
- say("HELD selected "+name)
-def assert_file(path,present):
- response=v.adb("shell","sh","-c","'if [ -f "+chr(34)+path+chr(34)+" ]; then echo EXISTS; else echo MISSING; fi'").strip()
- assert response==("EXISTS" if present else "MISSING"),(path,response,present)
-def test_storage_routes():
- back_to("nexus-storage-received")
- open_("nexus-storage-recent");v.waitnode("Недавние файлы");v.snapshot("recent-screen")
- say("PASS actual Recent route and Back")
- back_to("nexus-storage-received")
- open_("nexus-storage-memory");v.waitnode("Файлы устройства")
- names=("Загрузки","Недавние файлы","Фото","Видео","Аудио","Документы","Архивы","Приложения","Избранное","Заметки")
- for idx,name in enumerate(names):
-  open_(name);time.sleep(.4);v.waitnode(name,8)
-  assert target(v.ui(),"Файлы устройства") is None,"Local route not opened: "+name
-  v.snapshot("local-section-"+str(idx));say("PASS actual local section "+name)
-  v.key("BACK",.25);back_to("Файлы устройства")
- back_to("nexus-storage-received")
- say("PASS actual storage memory and all ten local section routes")
-def test_settings():
- back_to("hub-tab-SETTINGS");open_("hub-tab-SETTINGS")
- v.waitnode("Версия и обновления")
- open_("Версия и обновления");v.waitnode("Проверить обновления");reach("Проверить обновления")
- v.snapshot("ota-ui")
- # No install or publish. Stable feed check is read-only.
- v.key("DPAD_CENTER",.3);v.key("BACK",.3);back_to("Версия и обновления")
- say("PASS update screen reachable, read-only check, no OTA install")
- open_("Резервные копии");v.snapshot("backup-entry");v.key("BACK",.25);back_to("Версия и обновления")
- say("PASS backups screen entry (no export/import)")
- open_("nexus_settings_storage")
- for name in ("История передач","Анализ памяти","Корзина"):
-  open_(name);v.snapshot("settings-"+str(["История передач","Анализ памяти","Корзина"].index(name)))
-  v.key("BACK",.2);back_to("nexus_settings_storage")
- say("PASS settings storage, history, analyzer, bin and Back")
- open_("nexus_settings_security");open_("Личный сейф");v.snapshot("vault-setup-no-login")
- v.key("BACK",.2);back_to("nexus_settings_security")
- say("PASS vault entry (no credentials or setup)")
- open_("nexus_settings_appearance");v.waitnode("Цветовая тема")
- for label in ("Nexus Fluid","Obsidian · графит","Deep Ocean · тёмный петроль"):
-  open_("Цветовая тема");open_(label);v.waitnode("nexus_settings_appearance",8);v.waitnode(label,8);v.snapshot("theme-"+str(("Nexus Fluid","Obsidian · графит","Deep Ocean · тёмный петроль").index(label)))
-  say("PASS applied theme "+label)
- for name in ("Главная и размер плиток","Навигация и разделы"):
-  open_(name);v.snapshot("appearance-"+str(("Главная и размер плиток","Навигация и разделы").index(name)));v.key("BACK",.2);back_to("nexus_settings_appearance")
-  say("PASS appearance route "+name)
- open_("hub-tab-TRANSFER");v.waitnode("transfer.mode.send");v.waitnode("transfer.mode.receive")
- v.snapshot("transfer-after-theme")
+ (out/(name+".xml")).write_text(v.ET.tostring(root,encoding="unicode"))
+ v.snapshot(name)
+ return root
+def destination(title,absent=None):
+ end=time.monotonic()+15
+ while time.monotonic()<end:
+  root=v.ui()
+  if target(root,title) is not None and (absent is None or target(root,absent) is None):
+   return root
+  v.crashcheck("destination")
+  time.sleep(.25)
+ raise AssertionError("Destination not established: "+title)
+def storage():
+ back_to("hub-tab-STORAGE")
+ open_("hub-tab-STORAGE")
+ v.waitnode("nexus-storage-memory")
+def local_home():
+ if target(v.ui(),"home-content-list") is None:
+  storage();open_("nexus-storage-memory")
+ destination("Мои файлы","nexus-storage-memory")
+ v.waitnode("home-content-list")
+def settings(category):
+ back_to("hub-tab-SETTINGS")
+ open_("hub-tab-SETTINGS")
+ v.waitnode("nexus_settings_app")
+ open_("nexus_settings_"+category)
+def restore_root():
  v.adb("shell","am","force-stop",v.PKG);v.start()
- back_to("hub-tab-SETTINGS");open_("hub-tab-SETTINGS");open_("nexus_settings_appearance")
- v.waitnode("Deep Ocean · тёмный петроль",8)
- say("PASS selected theme survives process restart and transfer buttons remain accessible")
- root=v.ui()
- if target(root,"hub-tab-LINKS") is not None:
-  open_("hub-tab-LINKS");v.snapshot("links")
-  say("PASS Links tab")
- else:
-  open_("tv_links_visibility");v.waitnode("hub-tab-LINKS",8);open_("hub-tab-LINKS");v.snapshot("links-enabled");say("PASS optional TV Links route and toggle")
-  open_("hub-tab-SETTINGS");open_("nexus_settings_appearance");open_("tv_links_visibility")
-  assert target(v.ui(),"hub-tab-LINKS") is None
- open_("hub-tab-STORAGE");v.waitnode("nexus-storage-received")
- if target(v.ui(),"nexus-storage-cloud") is not None:
-  open_("nexus-storage-cloud");v.snapshot("drive-no-auth");v.key("BACK")
- say("PASS cloud screen route checked without external Google login")
+ v.waitnode("hub-tab-STORAGE")
+def stage(name,fn):
+ try:
+  fn();v.crashcheck(name);say("PASS "+name)
+ except Exception as e:
+  failures.append((name,str(e)))
+  say("FAIL "+name+": "+str(e))
+  try:capture("failure-"+name)
+  except Exception as diagnostic:say("diagnostic "+str(diagnostic))
+  restore_root()
+def local_file():
+ local_home()
+ open_("local-shortcut-FILES")
+ destination("Память","home-content-list")
+ # Use a real disposable file in Downloads. No user file or system settings touched.
+ open_("Download")
+ destination("Download","home-content-list")
+ v.waitnode("pfm-v78-settings-tv.txt")
+ capture("local-storage-file")
+ v.key("BACK",.25);destination("Память")
+ v.key("BACK",.25);local_home()
+def local_section(tag,title):
+ local_home()
+ open_("local-tile-"+tag);destination(title,"home-content-list")
+ if tag=="DOWNLOADS":v.waitnode("pfm-v78-settings-tv.txt")
+ capture("local-section-"+tag)
+ v.key("BACK",.25)
+ destination("Мои файлы")
+ v.waitnode("home-content-list")
+def update_screen():
+ settings("app");open_("Версия и обновления")
+ destination("Обновления","nexus_settings_app")
+ end=time.monotonic()+30
+ while time.monotonic()<end:
+  root=v.ui();btn=target(root,"Проверить обновления")
+  if btn is not None and btn.get("enabled")=="true":break
+  time.sleep(.5)
+ else:raise AssertionError("Read-only update check never enabled")
+ reach("Проверить обновления");v.key("DPAD_CENTER",.3)
+ end=time.monotonic()+30
+ while time.monotonic()<end:
+  root=v.ui();btn=target(root,"Проверить обновления")
+  if btn is not None and btn.get("enabled")=="true":break
+  time.sleep(.5)
+ else:raise AssertionError("Read-only update check did not finish")
+ capture("ota-ui")
+ say("OTA UI result labels: "+str([v.label(n) for n in root.iter("node") if v.label(n)])[:2000])
+ v.key("BACK",.25);v.waitnode("nexus_settings_app")
+def setting_route(category,name,title,artifact):
+ settings(category);open_(name);destination(title,"nexus_settings_app")
+ capture(artifact);v.key("BACK",.25);v.waitnode("nexus_settings_"+category)
+def themes():
+ settings("appearance");v.waitnode("Цветовая тема")
+ for label in ("Nexus Fluid","Obsidian · графит","Deep Ocean · тёмный петроль"):
+  open_("Цветовая тема");open_(label)
+  v.waitnode("nexus_settings_appearance",12);v.waitnode(label,12)
+  assert target(v.ui(),"Закрыть") is None,"Theme chooser remained visible"
+  capture("theme-"+str(("Nexus Fluid","Obsidian · графит","Deep Ocean · тёмный петроль").index(label)))
+  say("PASS actual selected theme "+label)
+ open_("hub-tab-TRANSFER");v.waitnode("transfer.mode.send");v.waitnode("transfer.mode.receive")
+ capture("transfer-after-theme")
+ restore_root()
+ settings("appearance");v.waitnode("Deep Ocean · тёмный петроль",12)
+ capture("theme-persisted")
+def links():
+ settings("appearance")
+ originally_visible=target(v.ui(),"hub-tab-LINKS") is not None
+ if not originally_visible:
+  open_("tv_links_visibility");v.waitnode("hub-tab-LINKS",12)
+ open_("hub-tab-LINKS");destination("Ссылки","nexus_settings_app");capture("links-entry")
+ if not originally_visible:
+  settings("appearance");open_("tv_links_visibility")
+  assert target(v.ui(),"hub-tab-LINKS") is None,"Links navigation not restored"
+def cloud():
+ storage();open_("nexus-storage-cloud");destination("Личное облако","nexus-storage-memory")
+ v.waitnode("Google Диск");capture("cloud-no-auth")
+ # Entry only; never submit credentials or authorize external accounts.
+ v.key("BACK",.25);v.waitnode("nexus-storage-memory")
 if __name__=="__main__":
  try:
   assert v.adb("shell","getprop","ro.build.version.sdk").strip()=="28"
-  v.adb("install","-g",os.environ["APK_PATH"]);v.adb("logcat","-c");v.start()
+  v.adb("install","-g",os.environ["APK_PATH"])
+  v.adb("shell","mkdir","-p","/sdcard/Download")
+  v.adb("shell","sh","-c","'printf qa-settings-disposable > /sdcard/Download/pfm-v78-settings-tv.txt'")
+  v.adb("logcat","-c");v.start()
   v.waitnode("nexus-storage-received")
-  test_storage_routes();test_settings();v.crashcheck("full")
+  stage("storage-local-physical-file-and-back",local_file)
+  for tag,title in (("DOWNLOADS","Загрузки"),("RECENT","Недавние файлы"),("PHOTOS","Фото"),("VIDEOS","Видео"),("AUDIO","Аудио"),("DOCUMENTS","Документы"),("ARCHIVES","Архивы"),("APPS","Приложения"),("FAVORITES","Избранное"),("NOTES","Заметки")):
+   stage("local-"+tag,lambda tag=tag,title=title:local_section(tag,title))
+  stage("ota-read-only-ui",update_screen)
+  for category,name,title,artifact in (
+   ("app","Резервные копии","Резервные копии","backup-entry"),
+   ("storage","История передач","История передач","history-entry"),
+   ("storage","Анализ памяти","Анализ памяти","analyzer-entry"),
+   ("storage","Корзина","Корзина","bin-entry"),
+   ("security","Личный сейф","Личный сейф","vault-entry"),
+   ("appearance","Главная и размер плиток","Иконки разделов","tiles-entry"),
+   ("appearance","Навигация и разделы","Настроить панель","tabs-entry")):
+   stage(artifact,lambda c=category,n=name,t=title,a=artifact:setting_route(c,n,t,a))
+  stage("theme-apply-and-persist",themes)
+  stage("links-entry-and-back",links)
+  stage("cloud-entry-no-external-auth",cloud)
+  v.crashcheck("full")
+  assert not failures,failures
   say("PASS signed TV9 storage/settings/local routes")
  finally:
   v.snapshot("final");(out/"logcat.txt").write_text(v.adb("logcat","-d","-t","5000",check=False))

@@ -172,11 +172,15 @@ def main():
         return json.loads(command(["gh", "api", "--method", "GET", url]))
 
     repo_id = api("")["id"]
-    run = api(f"actions/runs/{run_id}")
-    require(successful_run(run, repo_id, sha, CANDIDATE_BRANCH, ".github/workflows/android.yml"),
-            "Original signed build did not complete successfully on the pinned candidate SHA")
-    meta = api(f"actions/artifacts/{artifact_id}")
-    check_artifact(meta, repo_id, run_id, sha, artifact_id)
+    if version_code == 78:
+        from v78_provenance import verify
+        meta = verify(api, sha, run_id, artifact_id, digest)
+    else:
+        run = api(f"actions/runs/{run_id}")
+        require(successful_run(run, repo_id, sha, CANDIDATE_BRANCH, ".github/workflows/android.yml"),
+                "Original signed build did not complete successfully on the pinned candidate SHA")
+        meta = api(f"actions/artifacts/{artifact_id}")
+        check_artifact(meta, repo_id, run_id, sha, artifact_id)
     qa_run = verify_qa(api, repo_id, sha, tag)
     # Download by immutable numeric artifact id, not a mutable filename or 'latest'.
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as d:

@@ -1,0 +1,74 @@
+name: transfer-v78-picker-qa
+on:
+  push:
+    branches: ['qa/transfer-v78-picker']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-candidate-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin exact product and allow only picker QA overlay
+        run: |
+          set -euo pipefail
+          mkdir -p v78-picker-evidence
+          git diff --quiet 94add064acec3704f7224e8a791ab4962e86194f HEAD -- app/src/main app/build.gradle.kts
+          git diff --name-only 7ca1987729f5da7f11e765d051731af3abdbc231 94add064acec3704f7224e8a791ab4962e86194f > v78-picker-evidence/product-diff.txt
+          grep -Fxq 'app/src/main/java/io/personal/filemanager/ui/transfer/TransferStoragePanel.kt' v78-picker-evidence/product-diff.txt
+          echo 'old 7ca1987729f5da7f11e765d051731af3abdbc231; candidate 94add064acec3704f7224e8a791ab4962e86194f' | tee v78-picker-evidence/source.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-batch-tests-7ca1987729f5da7f11e765d051731af3abdbc231
+          run-id: 52177237511
+          github-token: ${{ github.token }}
+          path: exact-debug
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: pfm-debug-keystore-v1
+      - name: Restore original debug keystore
+        env:
+          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
+        run: bash tools/restore_debug_keystore.sh
+      - name: Build candidate and its companion once
+        run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+      - name: Exact A/B debug signing identity and KVM
+        run: |
+          set -euo pipefail
+          old=$(find "$PWD/exact-debug" -name app-universal-debug.apk -type f -print -quit)
+          new="$PWD/app/build/outputs/apk/debug/app-universal-debug.apk"
+          testapk="$PWD/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          bash tools/check_debug_signatures.sh "$old" "$testapk" "$new"
+          sha256sum "$old" "$new" "$testapk" | tee v78-picker-evidence/apk-digests.txt
+          printf 'OLD_APK=%s\nNEW_APK=%s\nTEST_APK=%s\n' "$old" "$new" "$testapk" >> "$GITHUB_ENV"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+      - name: TV9 remote actual folder and file navigation, same-install comparison
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          disk-size: 4096M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-tests/v78-picker-tv.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v78-picker-proof-${{ github.sha }}
+          path: v78-picker-evidence/
+          retention-days: 10

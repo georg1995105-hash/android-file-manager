@@ -1,0 +1,58 @@
+name: Transfer v78 exact integrated TV9 protocol and update acceptance
+on:
+  push:
+    branches: ['qa/transfer-v78-tv9-native-full']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tv-native-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin exact integrated source; reuse already compiled companion
+        run: git diff --quiet feafc2791b06937707b54769bf8b2b7310cf2aa2 HEAD -- app/src/main app/build.gradle.kts
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-integrated-debug-companion
+          run-id: 52273622435
+          github-token: ${{ github.token }}
+          path: exact-debug
+      - name: Shared APK identity and prepare hosted TV9 only
+        run: |
+          set -euo pipefail
+          mkdir -p v78-native-full-proof
+          old=$(find "$PWD/exact-debug" -name app-universal-debug.apk -type f -print -quit)
+          testapk=$(find "$PWD/exact-debug" -name app-debug-androidTest.apk -type f -print -quit)
+          src=$(find "$PWD/exact-debug" -name SOURCE_SHA.txt -type f -print -quit)
+          sums=$(find "$PWD/exact-debug" -name SHA256SUMS.txt -type f -print -quit)
+          grep -Fq 'feafc2791b06937707b54769bf8b2b7310cf2aa2' "$src"
+          (cd "$(dirname "$sums")" && sha256sum -c "$(basename "$sums")")
+          bash tools/check_debug_signatures.sh "$old" "$testapk"
+          sha256sum "$old" "$testapk" | tee v78-native-full-proof/apk-digests.txt
+          cp "$src" v78-native-full-proof/SOURCE_SHA.txt
+          printf 'APP_APK=%s\nTEST_APK=%s\n' "$old" "$testapk" >> "$GITHUB_ENV"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - name: Native TLS, browser receive, genuine batch cancel/retry/expiry/reconnect and local package confirmation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          disk-size: 4096M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-tests/v78-native-full-tv.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transfer-v78-native-full-tv-proof
+          path: v78-native-full-proof/
+          retention-days: 10

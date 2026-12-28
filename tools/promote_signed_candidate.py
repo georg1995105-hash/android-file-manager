@@ -34,14 +34,20 @@ def command(args):
     return p.stdout
 
 
-def marker_for_head(head, refs):
+def marker_for_head(head, refs, *, revision_pin=False):
     names = []
     for line in refs.splitlines():
         sha, tag = line.split("\t")
         if sha == head and tag.startswith("refs/tags/nexus-qa-"):
             names.append(tag.removeprefix("refs/tags/"))
     require(len(names) == 1, "Protected Nexus release requires exactly one QA pin on the exact source SHA")
-    match = MARKER.fullmatch(names[0])
+    name = names[0]
+    if revision_pin:
+        suffix = "-r" + head
+        require(bool(re.fullmatch(r"[a-f0-9]{40}",head)) and name.endswith(suffix),
+                "vc78 QA revision tag must contain the complete checked-out release SHA")
+        name = name[:-len(suffix)]
+    match = MARKER.fullmatch(name)
     require(match is not None, "Invalid QA pin format")
     return names[0], int(match[1]), int(match[2]), match[3]
 
@@ -164,7 +170,8 @@ def main():
             and command(["git", "rev-parse", "HEAD"]).decode().strip() == sha,
             "Checkout does not match the production push SHA")
     tag, run_id, artifact_id, digest = marker_for_head(
-        sha, command(["git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/nexus-qa-*"]).decode())
+        sha, command(["git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/nexus-qa-*"]).decode(),
+        revision_pin=(version_code == 78))
     repo = os.environ["GITHUB_REPOSITORY"]
 
     def api(path):
@@ -172,11 +179,15 @@ def main():
         return json.loads(command(["gh", "api", "--method", "GET", url]))
 
     repo_id = api("")["id"]
-    run = api(f"actions/runs/{run_id}")
-    require(successful_run(run, repo_id, sha, CANDIDATE_BRANCH, ".github/workflows/android.yml"),
-            "Original signed build did not complete successfully on the pinned candidate SHA")
-    meta = api(f"actions/artifacts/{artifact_id}")
-    check_artifact(meta, repo_id, run_id, sha, artifact_id)
+    if version_code == 78:
+        from v78_provenance import verify
+        meta = verify(api, sha, run_id, artifact_id, digest)
+    else:
+        run = api(f"actions/runs/{run_id}")
+        require(successful_run(run, repo_id, sha, CANDIDATE_BRANCH, ".github/workflows/android.yml"),
+                "Original signed build did not complete successfully on the pinned candidate SHA")
+        meta = api(f"actions/artifacts/{artifact_id}")
+        check_artifact(meta, repo_id, run_id, sha, artifact_id)
     qa_run = verify_qa(api, repo_id, sha, tag)
     # Download by immutable numeric artifact id, not a mutable filename or 'latest'.
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as d:

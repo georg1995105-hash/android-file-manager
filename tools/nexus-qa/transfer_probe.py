@@ -47,6 +47,11 @@ def wait_action(ctx, tag, attempts=14):
 def wait_receiver_ready_card(ctx, attempts=14):
     for _ in range(attempts):
         v = ctx["ui"]()
+        # TV retains a fixed service-status header when the idle action card is offscreen.
+        # Require the operational listener and two enabled transfer controls; the caller
+        # subsequently decodes the same QR again and sends actual bytes through it.
+        if ctx["tv"] and ctx.get("vc78", lambda:False)() and ctx["matches"](v,"@transfer.tv.header") and ctx["matches"](v,"Приём доступен") and all(ctx["matches"](v,k) for k in (RECEIVE_TAG,SEND_TAG)) and not any(ctx["matches"](v,k) for k in (QR,"Закрыть")):
+            return v
         if all(ctx["matches"](v, label) for label in (READY_TAG, ACTIVE, SHOW_QR, STOP)) and not ctx["matches"](v, QR):
             return v
         time.sleep(.35)
@@ -149,7 +154,8 @@ def capture_receiver(ctx, marker, v=None):
 
 def reopen_same_qr(ctx, endpoint, marker):
     wait_receiver_ready_card(ctx)
-    ctx["activate"](SHOW_QR)
+    card=ctx["ui"]()
+    ctx["activate"](RECEIVE_TAG if ctx["tv"] and ctx.get("vc78", lambda:False)() and not ctx["matches"](card,SHOW_QR) else SHOW_QR)
     v, _ = ctx["wait"](QR, attempts=10)
     assert decode_receiver_qr(ctx, marker, v) == endpoint, "Reopening QR changed the running receiver identity/ports"
     return close_receiver_modal(ctx)
@@ -367,6 +373,23 @@ def read_additional(ctx, endpoint, label):
     browser, port, pin, _ = endpoint
     ctx["activate"](MORE)
     v, _ = ctx["wait"]("Подключиться по адресу")
+    if ctx["tv"] and ctx.get("vc78", lambda:False)():
+        # Current accepted TV UX uses the QR itself for both endpoints and the certificate
+        # pin; deliberately does not render raw network addresses or a Copy button here.
+        # The real native/browser QR has already been decoded from the installed package.
+        assert browser.scheme=="http" and browser.hostname and browser.port and 1<=port<=65535 and port!=browser.port and re.fullmatch(r"[a-f0-9]{64}", pin)
+        for label in ("Подключиться по адресу","Папка приёма","Забыть устройства","Закрыть"):
+            assert len(ctx["matches"](v,label))==1, ("missing actual TV action",label)
+        text=[w for n in v.iter("node") for w in ctx["words"](n)]
+        assert not any(w=="Копировать" or "Адрес для браузера" in w or "Адрес для приложения" in w or re.search(r"https?://\d+\.",w) for w in text)
+        ctx["remote"]("Забыть устройства")
+        observed=ctx["ui"]()
+        focused=ctx["focus"](observed); controls=ctx["matches"](observed,"Забыть устройства")
+        assert focused is not None and len(controls)==1 and ctx["hit"](focused,ctx["target_for"](observed,controls[0]))
+        ctx["snap"]("tv-actual-connection-controls",observed)
+        ctx["activate"]("Закрыть")
+        wait_receiver_ready_card(ctx)
+        return
     if ctx["tv"]:
         # Anchor the actual focus graph at its top visible action. Never
         # activate it or inject focus; subsequent D-pad Down traverses rows.
@@ -505,6 +528,11 @@ def prove_direct_mobile_picker(ctx):
     import xml.etree.ElementTree as ET
     wait_action(ctx, SEND_TAG)
     ctx["activate"](SEND_TAG)
+    if ctx.get("vc78", lambda:False)():
+        v,_=ctx["wait"]("@transfer-source-local")
+        assert all(len(ctx["matches"](v,x))==1 for x in ("@transfer-source-local","@transfer-source-files","@transfer-source-gallery"))
+        ctx["snap"]("transfer-native-source-choices",v)
+        ctx["activate"]("@transfer-source-local")
     name = "transfer-direct-file-picker"
     for _ in range(14):
         try:
@@ -625,17 +653,42 @@ def verify_transfer(ctx):
         else:
             ctx["issues"].append("Node runtime absent; browser JS syntax check unavailable")
     history_contains(ctx, filename, endpoint)
-    ctx["activate"](MORE)
-    ctx["wait"]("Полученные файлы")
-    ctx["activate"]("Полученные файлы")
-    ctx["wait"](filename)
-    ctx["wait"](second_name)
-    ctx["snap"]("transfer-received")
-    ctx["key"](4)
+    if ctx.get("vc78", lambda:False)() and role!="phone":
+        # Large screens show up to three real received files on the root. The full
+        # inbox is a Storage shortcut, with an additional All action for >3 files.
+        for _ in range(18):
+            status=ctx["ui"]()
+            if ctx["matches"](status,filename) and ctx["matches"](status,second_name):break
+            if ctx["tv"]:
+                ctx["key"](20)
+            else:
+                areas=[n for n in status.iter("node") if n.get("scrollable")=="true" and ctx["visible"](n)]
+                if not areas:break
+                l,t,r,b=ctx["bounds"](max(areas,key=lambda n:ctx["bounds"](n)[3]-ctx["bounds"](n)[1]))
+                ctx["shell"]("input","swipe",(l+r)//2,int(t+(b-t)*.78),(l+r)//2,int(t+(b-t)*.31),300)
+        ctx["wait"](filename);ctx["wait"](second_name)
+        ctx["snap"]("transfer-received-preview")
+        ctx["nav"]("Хранилище")
+        ctx["activate"]("@nexus-storage-received")
+        ctx["wait"](filename);ctx["wait"](second_name)
+        ctx["snap"]("transfer-received-full-browser")
+        ctx["key"](4);ctx["wait"]("@hub-tab-STORAGE")
+        ctx["nav"]("Передача")
+    else:
+        ctx["activate"](MORE)
+        ctx["wait"]("Полученные файлы")
+        ctx["activate"]("Полученные файлы")
+        ctx["wait"](filename)
+        ctx["wait"](second_name)
+        ctx["snap"]("transfer-received")
+        ctx["key"](4)
     wait_action(ctx, SEND_TAG)
     if ctx["tv"]:
         # Security details and both URLs were checked in read_additional above.
         # Receive folder settings are still functional (new compact shortcut).
+        if ctx.get("vc78", lambda:False)():
+            ctx["activate"](MORE)
+            ctx["wait"]("Папка приёма")
         ctx["activate"]("Папка приёма")
         ctx["wait"]("Папка приёма")
         ctx["snap"]("transfer-folder-dialog")
@@ -649,9 +702,16 @@ def verify_transfer(ctx):
         for part in relative.parts[:-1]:
             ctx["activate"]("Папка · " + part)
         ctx["activate"](filename)
-        ctx["wait"]("✓ " + filename)
-        ctx["snap"]("transfer-file-selected")
-        ctx["activate"]("Выбрать (1)")
+        if ctx.get("vc78", lambda:False)():
+            selected,_=ctx["wait"]("Выбрать (1)")
+            rows=[n for n in selected.iter("node") if "transfer-picker-row-" in n.get("resource-id","") and n.get("resource-id","").endswith("/"+filename)]
+            assert len(rows)==1 and rows[0].get("selected")=="true" and ctx["matches"](rows[0],filename) and ctx["matches"](rows[0],"✓"), "Original selected file and mark must be in the same actual row"
+            ctx["snap"]("transfer-file-selected",selected)
+            ctx["activate"]("@transfer-picker-confirm")
+        else:
+            ctx["wait"]("✓ " + filename)
+            ctx["snap"]("transfer-file-selected")
+            ctx["activate"]("Выбрать (1)")
         v, _ = ctx["wait"]("Выберите получателя · 1", attempts=12)
         assert ctx["matches"](v, PENDING_PEER) and ctx["matches"](v, "@transfer.add.device")
         ctx["snap"]("transfer-ready-to-send", v)
@@ -670,7 +730,8 @@ def verify_transfer(ctx):
         wait_receiver_ready_card(ctx)
         # Exercise the actual modal Stop action as distinct from the ordinary
         # readiness-card Stop used on phone/tablet and native reconnect.
-        ctx["activate"](SHOW_QR)
+        card=ctx["ui"]()
+        ctx["activate"](RECEIVE_TAG if ctx.get("vc78", lambda:False)() and not ctx["matches"](card,SHOW_QR) else SHOW_QR)
         ctx["wait"](QR)
     stopped = stop_receiver(ctx, endpoint)
     ctx["snap"]("transfer-disabled", stopped)

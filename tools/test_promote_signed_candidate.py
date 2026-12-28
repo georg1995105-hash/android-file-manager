@@ -196,6 +196,25 @@ class PromotionTests(unittest.TestCase):
                     validate_archive(archive,root/f"wrong-{code}",digest,cert,lambda _:identity,version_code=other,version_name=PROTECTED_RELEASES[other])
                 self.assertFalse((root/f"wrong-{code}").exists())
 
+    def test_v78_revision_marker_requires_exact_head_and_keeps_old_grammar(self):
+        old = f"nexus-qa-1-2-{self.digest}"
+        new = old + "-r" + self.head
+        row = lambda name: self.head + "\trefs/tags/" + name
+        self.assertEqual(marker_for_head(self.head,row(new),revision_pin=True),(new,1,2,self.digest))
+        for bad in [old,old+"-r"+"0"*40,new+"x"]:
+            with self.assertRaises(ValueError):
+                marker_for_head(self.head,row(bad),revision_pin=True)
+        with self.assertRaises(ValueError):
+            marker_for_head(self.head,row(new))
+        with self.assertRaises(ValueError):
+            marker_for_head(self.head,row(old)+"\n"+row(new),revision_pin=True)
+
+    def test_v78_rejects_wrong_pins_before_github_access(self):
+        import v78_provenance as v
+        for run, art, digest in [(v.RUN+1,v.ARTIFACT,v.DIGEST),(v.RUN,v.ARTIFACT+1,v.DIGEST),(v.RUN,v.ARTIFACT,"0"*64)]:
+            with self.assertRaisesRegex(ValueError,"Unexpected vc78 producer or bytes"):
+                v.verify(lambda _: self.fail("untrusted producer reached API"),self.head,run,art,digest)
+
     def test_candidate_archive_version_is_pinned_to_checkout_not_manifest(self):
         file=Path(__file__).resolve().parent/"nexus-qa"/"candidate.py"
         spec=importlib.util.spec_from_file_location("nexus_candidate_unit",file)
@@ -217,7 +236,7 @@ class PromotionTests(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         probe.extract_candidate(src,root/f"bad-{code}.apk",digest)
                     inspect.assert_not_called()
-        self.assertEqual(probe.checkout_identity(),(77,"0.13.29"))
+        self.assertEqual(probe.checkout_identity(),(78,"0.13.30"))
 
 
 if __name__ == "__main__":

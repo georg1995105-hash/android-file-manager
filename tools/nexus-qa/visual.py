@@ -28,7 +28,12 @@ def _non_tv_ui():
 _tv_api = None
 
 def ui():
-    if not tv: return _non_tv_ui()
+    if not tv:
+        if not a.seed_vc67:
+            return _non_tv_ui()
+        # A stale shared XML dump can report the previous tab under a new modal.
+        v=fresh_launch_ui()
+        return fresh_launch_ui() if legacy_update_later(v) else v
     global _tv_api
     if _tv_api is None:
         _tv_api = shell("getprop", "ro.build.version.sdk")
@@ -316,6 +321,49 @@ def observe_startup_field(kind):
         if records:break
     return raw,records,observations
 
+def legacy_update_later(v):
+    # Only the genuine update offer from the locked old app/known target on the disposable phone.
+    if not a.seed_vc67:
+        return False
+    nodes=[n for n in v.iter("node") if visible(n)]
+    if not nodes or any(n.get("package")!=pkg for n in nodes):
+        return False
+    labels=("Обновление «Передача»","Доступна новая версия: 0.13.28","Позже","Обновить")
+    hitlist=[matches(v,label) for label in labels]
+    if not all(len(group)==1 for group in hitlist):
+        return False
+    choice=unit(v,hitlist[2][0],lambda n: n.get("clickable")=="true" and n.get("enabled")=="true" and visible(n))
+    if choice.get("clickable")!="true" or choice.get("package")!=pkg:
+        raise AssertionError("Legacy update offer has no actionable Later control")
+    # Identity of the other action must be distinct; never invoke update.
+    other=unit(v,hitlist[3][0],lambda n:n.get("clickable")=="true" and visible(n))
+    if not visible(choice) or bounds(choice)==bounds(other):
+        raise AssertionError("Ambiguous legacy update buttons")
+    idx=len(list(out.glob("vc67-ota-later-*.xml")))
+    if idx>=8:
+        raise AssertionError("Unexpected repeated old-app update offer")
+    prefix=out/f"vc67-ota-later-{idx}"
+    ET.ElementTree(v).write(prefix.with_suffix(".xml"),encoding="utf-8",xml_declaration=True)
+    prefix.with_suffix(".png").write_bytes(capture_png())
+    shell("input","tap",*center(choice))
+    for _ in range(5):
+        fresh=fresh_launch_ui()
+        if not matches(fresh,labels[0]) and any(n.get("package")==pkg for n in fresh.iter("node")):
+            return True
+        time.sleep(.25)
+    raise AssertionError("Old-app update prompt did not dismiss via real Later button")
+
+def legacy_tab(v,name):
+    nodes=[n for n in v.iter("node") if visible(n) and n.get("package")==pkg]
+    if not nodes:return None
+    h=max(bounds(n)[3] for n in nodes)
+    labels=[n for n in nodes if name in words(n) and center(n)[1]>=h*.7]
+    buttons=[]
+    for n in labels:
+        target=unit(v,n,lambda e:(e.get("clickable")=="true" or e.get("selected")=="true") and e.get("enabled")=="true" and visible(e))
+        if (target.get("clickable")=="true" or target.get("selected")=="true") and all(bounds(q)!=bounds(target) for q in buttons):buttons.append(target)
+    return buttons[0] if len(buttons)==1 else None
+
 def legacy_vc67_root(root):
     # This pinned old APK genuinely has no hub resource tags. Its fresh
     # UIAutomator *active window* must be exclusively the old app and show
@@ -366,6 +414,7 @@ def launch():
     while time.monotonic()<deadline:
         try:
             v=fresh_launch_ui()
+            if legacy_update_later(v):continue
             resumed_text,resumed_records,resumed_observations=observe_startup_field("resumed")
             focus_records=_startup_records(resumed_text,"focus")
             if focus_records:
@@ -452,8 +501,25 @@ def nav(name):
     if matches(v,tag):return activate(tag)
     if not a.seed_vc67:raise AssertionError("Missing addressable root tab in tested release: "+tag)
     # Legacy phone (vc67) has an untagged touch bar; pick the clickable label at the bottom, not a homonymous heading.
-    nodes=matches(v,name);assert nodes
-    n=max(nodes,key=lambda n:center(n)[1]);shell("input","tap",*center(n));time.sleep(.4)
+    for attempt in range(3):
+        v=ui()
+        tab=legacy_tab(v,name)
+        if tab is None:raise AssertionError("Missing or ambiguous genuine old root tab: "+name)
+        if tab.get("selected")!="true":
+            shell("input","tap",*center(tab))
+        for _ in range(4):
+            observed=ui()
+            active=legacy_tab(observed,name)
+            if active is not None and active.get("selected")=="true":
+                return
+            time.sleep(.2)
+    raise AssertionError("Real legacy tab did not become selected: "+name)
+def vc78():
+    if a.seed_vc67:
+        return False
+    from candidate import checkout_identity
+    return checkout_identity()==(78,"0.13.30")
+
 def exact_home_action(v,tag,label):
     nodes=matches(v,"@"+tag);labels=matches(v,label)
     assert len(nodes)==1 and len(labels)==1,("missing or duplicate Home action",tag,label)
@@ -521,6 +587,9 @@ def home_view():
         else:assert t>=max(c[3] for c in controls),("Home action under top navigation",rect)
     def disjoint(one,two):
         return one[2]<=two[0]+1 or two[2]<=one[0]+1 or one[3]<=two[1]+1 or two[3]<=one[1]+1
+    large_v78 = vc78() and a.role!="phone"
+    if large_v78:
+        home_actions["nexus-storage-recent"]=exact_home_action(v,"nexus-storage-recent","Недавние файлы")
     boxes=list(home_actions.values())
     assert all(disjoint(one,two) for i,one in enumerate(boxes) for two in boxes[i+1:]),"Home actions overlap"
     mem=home_actions["nexus-storage-memory"]
@@ -538,7 +607,12 @@ def home_view():
     if not normal or width_dp<632:assert not right_lane,("narrow/large text must not use wide lane",width_dp,scale)
     if right_lane:
         assert abs(receive[0]-send[0])<=2 and abs(receive[2]-send[2])<=2 and receive[3]<=send[1]+1
-        assert abs(mem[1]-receive[1])<=2 and abs(mem[3]-send[3])<=2,("pair lane not aligned to memory hero",home_actions)
+        if large_v78:
+            last=home_actions["nexus-storage-recent"]; cloud=home_actions["nexus-storage-cloud"]; inbox=home_actions["nexus-storage-received"]
+            assert abs(mem[1]-receive[1])<=2 and abs(max(mem[3],cloud[3],inbox[3])-last[3])<=3,("three-action lane not aligned to whole left block",home_actions)
+            assert abs(receive[0]-last[0])<=2 and abs(receive[2]-last[2])<=2 and send[3]<last[1] and abs((last[3]-last[1])-(send[3]-send[1]))<=3,("three equal independent visible actions",home_actions)
+        else:
+            assert abs(mem[1]-receive[1])<=2 and abs(mem[3]-send[3])<=2,("pair lane not aligned to memory hero",home_actions)
         assert abs((receive[3]-receive[1])-(send[3]-send[1]))<=2,("right-lane actions unequal",home_actions)
         pair_layout="right-lane"
     else:
@@ -569,7 +643,7 @@ def nested_storage():
     destinations=(
         ("@nexus-storage-memory","local-files",("@home-content-list","Мои файлы","Внутренняя память")),
         ("@nexus-storage-cloud","personal-cloud",("Личное облако","Google Диск")),
-        ("Все недавние файлы","recent-files",("Недавние файлы","~14 дней •")),
+        ("@nexus-storage-recent" if vc78() and a.role!="phone" else "Все недавние файлы","recent-files",("Недавние файлы","~14 дней •")),
     )
     for label,marker,anchors in destinations:
         launch();activate(label);v=wait_destination(anchors)

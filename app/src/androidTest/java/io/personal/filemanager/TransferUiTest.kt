@@ -1,6 +1,9 @@
 package io.personal.filemanager
 
 import android.content.Intent
+import android.view.KeyEvent
+import androidx.lifecycle.Lifecycle
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -80,7 +83,10 @@ class TransferUiTest {
                 result.substringAfter("\r\n\r\n")
             }
         }
+        fun stage(name:String){android.util.Log.i("TVLifecycleProof","stage=$name")}
+        var phase="receiving"
         try {
+            stage(phase)
             val pair=org.json.JSONObject(request("POST","/pair","""{"name":"TV receive acceptance"}""".toByteArray())).getString("id")
             assertTrue(org.json.JSONObject(request("GET","/pair/$pair")).isNull("token"))
             manager.approve(pair,true)
@@ -102,20 +108,71 @@ class TransferUiTest {
             payloads.drop(1).forEach { (name,_) ->
                 rule.onNodeWithTag("transfer.received."+java.io.File(manager.receivedDirectory,name).canonicalPath).assertExists()
             }
+            phase="opening-full-browser";stage(phase)
             val more=rule.onNodeWithTag("transfer.received.all")
             more.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
-            more.performKeyInput { pressKey(Key.DirectionCenter) }
-            val older=rule.onNodeWithTag("transfer.received.full."+first.canonicalPath)
-            if (!older.isDisplayed()) older.performScrollTo()
+            // Inject the real D-pad event instead of Compose's clock-controlled key queue.
+            more.assertIsFocused()
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            phase="waiting-full-browser";stage(phase)
+            // Since v76 "Все файлы" enters the actual BrowserScreen; the
+            // old modal and its full.* test tags were intentionally removed.
+            // Wait for this live route, not a stale dialog or a timing sleep.
+            rule.waitText("Файлы с ваших устройств",15000)
+            phase="locating-older-file-in-real-browser";stage(phase)
+            val actualRow=hasTestTag("local-file-row-"+first.name) or hasContentDescription(first.name)
+            rule.waitUntil(15000){rule.onAllNodes(actualRow).fetchSemanticsNodes().isNotEmpty()}
+            val older=rule.onAllNodes(actualRow).onFirst()
+            if(!older.isDisplayed()) older.performScrollTo()
             older.assertIsDisplayed()
-            rule.remoteCenter("Закрыть")
+            phase="returning-from-browser";stage(phase)
+            val inst=InstrumentationRegistry.getInstrumentation()
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(15000){rule.onAllNodesWithTag("transfer.received.all").fetchSemanticsNodes().isNotEmpty()}
+            rule.waitForIdle()
+            phase="opening-real-received-media";stage(phase)
             val last=java.io.File(manager.receivedDirectory,payloads.last().first)
             val card=rule.onNodeWithTag("transfer.received."+last.canonicalPath)
             card.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
-            card.performKeyInput { pressKey(Key.DirectionCenter) }
-            rule.onNodeWithTag("tv-media-surface").assertExists()
-            rule.back()
-            rule.onNodeWithTag("transfer.received."+last.canonicalPath).assertExists()
+            card.assertIsFocused()
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            rule.waitUntil(15000){rule.onAllNodesWithTag("tv-media-surface").fetchSemanticsNodes().isNotEmpty()}
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(15000){rule.onAllNodesWithTag("transfer.received."+last.canonicalPath).fetchSemanticsNodes().isNotEmpty()}
+
+            // Physical TV input may Back out during a transition. A second
+            // real device lifecycle test goes to stopped/resumed during entry.
+            // Do not leave a newly-created NavBackStackEntry unobserved, which
+            // was the obsolete test's failure/teardown sequence.
+            fun focusMore() {
+                val control=rule.onNodeWithTag("transfer.received.all")
+                if(!control.isDisplayed())control.performScrollTo()
+                control.performSemanticsAction(SemanticsActions.RequestFocus)
+                control.assertIsFocused()
+            }
+            phase="real-immediate-back";stage(phase)
+            repeat(3) {
+                rule.waitForIdle()
+                focusMore()
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                rule.waitUntil(15000){runCatching{rule.onNodeWithTag("transfer.received.all").isDisplayed()}.getOrDefault(false)}
+            }
+            rule.waitForIdle()
+            phase="stop-resume-before-enter-settles";stage(phase)
+            focusMore()
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            rule.waitText("Файлы с ваших устройств",15000)
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(15000){runCatching{rule.onNodeWithTag("transfer.received.all").isDisplayed()}.getOrDefault(false)}
+            android.util.Log.i("TVLifecycleProof","Actual received browser and media, immediate Back x3, stop/resume during browser entry, no lost files")
+        } catch(failure:Throwable) {
+            // Preserve the actual failing assertion before ActivityScenarioRule.after
+            // can mask it with the AndroidX lifecycle exception.
+            android.util.Log.e("TVLifecycleProof","original failure stage=$phase",failure)
+            throw failure
         } finally {
             app.stopService(Intent(app, io.personal.filemanager.data.transfer.TransferService::class.java))
             manager.stop()

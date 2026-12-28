@@ -1,0 +1,85 @@
+name: Transfer exact .30 original UI failure diagnostic
+on:
+  push:
+    branches: [qa/transfer-v78-native-ui-diagnostic]
+    paths: ['.github/workflows/transfer-v78-native-failures.yml','tools/transfer-tests/v78-native-ui-diagnostic.sh','app/src/androidTest/java/io/personal/filemanager/TransferBatchLifecycleTest.kt','app/src/androidTest/java/io/personal/filemanager/TransferUiTest.kt']
+permissions:
+  contents: read
+  actions: read
+env:
+  OLD_SHA: 7ca1987729f5da7f11e765d051731af3abdbc231
+  TARGET: feafc2791b06937707b54769bf8b2b7310cf2aa2
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Pin both immutable prior app APK artifacts, no application rebuild
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git diff --quiet "$TARGET" HEAD -- app/src/main app/build.gradle.kts
+          mkdir -p "$RUNNER_TEMP/exact-ab"
+          repo="$GITHUB_REPOSITORY"
+          for entry in "new:18042410172:52273622435:f6f341d7aa6f27af4107d21930ee17d69913b9b1"; do
+            IFS=: read -r label artifact run sha <<< "$entry"
+            gh api "repos/$repo/actions/artifacts/$artifact" > "$RUNNER_TEMP/exact-ab/$label.meta.json"
+            jq -e --arg sha "$sha" --argjson run "$run" '.workflow_run.head_sha==$sha and .workflow_run.id==$run and .expired==false and (.digest|length>0)' "$RUNNER_TEMP/exact-ab/$label.meta.json" >/dev/null
+            gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/exact-ab/$label.zip"
+            digest=$(jq -er .digest "$RUNNER_TEMP/exact-ab/$label.meta.json")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/exact-ab/$label.zip" | sha256sum -c -
+            python3 - "$RUNNER_TEMP/exact-ab/$label.zip" "$RUNNER_TEMP/exact-ab/$label.apk" "$label" "$TARGET" <<'PY'
+          import zipfile,pathlib,sys
+          archive,out,label,source=sys.argv[1:]
+          with zipfile.ZipFile(archive) as z:
+              members=[i for i in z.infolist() if pathlib.Path(i.filename).name=="app-universal-debug.apk"]
+              assert len(members)==1 and 0<members[0].file_size<100_000_000
+              if label=="new":
+                  n=[i for i in z.infolist() if pathlib.Path(i.filename).name=="SOURCE_SHA.txt"]
+                  assert len(n)==1 and z.read(n[0]).decode().strip()==source
+              pathlib.Path(out).write_bytes(z.read(members[0]))
+          PY
+          done
+      - name: Compile only the updated test companion, original CI debug signing
+        env:
+          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          bash tools/restore_debug_keystore.sh
+          ./gradlew --no-daemon assembleDebugAndroidTest
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$RUNNER_TEMP/exact-ab/test.apk"
+          bash tools/check_debug_signatures.sh "$RUNNER_TEMP/exact-ab/new.apk" "$RUNNER_TEMP/exact-ab/test.apk"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          mkdir -p native-failure-evidence
+          sha256sum "$RUNNER_TEMP/exact-ab/"*.apk > native-failure-evidence/artifact-hashes.txt
+      - name: Real TV9 only remaining received UI and lifecycle diagnostic
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 28
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          disk-size: 4G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-tests/v78-native-failures.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: transfer-v78-original-ui-diagnostic
+          path: native-failure-evidence/
+          retention-days: 7
+          if-no-files-found: warn

@@ -60,6 +60,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -500,6 +501,115 @@ private fun Modifier.dragSelectFilesInGrid(
  * Полноценный список файлов: открытие, долгое нажатие — выбор, меню действий, сведения,
  * панель выбора внизу (зона большого пальца) с «Поделиться».
  */
+/** TV selection has explicit routes from edge cells and a stable return
+ * address. No user operation is invoked just by moving focus. */
+@Stable
+class TvSelectionFocus internal constructor() {
+    val cancel = FocusRequester()
+    val all = FocusRequester()
+    val copy = FocusRequester()
+    val move = FocusRequester()
+    val delete = FocusRequester()
+    val more = FocusRequester()
+    private val cells = LinkedHashMap<String, FocusRequester>()
+    private var returnPath: String? = null
+    private var pendingReturn = false
+
+    fun bind(path: String, requester: FocusRequester) { cells[path] = requester }
+    fun unbind(path: String, requester: FocusRequester) {
+        if (cells[path] === requester) cells.remove(path)
+    }
+    fun cellFocused(path: String) {
+        returnPath = path
+        pendingReturn = false
+    }
+    private fun focus(requester: FocusRequester): Boolean =
+        runCatching { requester.requestFocus() }.getOrDefault(false)
+    fun go(path: String, requester: FocusRequester): Boolean {
+        returnPath = path
+        pendingReturn = true
+        if (!focus(requester)) { pendingReturn = false; return false }
+        return true
+    }
+    fun restore() {
+        val path = returnPath
+        pendingReturn = false
+        if (path != null && cells[path]?.let(::focus) == true) return
+        cells.values.toList().firstOrNull { focus(it) }
+    }
+    fun restoreAfterSelection() { if (pendingReturn) restore() }
+
+    // All toolbar functions remain reachable: Cancel/All on the first row,
+    // copy/move/delete/more on the second. Up from any button returns to the
+    // file which gave focus to the panel, not the first file in the catalog.
+    fun button(requester: FocusRequester): Modifier = Modifier
+        .focusRequester(requester)
+        .onFocusChanged { if (it.isFocused) pendingReturn = true }
+        .onPreviewKeyEvent { key ->
+            val event = key.nativeKeyEvent
+            val target = when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> when (requester) {
+                    cancel -> null
+                    all -> cancel
+                    copy -> cancel
+                    move -> copy
+                    delete -> move
+                    more -> delete
+                    else -> return@onPreviewKeyEvent false
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> when (requester) {
+                    cancel -> all
+                    all -> null
+                    copy -> move
+                    move -> delete
+                    delete -> more
+                    more -> null
+                    else -> return@onPreviewKeyEvent false
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> when (requester) {
+                    cancel -> copy
+                    all -> more
+                    else -> null
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> null
+                else -> return@onPreviewKeyEvent false
+            }
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (target == null) restore() else focus(target)
+            }
+            true
+        }
+}
+
+@Composable
+private fun Modifier.tvSelectionCell(
+    remote: TvSelectionFocus?, path: String, active: Boolean, leftEdge: Boolean,
+    rightEdge: Boolean, bottomEdge: Boolean,
+): Modifier {
+    if (remote == null) return this
+    val requester = remember(path) { FocusRequester() }
+    DisposableEffect(remote, path, requester) {
+        remote.bind(path, requester)
+        onDispose { remote.unbind(path, requester) }
+    }
+    return focusRequester(requester).onFocusChanged {
+        if (it.isFocused) remote.cellFocused(path)
+    }.onPreviewKeyEvent { key ->
+        if (!active) return@onPreviewKeyEvent false
+        val e = key.nativeKeyEvent
+        val target = when {
+            e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT && leftEdge -> remote.cancel
+            e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT && rightEdge -> remote.delete
+            e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN && bottomEdge -> remote.delete
+            e.keyCode == android.view.KeyEvent.KEYCODE_MENU -> remote.delete
+            else -> return@onPreviewKeyEvent false
+        }
+        if (e.action == android.view.KeyEvent.ACTION_DOWN && e.repeatCount == 0)
+            remote.go(path, target)
+        true
+    }
+}
+
 @Composable
 fun FileListPane(
     entries: List<FileEntry>,
@@ -521,6 +631,10 @@ fun FileListPane(
     val visiblePaths = remember(pathKeys) { pathKeys.toSet() }
     val visibleSelection = selection.paths.intersect(visiblePaths)
     val selectionMode = visibleSelection.isNotEmpty()
+    val remoteSelection = if (tvUi) remember { TvSelectionFocus() } else null
+    LaunchedEffect(selectionMode) {
+        if (!selectionMode && remoteSelection != null) { withFrameNanos { }; remoteSelection.restoreAfterSelection() }
+    }
     val density = androidx.compose.ui.platform.LocalDensity.current
     var selectionBarHeightPx by remember { mutableStateOf(0) }
     // Measure the actual outer overlay (its margin, card and remaining navigation
@@ -528,7 +642,10 @@ fun FileListPane(
     val selectionClearance = if (selectionMode) with(density) { selectionBarHeightPx.toDp() } else 0.dp
     val open: (FileEntry) -> Unit = onOpen ?: { navigator.openFile(it, files) }
     // «Назад» в режиме выбора снимает выбор, а не уходит с экрана.
-    BackHandler(enabled = selectionMode) { selection.clear() }
+    BackHandler(enabled = selectionMode) {
+        remoteSelection?.restore()
+        selection.clear()
+    }
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
     var detailsFor by remember { mutableStateOf<FileEntry?>(null) }
     val listState = rememberLazyListState(initialPosition.index.coerceAtMost(entries.lastIndex.coerceAtLeast(0)), initialPosition.offset)
@@ -561,8 +678,10 @@ fun FileListPane(
                     onMenu = { menuFor = entry },
                     onDelete = if (tvUi) ({ fileOps.delete(listOf(entry)) }) else null,
                     largeTvRow = tvUi,
-                    modifier = if (firstVisibleFocus != null && entry.path == navigationPath)
-                        Modifier.focusRequester(firstVisibleFocus) else Modifier,
+                    modifier = (if (firstVisibleFocus != null && entry.path == navigationPath)
+                        Modifier.focusRequester(firstVisibleFocus) else Modifier)
+                        .tvSelectionCell(remoteSelection, entry.path, selectionMode, true, true,
+                            entry.path == pathKeys.lastOrNull()),
                 )
                 // Ненавязчивая граница вместо отдельных тяжёлых карточек для каждой строки.
                 HorizontalDivider(
@@ -576,7 +695,7 @@ fun FileListPane(
             selection = selection,
             entries = entries,
             modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { selectionBarHeightPx = it.height },
-            onAllActions = { menuFor = it },
+            onAllActions = { menuFor = it }, remote = remoteSelection,
         )
     }
 
@@ -620,6 +739,10 @@ fun FileGridPane(
     val visiblePaths = remember(pathKeys) { pathKeys.toSet() }
     val visibleSelection = selection.paths.intersect(visiblePaths)
     val selectionMode = visibleSelection.isNotEmpty()
+    val remoteSelection = if (tvUi) remember { TvSelectionFocus() } else null
+    LaunchedEffect(selectionMode) {
+        if (!selectionMode && remoteSelection != null) { withFrameNanos { }; remoteSelection.restoreAfterSelection() }
+    }
     val density = androidx.compose.ui.platform.LocalDensity.current
     var selectionBarHeightPx by remember { mutableStateOf(0) }
     // Measure the actual outer overlay (its margin, card and remaining navigation
@@ -636,7 +759,10 @@ fun FileGridPane(
         DisposableEffect(gridState) { onDispose { onScrollPosition(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset) } }
         LaunchedEffect(gridState) { snapshotFlow { if (gridState.isScrollInProgress) null else gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }.filterNotNull().distinctUntilChanged().collect { onScrollPosition(it.first, it.second) } }
     }
-    BackHandler(enabled = selectionMode) { selection.clear() }
+    BackHandler(enabled = selectionMode) {
+        remoteSelection?.restore()
+        selection.clear()
+    }
     LaunchedEffect(visiblePaths) { selection.reconcile(visiblePaths) }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -679,7 +805,7 @@ fun FileGridPane(
                             style = MaterialTheme.typography.titleMedium,
                         )
                     }
-                    items(groupEntries, key = { it.path }, contentType = { "gallery-media" }) { entry ->
+                    itemsIndexed(groupEntries, key = { _, entry -> entry.path }, contentType = { _, _ -> "gallery-media" }) { index, entry ->
                         Column {
                             GalleryMediaCell(
                                 entry = entry,
@@ -688,13 +814,16 @@ fun FileGridPane(
                                 dateShown = dateShown,
                                 onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
                                 onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) selection.begin(entry.path, visiblePaths) } } else null,
+                                modifier = Modifier.tvSelectionCell(remoteSelection, entry.path, selectionMode,
+                                    index % columns == 0, index % columns == columns - 1 || index == groupEntries.lastIndex,
+                                    month == monthGroups.keys.lastOrNull() && index / columns == groupEntries.lastIndex / columns),
                             )
                             if (tvUi && !selectionMode) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
                         }
                     }
                 }
             } else {
-                items(entries, key = { it.path }, contentType = { "file" }) { entry ->
+                itemsIndexed(entries, key = { _, entry -> entry.path }, contentType = { _, _ -> "file" }) { index, entry ->
                     Column {
                         GridCell(
                             entry = entry,
@@ -703,8 +832,11 @@ fun FileGridPane(
                             dateShown = dateShown,
                             onClick = { if (!selection.tap(entry.path, visiblePaths)) open(entry) },
                             onLongClick = if (tvUi) { { if (!selection.tap(entry.path, visiblePaths)) selection.begin(entry.path, visiblePaths) } } else null,
-                            modifier = if (firstVisibleFocus != null && entry.path == navigationPath)
-                                Modifier.focusRequester(firstVisibleFocus) else Modifier,
+                            modifier = (if (firstVisibleFocus != null && entry.path == navigationPath)
+                                Modifier.focusRequester(firstVisibleFocus) else Modifier)
+                                .tvSelectionCell(remoteSelection, entry.path, selectionMode,
+                                    index % columns == 0, index % columns == columns - 1 || index == entries.lastIndex,
+                                    index / columns == entries.lastIndex / columns),
                         )
                         if (tvUi && !selectionMode) FileDeleteButton(entry.name) { fileOps.delete(listOf(entry)) }
                     }
@@ -713,7 +845,7 @@ fun FileGridPane(
         }
         SelectionBar(selection, entries,
             Modifier.align(Alignment.BottomCenter).onSizeChanged { selectionBarHeightPx = it.height },
-            onAllActions = { menuFor = it })
+            onAllActions = { menuFor = it }, remote = remoteSelection)
     }
     menuFor?.let { entry ->
         FileActionsSheet(
@@ -903,9 +1035,10 @@ private fun GridCell(
 
 /** Действие панели выбора: значок с подписью, чтобы было видно, что делает кнопка. */
 @Composable
-private fun LabeledAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+private fun LabeledAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+    modifier: Modifier = Modifier, onClick: () -> Unit) {
     Column(
-        Modifier
+        modifier
             .tvRemoteFocus(RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
@@ -928,6 +1061,7 @@ fun SelectionBar(
     entries: List<FileEntry>,
     modifier: Modifier = Modifier,
     onAllActions: ((FileEntry) -> Unit)? = null,
+    remote: TvSelectionFocus? = null,
 ) {
     if (!selection.active) return
     val context = LocalContext.current
@@ -947,11 +1081,13 @@ fun SelectionBar(
             .padding(horizontal = 4.dp, vertical = 4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { selection.clear() }, modifier = Modifier.tvRemoteFocus()) {
+            IconButton(onClick = { remote?.restore(); selection.clear() },
+                modifier = (remote?.let { it.button(it.cancel) } ?: Modifier).tvRemoteFocus()) {
                 Icon(Icons.Filled.Close, contentDescription = "Отменить выбор")
             }
             Text("Выбрано: ${chosen.size}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            IconButton(onClick = { selection.set(visible.map { it.path }) }, modifier = Modifier.tvRemoteFocus()) {
+            IconButton(onClick = { selection.set(visible.map { it.path }) },
+                modifier = (remote?.let { it.button(it.all) } ?: Modifier).tvRemoteFocus()) {
                 Icon(Icons.Filled.SelectAll, contentDescription = "Выбрать все")
             }
         }
@@ -959,12 +1095,12 @@ fun SelectionBar(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            LabeledAction(Icons.Filled.ContentCopy, "Копировать") { fileOps.copy(chosen); selection.clear() }
-            LabeledAction(Icons.AutoMirrored.Filled.DriveFileMove, "Переместить") { fileOps.move(chosen); selection.clear() }
+            LabeledAction(Icons.Filled.ContentCopy, "Копировать", remote?.let { it.button(it.copy) } ?: Modifier) { fileOps.copy(chosen); selection.clear() }
+            LabeledAction(Icons.AutoMirrored.Filled.DriveFileMove, "Переместить", remote?.let { it.button(it.move) } ?: Modifier) { fileOps.move(chosen); selection.clear() }
             // Выбор не сбрасывается: при «Отмене» в диалоге он остаётся; удалённые файлы уходят из выбора сами.
-            LabeledAction(Icons.Filled.Delete, "Удалить") { fileOps.delete(chosen) }
+            LabeledAction(Icons.Filled.Delete, "Удалить", remote?.let { it.button(it.delete) } ?: Modifier) { fileOps.delete(chosen) }
             Box {
-                LabeledAction(Icons.Filled.MoreVert, "Ещё") { more = true }
+                LabeledAction(Icons.Filled.MoreVert, "Ещё", remote?.let { it.button(it.more) } ?: Modifier) { more = true }
                 DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
                     DropdownMenuItem(text = { Text("Поделиться") }, onClick = { more = false; FileActions.share(context, chosen) })
                     DropdownMenuItem(text = { Text("Передать") }, onClick = {

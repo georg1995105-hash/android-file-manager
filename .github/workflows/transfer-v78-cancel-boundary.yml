@@ -59,7 +59,7 @@ jobs:
           sha256sum "$RUNNER_TEMP/exact-ab/"*.apk > native-failure-evidence/artifact-hashes.txt
           test -c /dev/kvm; sudo chmod 666 /dev/kvm
           command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: transfer-v78-cancel-corrected-companion
           path: ${{ runner.temp }}/exact-ab/test.apk
@@ -77,7 +77,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: bash tools/transfer-tests/v78-cancel-boundary.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: transfer-v78-cancel-tv9-proof

@@ -2,7 +2,7 @@ name: Transfer exact .30 original UI failure diagnostic
 on:
   push:
     branches: [qa/transfer-v78-native-ui-diagnostic]
-    paths: ['.github/workflows/transfer-v78-native-failures.yml','tools/transfer-tests/v78-native-ui-diagnostic.sh','app/src/androidTest/java/io/personal/filemanager/TransferBatchLifecycleTest.kt','app/src/androidTest/java/io/personal/filemanager/TransferUiTest.kt']
+    paths: ['.github/workflows/transfer-v78-native-ui-diagnostic.yml','tools/transfer-tests/v78-native-ui-diagnostic.sh','app/src/androidTest/java/io/personal/filemanager/TransferBatchLifecycleTest.kt','app/src/androidTest/java/io/personal/filemanager/TransferUiTest.kt']
 permissions:
   contents: read
   actions: read

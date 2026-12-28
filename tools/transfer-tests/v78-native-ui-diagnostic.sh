@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+echo 'Exact .30 runtime UI diagnostics (same app bytes)'
 pkg=io.personal.filemanager
 proof="$GITHUB_WORKSPACE/native-failure-evidence";mkdir -p "$proof"
 test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1

@@ -26,6 +26,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.selected
+import io.personal.filemanager.data.FileEntry
+import io.personal.filemanager.ui.components.FileThumbnail
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.personal.filemanager.core.formatSize
@@ -260,6 +273,8 @@ private fun TransferPathDialog(
     val context = LocalContext.current
     val storage = appContainer().storage
     val isTv = io.personal.filemanager.ui.isTelevisionUi()
+    val wideSend = onFiles != null && (isTv || LocalConfiguration.current.smallestScreenWidthDp >= 600)
+    var returnPath by remember { mutableStateOf<String?>(null) }
     var access by remember { mutableStateOf(storage.hasAllFilesAccess()) }
     var storageRevision by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(storage) {
@@ -300,6 +315,7 @@ private fun TransferPathDialog(
     fun up() {
         if (onFiles != null && checking) return
         error = ""
+        returnPath = current?.absolutePath
         folder = if (current == root) null else current?.parentFile
     }
     fun select(target: File?) {
@@ -323,18 +339,21 @@ private fun TransferPathDialog(
             }
         }
     }
-    Dialog(onDismissRequest = close) {
-        BackHandler(enabled = current != null) {
+    Dialog(onDismissRequest = { if (wideSend && current != null && !checking) up() else close() },
+        properties = DialogProperties(usePlatformDefaultWidth = !wideSend,
+            dismissOnClickOutside = !wideSend)) {
+        BackHandler(enabled = !wideSend && current != null) {
             if (onFiles != null && checking) close() else up()
         }
-        Surface(shape = MaterialTheme.shapes.large) {
+        Surface(shape = if (wideSend) RoundedCornerShape(0.dp) else MaterialTheme.shapes.large) {
             val compactSend = onFiles != null && !isTv
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.9f)
+            Column(Modifier.fillMaxWidth().fillMaxHeight(if (wideSend) 1f else .9f)
+                .then(if (wideSend) Modifier.safeDrawingPadding() else Modifier)
                 .then(if (onFiles != null) Modifier.testTag("transfer-local-picker") else Modifier)
                 .padding(if (compactSend) 12.dp else 16.dp),
                 verticalArrangement = Arrangement.spacedBy(if (compactSend) 6.dp else 8.dp)) {
-                Text(if (onFiles != null) "Файлы для отправки" else if (onPick == null) "Папка приёма" else "Доступ с телефона", style = MaterialTheme.typography.titleLarge)
-                if (current != null) {
+                if (!wideSend) Text(if (onFiles != null) "Файлы для отправки" else if (onPick == null) "Папка приёма" else "Доступ с телефона", style = MaterialTheme.typography.titleLarge)
+                if (!wideSend && current != null) {
                     val displayPath = if (onFiles == null) current.path else {
                         val origin = root ?: current
                         val title = if (origin.path == storage.rootPath) "Встроенная память"
@@ -345,8 +364,8 @@ private fun TransferPathDialog(
                     }
                     Text(displayPath, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                val choices by produceState<List<TransferPathChoice>?>(null, current, access, onFiles != null, storageRevision) {
+                if (!wideSend && error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                val choices by key(current, access, storageRevision) { produceState<List<TransferPathChoice>?>(null, current, access, onFiles != null, storageRevision) {
                     value = null
                     value = withContext(Dispatchers.IO) {
                         runCatching {
@@ -373,7 +392,39 @@ private fun TransferPathDialog(
                         }.getOrNull()
                     }
                     if (value == null) error = "Не удалось прочитать папку или накопитель"
-                }
+                } }
+                if (wideSend) {
+                    val origin = root ?: current
+                    val displayPath = if (current == null || origin == null) "Накопители" else {
+                        val title = if (origin.path == storage.rootPath) "Встроенная память"
+                            else origin.name.ifBlank { "Накопитель" }
+                        val relative = runCatching { origin.toPath().relativize(current.toPath()).joinToString(" / ") }
+                            .getOrDefault(current.name)
+                        listOf(title, relative).filter { it.isNotBlank() }.joinToString(" / ")
+                    }
+                    key(current) {
+                        WideTransferFiles(
+                            path = displayPath, atRoot = current == null, choices = choices,
+                            selected = selected, tv = isTv, busy = checking, error = error,
+                            savedFocus = returnPath, allowed = access,
+                            onPermission = { FileActions.openAllFilesAccessSettings(context) },
+                            onProvider = openProvider?.takeIf { current == null },
+                            onUp = ::up, onClose = close, onConfirm = ::confirmFiles,
+                            onChoose = { row ->
+                                if (!checking) {
+                                    error = ""
+                                    if (!row.regularFile) {
+                                        returnPath = null
+                                        if (current == null) root = row.file
+                                        folder = row.file
+                                    } else if (row.file in selected) selected.remove(row.file)
+                                    else if (selected.size < TransferPickerPolicy.MAX_FILES) selected.add(row.file)
+                                    else error = "За один раз можно выбрать до 100 файлов"
+                                }
+                            },
+                        )
+                    }
+                } else {
                 key(current) {
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (current == null) {
@@ -479,5 +530,184 @@ private fun TransferPathDialog(
                 }
             }
         }
+    }
+}
+
+/** A file-picker browser, not the receive-folder dialog. Shared selection is
+ * stable across directories; no write, delete, share or provider roundtrip
+ * occurs until the visible send action is activated. */
+@Composable
+private fun ColumnScope.WideTransferFiles(
+    path: String, atRoot: Boolean, choices: List<TransferPathChoice>?,
+    selected: List<File>, tv: Boolean, busy: Boolean, error: String, savedFocus: String?,
+    allowed: Boolean, onPermission: () -> Unit, onProvider: (() -> Unit)?,
+    onUp: () -> Unit, onClose: () -> Unit, onConfirm: () -> Unit,
+    onChoose: (TransferPathChoice) -> Unit,
+) {
+    val items = choices.orEmpty()
+    val cols = if (LocalConfiguration.current.screenWidthDp >= 850) 3 else 2
+    val grid = rememberLazyGridState()
+    val coroutine = rememberCoroutineScope()
+    val up = remember { FocusRequester() }
+    val cancel = remember { FocusRequester() }
+    val confirm = remember { FocusRequester() }
+    val provider = remember { FocusRequester() }
+    val permission = remember { FocusRequester() }
+    var last by remember { mutableIntStateOf(0) }
+    var wanted by remember { mutableIntStateOf(-1) }
+    var visit by remember { mutableIntStateOf(0) }
+    var entered by remember { mutableStateOf(false) }
+    fun cell(index: Int) {
+        if (items.isEmpty()) {
+            (if (!allowed) permission else up).requestFocus()
+            return
+        }
+        val destination = index.coerceIn(0, items.lastIndex)
+        coroutine.launch {
+            if (grid.layoutInfo.visibleItemsInfo.none { it.index == destination }) grid.scrollToItem(destination)
+            wanted = destination
+            visit++
+        }
+    }
+    fun action() { (if (selected.isNotEmpty() && !busy) confirm else cancel).requestFocus() }
+    fun Modifier.arrows(handle: (Key) -> Boolean): Modifier =
+        if (!tv) this else onPreviewKeyEvent { event ->
+            val dir = event.key
+            if (dir !in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)) false
+            else if (event.type == KeyEventType.KeyDown) handle(dir)
+            else true
+        }
+    LaunchedEffect(choices, tv) {
+        if (!tv || entered || choices == null) return@LaunchedEffect
+        entered = true
+        withFrameNanos { }
+        if (items.isEmpty()) (if (!allowed) permission else up).requestFocus()
+        else cell(items.indexOfFirst { it.file.absolutePath == savedFocus }.coerceAtLeast(0))
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        TextButton(onClick = if (atRoot) onClose else onUp, enabled = !busy,
+            modifier = Modifier.focusRequester(up).tvRemoteFocus().testTag("transfer-picker-up")
+                .arrows { dir ->
+                    when (dir) {
+                        Key.DirectionDown -> { cell(last); true }
+                        Key.DirectionRight -> {
+                            if (onProvider != null) provider.requestFocus() else action()
+                            true
+                        }
+                        else -> true
+                    }
+                }) { Text(if (atRoot) "Назад" else "‹ Назад") }
+        Column(Modifier.weight(1f)) {
+            Text("Файлы для отправки", style = MaterialTheme.typography.titleLarge)
+            Text(path, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (onProvider != null) TextButton(onClick = onProvider, enabled = !busy,
+            modifier = Modifier.focusRequester(provider).tvRemoteFocus().testTag("transfer-picker-external")
+                .arrows { dir ->
+                    when (dir) {
+                        Key.DirectionLeft -> up.requestFocus()
+                        Key.DirectionDown -> cell(last)
+                        Key.DirectionRight -> action()
+                    }
+                    true
+                }) { Text("Другие источники") }
+    }
+    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+        when {
+            !allowed -> OutlinedButton(onClick = onPermission, modifier = Modifier
+                .focusRequester(permission).tvRemoteFocus()
+                .arrows { dir -> when (dir) {
+                    Key.DirectionUp -> up.requestFocus()
+                    Key.DirectionDown -> cancel.requestFocus()
+                }; true }) { Text("Разрешить доступ к памяти") }
+            choices == null -> CircularProgressIndicator()
+            items.isEmpty() -> Text("Здесь нет доступных файлов или папок.")
+            else -> LazyVerticalGrid(columns = GridCells.Fixed(cols), state = grid,
+                modifier = Modifier.fillMaxSize().testTag("transfer-wide-file-grid"),
+                contentPadding = PaddingValues(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                itemsIndexed(items, key = { _, row -> row.file.absolutePath }) { index, row ->
+                    val picked = row.regularFile && row.file in selected
+                    val label = when {
+                        atRoot -> row.label
+                        !row.regularFile -> "Папка · ${row.label}"
+                        else -> row.label
+                    }
+                    val focus = remember(row.file) { FocusRequester() }
+                    LaunchedEffect(wanted, visit) {
+                        if (tv && wanted == index) {
+                            withFrameNanos { }
+                            focus.requestFocus()
+                        }
+                    }
+                    val shape = RoundedCornerShape(13.dp)
+                    Row(Modifier.fillMaxWidth().focusRequester(focus)
+                        .onFocusChanged { if (it.isFocused) { last = index; wanted = -1 } }
+                        .tvRemoteFocus(shape)
+                        .nexusMaterial(shape, if (picked) NexusLayer.Instrument else NexusLayer.Recess)
+                        .testTag("transfer-picker-row-${row.file.absolutePath}")
+                        .semantics { this.selected = picked }
+                        .arrows { direction ->
+                            when (direction) {
+                                Key.DirectionLeft -> {
+                                    if (index % cols == 0) up.requestFocus() else cell(index - 1)
+                                }
+                                Key.DirectionRight -> {
+                                    if (index % cols == cols - 1 || index == items.lastIndex) action()
+                                    else cell(index + 1)
+                                }
+                                Key.DirectionUp -> {
+                                    if (index < cols) up.requestFocus() else cell(index - cols)
+                                }
+                                Key.DirectionDown -> {
+                                    if (index / cols == items.lastIndex / cols) action()
+                                    else cell((index + cols).coerceAtMost(items.lastIndex))
+                                }
+                            }
+                            true
+                        }
+                        .clickable(enabled = !busy, role = Role.Button) { onChoose(row) }
+                        .heightIn(min = if (tv) 66.dp else 58.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        val entry = remember(row) { FileEntry(row.file.absolutePath, row.file.name,
+                            !row.regularFile, row.bytes ?: 0L, 0L) }
+                        FileThumbnail(entry, if (tv) 48.dp else 42.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(label, style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            row.bytes?.let { Text(formatSize(it), style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        }
+                        if (picked) Text("✓", color = AppColors.Accent,
+                            style = MaterialTheme.typography.titleMedium)
+                        else if (!row.regularFile) Icon(Icons.Outlined.KeyboardArrowRight, null,
+                            Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
+        Text("Выбрано: ${selected.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+        TextButton(onClick = onClose, modifier = Modifier.focusRequester(cancel)
+            .testTag("transfer-picker-cancel").tvRemoteFocus().arrows { dir ->
+                when (dir) {
+                    Key.DirectionUp -> cell(last)
+                    Key.DirectionRight -> { if (selected.isNotEmpty() && !busy) confirm.requestFocus() }
+                }; true }) { Text("Отмена") }
+        Button(onClick = onConfirm, enabled = selected.isNotEmpty() && !busy,
+            modifier = Modifier.focusRequester(confirm).testTag("transfer-picker-confirm").tvRemoteFocus()
+                .arrows { dir ->
+                    when (dir) {
+                        Key.DirectionUp -> cell(last)
+                        Key.DirectionLeft -> cancel.requestFocus()
+                    }; true }) { Text("Выбрать (${selected.size})") }
     }
 }

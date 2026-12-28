@@ -528,6 +528,7 @@ private fun TransferPathDialog(
                         Text(if (onPick == null) "Сохранять здесь" else "Выбрать папку")
                     }
                 }
+                }
             }
         }
     }

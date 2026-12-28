@@ -61,6 +61,7 @@ jobs:
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$RUNNER_TEMP/exact-ab/test.apk"
           bash tools/check_debug_signatures.sh "$RUNNER_TEMP/exact-ab/old.apk" "$RUNNER_TEMP/exact-ab/new.apk" "$RUNNER_TEMP/exact-ab/test.apk"
           test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
           mkdir -p native-failure-evidence
           sha256sum "$RUNNER_TEMP/exact-ab/"*.apk > native-failure-evidence/artifact-hashes.txt
       - name: Real TV9 old and new exact apps, same install, three focused tests

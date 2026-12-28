@@ -31,14 +31,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "${GITHUB_REF_NAME}" =~ ^nexus-qa-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})$ ]] || { echo 'Bad QA tag format'; exit 2; }
-          run_id="${BASH_REMATCH[1]}"; artifact_id="${BASH_REMATCH[2]}"; apk_sha="${BASH_REMATCH[3]}"
-          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-run.json"
-          jq -e --arg sha "$GITHUB_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/android.yml" and .head_branch=="ui/nexus-fluid-20261225"' "$RUNNER_TEMP/nexus-run.json" > /dev/null
-          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/nexus-artifact.json"
-          jq -e --argjson run "$run_id" --arg sha "$GITHUB_SHA" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .expired==false' "$RUNNER_TEMP/nexus-artifact.json" > /dev/null
+          code=$(PYTHONPATH=tools python3 -c 'from nexus_release_version import protected_identity; from pathlib import Path; print(protected_identity(Path("app/build.gradle.kts").read_text())[0])')
+          if [[ "$code" == "78" ]]; then
+            [[ "${GITHUB_REF_NAME}" =~ ^nexus-qa-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})-r([a-f0-9]{40})$ ]] || { echo 'Bad vc78 QA revision pin'; exit 2; }
+            run_id="${BASH_REMATCH[1]}"; artifact_id="${BASH_REMATCH[2]}"; apk_sha="${BASH_REMATCH[3]}"; qa_sha="${BASH_REMATCH[4]}"
+            [[ "$qa_sha" == "$GITHUB_SHA" ]] || { echo 'QA source differs from immutable revision pin'; exit 2; }
+          else
+            [[ "${GITHUB_REF_NAME}" =~ ^nexus-qa-([1-9][0-9]*)-([1-9][0-9]*)-([a-f0-9]{64})$ ]] || { echo 'Bad QA tag format'; exit 2; }
+            run_id="${BASH_REMATCH[1]}"; artifact_id="${BASH_REMATCH[2]}"; apk_sha="${BASH_REMATCH[3]}"
+          fi
+          if [[ "$code" == "78" ]]; then
+            python3 tools/v78_provenance.py "$run_id" "$artifact_id" "$apk_sha"
+          else
+            gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/nexus-run.json"
+            jq -e --arg sha "$GITHUB_SHA" '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/android.yml" and .head_branch=="ui/nexus-fluid-20261225"' "$RUNNER_TEMP/nexus-run.json" > /dev/null
+            gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id" > "$RUNNER_TEMP/nexus-artifact.json"
+            jq -e --argjson run "$run_id" --arg sha "$GITHUB_SHA" '.workflow_run.id==$run and .workflow_run.head_sha==$sha and .expired==false' "$RUNNER_TEMP/nexus-artifact.json" > /dev/null
+          fi
           # Request the exact artifact after validating owner, source run and commit.
           gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/nexus-candidate.zip"
+          if [[ "$code" == "78" ]]; then
+            printf '%s  %s\n' '0b88a2a8dfc9b8ffa989bf7490d0a69ceca7ebd323a795ae47058f640721cc46' "$RUNNER_TEMP/nexus-candidate.zip" | sha256sum --strict -c -
+          fi
           export NEXUS_APK_SHA="$apk_sha"
           python3 tools/nexus-qa/candidate.py "$RUNNER_TEMP/nexus-candidate.zip" "$RUNNER_TEMP/nexus-signed.apk"
           echo "NEXUS_APK_SHA=$apk_sha" >> "$GITHUB_ENV"

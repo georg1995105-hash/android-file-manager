@@ -582,7 +582,7 @@ class TvSelectionFocus internal constructor() {
 }
 
 @Composable
-private fun Modifier.tvSelectionCell(
+internal fun Modifier.tvSelectionCell(
     remote: TvSelectionFocus?, path: String, active: Boolean, leftEdge: Boolean,
     rightEdge: Boolean, bottomEdge: Boolean,
 ): Modifier {

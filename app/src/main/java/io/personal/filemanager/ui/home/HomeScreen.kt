@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.activity.compose.BackHandler
 import io.personal.filemanager.ui.components.SelectionBar
 import io.personal.filemanager.ui.components.SelectionState
+import io.personal.filemanager.ui.components.TvSelectionFocus
+import io.personal.filemanager.ui.components.tvSelectionCell
+import androidx.compose.runtime.withFrameNanos
 import io.personal.filemanager.ui.components.tapClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -116,10 +119,14 @@ fun HomeContent(state: HomeState, config: UiConfig?) {
     var menuFor by remember { mutableStateOf<FileEntry?>(null) }
     var detailsFor by remember { mutableStateOf<FileEntry?>(null) }
     val selection = remember { SelectionState() }
+    val remoteSelection = if (tvUi) remember { TvSelectionFocus() } else null
+    LaunchedEffect(selection.active) {
+        if (!selection.active && remoteSelection != null) { withFrameNanos { }; remoteSelection.restoreAfterSelection() }
+    }
     val density = androidx.compose.ui.platform.LocalDensity.current
     var selectionBarHeightPx by remember { mutableStateOf(0) }
     val selectionClearance = if (selection.active) with(density) { selectionBarHeightPx.toDp() } else 0.dp
-    BackHandler(enabled = selection.active) { selection.clear() }
+    BackHandler(enabled = selection.active) { remoteSelection?.restore(); selection.clear() }
     LaunchedEffect(state.recent) {
         val present = state.recent.mapTo(HashSet()) { it.path }
         if (selection.paths.any { it !in present }) selection.set(selection.paths.filter { it in present })
@@ -225,6 +232,8 @@ fun HomeContent(state: HomeState, config: UiConfig?) {
                 onLongClick = { selection.toggle(entry.path) },
                 onMenu = { menuFor = entry },
                 onDelete = if (tvUi) ({ fileOps.delete(listOf(entry)) }) else null,
+                modifier = Modifier.tvSelectionCell(remoteSelection, entry.path, selection.active,
+                    true, true, entry.path == state.recent.lastOrNull()?.path),
             )
         }
         if (selectionClearance > 0.dp) item { Spacer(Modifier.height(selectionClearance)) }
@@ -233,7 +242,7 @@ fun HomeContent(state: HomeState, config: UiConfig?) {
         selection = selection,
         entries = state.recent,
         modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { selectionBarHeightPx = it.height },
-        onAllActions = { menuFor = it },
+        onAllActions = { menuFor = it }, remote = remoteSelection,
     )
     }
 

@@ -59,6 +59,7 @@ android {
     buildTypes {
         debug {
             versionNameSuffix = "-debug"
+            if (providers.gradleProperty("qaConsentPeer").isPresent) applicationIdSuffix = ".consentpeer"
         }
         release {
             isMinifyEnabled = true

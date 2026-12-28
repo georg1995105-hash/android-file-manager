@@ -1,0 +1,54 @@
+name: Transfer V78 legacy reciprocal · actual two UID TV9
+on:
+  push:
+    branches: [qa/transfer-v78-legacy-consent-20261228]
+    paths: ['.github/workflows/transfer-v78-legacy-proof.yml','app/src/androidTest/java/io/personal/filemanager/TransferLegacyConsentTwoUidTest.kt','tools/transfer_legacy_tv_qa.sh']
+permissions:
+  contents: read
+jobs:
+  tv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build exact product source with two disposable packages; no release keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only bf72dd446673aa4a8b711d7137377bf85eb1f7ae HEAD -- app/src/main)"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          mkdir -p "$RUNNER_TEMP/qa-apks"
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          cp "$(find app/build/outputs/apk/debug -name '*universal*debug.apk' -print -quit)" "$RUNNER_TEMP/qa-apks/a.apk"
+          cp "$(find app/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)" "$RUNNER_TEMP/qa-apks/a-test.apk"
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest -PqaConsentPeer=true
+          cp "$(find app/build/outputs/apk/debug -name '*universal*debug.apk' -print -quit)" "$RUNNER_TEMP/qa-apks/b.apk"
+          cp "$(find app/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)" "$RUNNER_TEMP/qa-apks/b-test.apk"
+      - name: Android TV 9 trusted inbound-only migration, explicit consent, actual send and revoke
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 28
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          disk-size: 4G
+          ram-size: 2048M
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer_legacy_tv_qa.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: transfer-v78-legacy-tv9-evidence
+          path: legacy-proof/
+          retention-days: 7
+          if-no-files-found: warn

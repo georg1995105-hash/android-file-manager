@@ -1160,7 +1160,15 @@ def run_extra_routes(ctx, diagnostic_tv=False):
         # independently reject a stale hierarchy or black/empty frame.
         last = None
         for attempt in range(6):
-            v = ui()
+            try:
+                v = ui()
+            except (AssertionError,RuntimeError) as err:
+                if not (tv and kind=="video" and ctx.get("vc78",lambda:False)() and "No live interactive application window" in str(err)):
+                    raise
+                # A stale/empty window never counts as success. Reacquire from the
+                # real launcher after foreground transitions; do not make a fake tree.
+                time.sleep(.28)
+                continue
             title = _media_title(v, kind)
             if title is not None:
                 png = ctx["capture_png"]()
@@ -1182,6 +1190,10 @@ def run_extra_routes(ctx, diagnostic_tv=False):
                 stem.with_suffix(".json").write_text(json.dumps(proof, indent=2), encoding="utf-8")
                 # Re-read real state before any tap. A failed pixel observation may
                 # mean auto-hide happened during capture, not that playback failed.
+                continue
+            if tv and kind=="video" and ctx.get("vc78",lambda:False)() and matches(v,"@tv-media-surface") and not matches(v,"Назад"):
+                # Ordinary D-pad Down reveals controls and places focus without pausing.
+                key(20)
                 continue
             if not tv:
                 # The exact Android first-use education is handled only through its
@@ -1228,6 +1240,11 @@ def run_extra_routes(ctx, diagnostic_tv=False):
     def extra_video_viewer():
         show_media_viewer("video", "extra-video-viewer")
 
+    if tv and ctx.get("vc78",lambda:False)() and ctx["os"].environ.get("NEXUS_V78_SCOPED_QA")=="1":
+        check(extra_fixture_install)
+        assert ready and has_video and bundled_video, "Real pinned video fixture is required"
+        check(extra_video_viewer)
+        return
     if diagnostic_tv:
         # Exact two failing TV user paths only; all original synthetic fixture ordering
         # is retained, no app rebuild/update or extra screens.

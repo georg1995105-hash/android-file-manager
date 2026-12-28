@@ -1,0 +1,170 @@
+name: Transfer v78 final protected signed upgrade (draft withheld)
+on:
+  push:
+    branches: ['deliver/transfer-v78-final-20261228']
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: 7ca1987729f5da7f11e765d051731af3abdbc231
+  TARGET: 2dda126d7e14ea617d401dce408176a84b3d6f36
+  PICKER_PRODUCT: 7fe42c42a1672ff556b39724252964a3f1f38f8b
+  PICKER_QA: 6156162bcc10a813fccbcbeae184b07d66b9e842
+  PICKER_RUN: '52270545492'
+  CONSENT_PRODUCT: bf72dd446673aa4a8b711d7137377bf85eb1f7ae
+  CONSENT_QA: 1dd68487effdb1dbe810457fa4e38cf4d9b485ab
+  CONSENT_RUN: '52271106998'
+  SELECTION_PRODUCT: aad64e255d94d7318ca05866f05b903af6e92158
+  PREVIOUS_PRODUCT: feafc2791b06937707b54769bf8b2b7310cf2aa2
+  OLD_APK_SHA: 91dfbe304b7a5cbb23eaef7a09efecf009c76af46ef80bb11a5850071f32fb21
+  CERT: d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7
+  STABLE_REF_SHA: 8b0149dbcc6eee65ad749295c62afea0ba99582c
+jobs:
+  exact-signed-product:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-tv-selection-evidence
+          run-id: 52276082260
+          github-token: ${{ github.token }}
+          path: selection-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-thread-boundary-tv9-proof
+          run-id: 52280705854
+          github-token: ${{ github.token }}
+          path: native-core-proof
+      - name: Gate exact accepted source trees, existing code and validated test actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git diff --quiet "$TARGET" HEAD -- app/src/main app/build.gradle.kts
+          git merge-base --is-ancestor "$PICKER_PRODUCT" "$TARGET"
+          git merge-base --is-ancestor "$CONSENT_PRODUCT" "$TARGET"
+          for product in "$PICKER_PRODUCT" "$CONSENT_PRODUCT"; do
+            mapfile -t files < <(git diff --name-only "$BASE" "$product")
+            for f in "${files[@]}"; do git diff --quiet "$product" "$TARGET" -- "$f"; done
+          done
+          git merge-base --is-ancestor "$SELECTION_PRODUCT" "$TARGET"
+          diff=$(git diff --name-only "$SELECTION_PRODUCT" "$TARGET" | sort)
+          test "$diff" = "$(printf '%s\n' app/src/main/java/io/personal/filemanager/ui/transfer/TransferReceivedPreview.kt app/src/main/java/io/personal/filemanager/ui/transfer/TransferScreen.kt)"
+          mapfile -t selectionfiles < <(git diff --name-only "$PREVIOUS_PRODUCT" "$SELECTION_PRODUCT")
+          for f in "${selectionfiles[@]}"; do git diff --quiet "$SELECTION_PRODUCT" "$TARGET" -- "$f"; done
+          # Actual candidate passed all held/short D-pad and delete assertions.
+          # The earlier base instrumented Activity crashed on teardown; its
+          # old focus defect was separately reproduced on signed native input.
+          grep -F "$SELECTION_PRODUCT" selection-proof/source.txt
+          grep -F 'OK (1 test)' selection-proof/candidate/test.log
+          if grep -Fq 'io.personal.filemanager' selection-proof/candidate/crashes.txt || grep -Fq 'FAILURES!!!' selection-proof/candidate/test.log; then exit 1; fi
+          cmp selection-proof/base.uid selection-proof/candidate.uid
+          for proof in direct_left_toolbar=true list_left_right_up_exact_return=true cancel_confirmation_preserves_selection_and_files_exact_row=true real_list_deleted_two_only=true grid_left_middle_right_edges_and_exact_return=true candidate_complete=true; do
+            grep -Fq "$proof" selection-proof/candidate/steps.txt
+          done
+          for pair in "$PICKER_RUN:$PICKER_QA" "$CONSENT_RUN:$CONSENT_QA" "52273622435:f6f341d7aa6f27af4107d21930ee17d69913b9b1" "52272445815:4e11e4c0d73634c5bd1bb219f452804390e391cb" "52277800167:8f998d5e6e580a319c8a81d384d69ff2cf5061eb"; do
+            run=${pair%%:*}; sha=${pair#*:}
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha==$sha and .status=="completed" and .conclusion=="success"'
+          done
+          # Core actual receive/browser/old-file/media/Back passed on the
+          # exact final product. Remaining instantaneous Back cancellation
+          # stress is checked separately before creating the final draft.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52280705854" | jq -e --arg sha 'c781ad6b7ee6e3eaa9602a0b6baa623a85cc8ef6' '.head_sha==$sha and .status=="completed"'
+          for mark in receiving opening-full-browser waiting-full-browser locating-older-file-in-real-browser returning-from-browser opening-real-received-media real-immediate-back; do
+            grep -Fq "stage=$mark" native-core-proof/diagnostic.txt
+          done
+          if grep -Fq 'io.personal.filemanager' native-core-proof/crashes.txt; then exit 1; fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/apk-downloads" --jq .object.sha)" = "$STABLE_REF_SHA"
+          grep -Fxq 'val appVersionCode = 78' app/build.gradle.kts
+          grep -Fxq 'val appVersionName = "0.13.30"' app/build.gradle.kts
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Preserve existing TV OAuth registration
+        env:
+          PFM_DRIVE_TV_CLIENT_ID: '660764622565-jbchfv4s4sddd4ps6dnaa384a9tns249.apps.googleusercontent.com'
+          PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
+        run: python3 tools/verify_drive_oauth.py
+      - name: Build once with original protected release signing identity
+        env:
+          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
+          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
+          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
+          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
+          PFM_DRIVE_ENABLED: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET != '' }}
+          PFM_DRIVE_TV_CLIENT_ID: '660764622565-jbchfv4s4sddd4ps6dnaa384a9tns249.apps.googleusercontent.com'
+          PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
+        run: bash tools/build_signed_release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-v78-signed-candidate
+          path: dist/
+          retention-days: 10
+  signed-tv-upgrade:
+    needs: exact-signed-product
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-signed-candidate
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-file-manager-0.13.29-vc77-7ca1987
+          run-id: 52177237511
+          github-token: ${{ github.token }}
+          path: prior
+      - name: Verify original signature, package, APK bytes and install preparation
+        run: |
+          set -euo pipefail
+          mkdir -p tv-zoom-proof
+          old=$(find "$PWD/prior" -type f -name personal-file-manager-0.13.29-release-vc77-universal.apk -print -quit)
+          new=$(find "$PWD/candidate" -type f -name personal-file-manager-0.13.30-release-vc78-universal.apk -print -quit)
+          test -f "$old"; test -f "$new"
+          echo "$OLD_APK_SHA  $old" | sha256sum -c
+          bt=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -printf '%h\n' | sort -V | tail -1)
+          for pair in "old:$old" "new:$new"; do
+            label=${pair%%:*}; apk=${pair#*:}
+            "$bt/apksigner" verify --min-sdk-version 28 --print-certs "$apk" > "tv-zoom-proof/$label-sig.txt"
+            grep -q "$CERT" "tv-zoom-proof/$label-sig.txt"
+            "$bt/zipalign" -c -P 16 4 "$apk"
+          done
+          "$bt/aapt2" dump badging "$new" > tv-zoom-proof/badging.txt
+          grep -F "package: name='io.personal.filemanager' versionCode='78' versionName='0.13.30'" tv-zoom-proof/badging.txt
+          manifest=$(find candidate -name RELEASE_IDENTITY.json -type f -print -quit)
+          digest=$(sha256sum "$new" | awk '{print $1}')
+          jq -e --arg sha "$digest" --arg cert "$CERT" 'map(select(.abi=="universal"))|length==1 and (.[0]|.package=="io.personal.filemanager" and .version_code==78 and .version_name=="0.13.30" and .sha256==$sha and .certificate_sha256==$cert and .signature_verified==true and .debuggable==false and .zipalign_16k==true)' "$manifest"
+          printf '%s\n' "$digest" | tee tv-zoom-proof/new-sha256.txt
+          printf 'OLD_APK=%s\nNEW_APK=%s\n' "$old" "$new" >> "$GITHUB_ENV"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - name: .29 to exact signed final .30, same UID and targeted signed remote selection and short OK
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          disk-size: 4096M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-tests/v78-final-overlay.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transfer-v78-signed-tv-proof
+          path: tv-zoom-proof/
+          retention-days: 10

@@ -1,0 +1,52 @@
+name: Transfer v78 exact signed TV9 settings and local routes
+on:
+  push:
+    branches: ['qa/transfer-v78-signed-settings-tv']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signed-tv-settings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git diff --quiet feafc2791b06937707b54769bf8b2b7310cf2aa2 HEAD -- app/src/main app/build.gradle.kts
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-signed-candidate
+          run-id: 52272445815
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Exact signed bytes, no rebuild
+        run: |
+          set -euo pipefail
+          mkdir -p v78-settings-tv-proof
+          apk=$(find "$PWD/candidate" -name personal-file-manager-0.13.30-release-vc78-universal.apk -type f -print -quit)
+          echo "b833fd55e149f8b341c0a3aa4cf00ce19b107ca939e7dad3594ba4ee16c6c2d5  $apk" | sha256sum -c
+          verifier=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          "$verifier" verify --min-sdk-version 28 --print-certs "$apk" | tee v78-settings-tv-proof/signature.txt
+          grep -Fiq 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7' v78-settings-tv-proof/signature.txt
+          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+      - name: Actual TV9 D-pad to local files, settings, themes, links, update UI; no external login
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          disk-size: 4096M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 tools/transfer-tests/v78-signed-tv-settings.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transfer-v78-signed-tv-settings-proof
+          path: v78-settings-tv-proof/
+          retention-days: 10

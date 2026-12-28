@@ -22,6 +22,22 @@ internal object TransferMutualConsent {
 
     @Synchronized fun canOffer(context: Context, pin: String): Boolean =
         pinPattern.matches(pin) && !prefs(context).contains("decision:$pin") && !completed(context, pin)
+    // A previous "not now" suppresses automatic offers only. An explicit row
+    // action may ask again, but only for the existing FULL outgoing identity.
+    @Synchronized fun canRequest(context: Context, pin: String): Boolean =
+        pinPattern.matches(pin) && !completed(context, pin) &&
+            keyPattern.matches(fullKeys(context).getString(pin, null).orEmpty())
+
+    // The association is recorded only after the actual signed claim on that
+    // very legacy inbound session. Never infer it from a displayed name.
+    @Synchronized fun migratedPin(context: Context, identity: String): String? {
+        if (!keyPattern.matches(identity)) return null
+        val pin = prefs(context).getString("legacy:$identity", null)
+            ?.takeIf(pinPattern::matches) ?: return null
+        return pin.takeIf { outboundKey(context, it) != null ||
+            keyPattern.matches(fullKeys(context).getString(it, null).orEmpty()) }
+    }
+
     @Synchronized fun allowed(context: Context, pin: String): Boolean =
         pinPattern.matches(pin) && prefs(context).getString("decision:$pin", null) == "allow"
     @Synchronized fun allow(context: Context, pin: String) {
@@ -129,11 +145,13 @@ internal object TransferMutualConsent {
      * and authorization of the current original FULL session. Idempotent
      * repeated claims with the same derived key remain bound. */
     @Synchronized fun acceptOutbound(context: Context, senderPin: String, name: String,
-                                      reverseKey: String, endpoint: String?): String {
+                                      reverseKey: String, endpoint: String?, legacyIdentity: String? = null): String {
         key(senderPin); require(keyPattern.matches(reverseKey))
+        require(legacyIdentity == null || keyPattern.matches(legacyIdentity))
         val full = fullKeys(context).getString(senderPin, null)
         if (full != null) {
             require(keyPattern.matches(full))
+            if (legacyIdentity != null) check(prefs(context).edit().putString("legacy:$legacyIdentity", senderPin).commit())
             return "existing"
         }
         val state = prefs(context)
@@ -145,7 +163,9 @@ internal object TransferMutualConsent {
         val record = Outgoing(reverseKey, label, endpoint)
         val value = JSONObject().put("key", reverseKey).put("name", label)
             .put("endpoint", endpoint ?: JSONObject.NULL).toString()
-        check(state.edit().putString(recordKey, value).commit()) { "Не удалось сохранить доверенное устройство" }
+        val edit = state.edit().putString(recordKey, value)
+        if (legacyIdentity != null) edit.putString("legacy:$legacyIdentity", senderPin)
+        check(edit.commit()) { "Не удалось сохранить доверенное устройство" }
         mirror(context, senderPin, record)
         return "bound"
     }

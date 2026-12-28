@@ -107,11 +107,18 @@ fun TransferScreen(
         scope.launch {
             try {
                 val target = withContext(Dispatchers.IO) { manager.history.requireDestination() }
-                nav.open(Routes.browser(target.absolutePath))
+                // Navigation mutates the Android main-thread back stack.
+                // Keep the storage validation off Main, even when a caller
+                // supplies a different coroutine continuation interceptor.
+                withContext(Dispatchers.Main.immediate) {
+                    nav.open(Routes.browser(target.absolutePath))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                FileActions.toast(context, e.message ?: "Папка недоступна")
+                withContext(Dispatchers.Main.immediate) {
+                    FileActions.toast(context, e.message ?: "Папка недоступна")
+                }
             }
         }
     }

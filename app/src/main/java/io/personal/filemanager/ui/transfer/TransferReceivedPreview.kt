@@ -56,10 +56,14 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
     fun open(entry: FileEntry) {
         scope.launch {
             val actual = withContext(Dispatchers.IO) { readableReceived(entry.path) }
-            if (actual == null) {
-                revision++
-                FileActions.toast(context, "Файл недоступен")
-            } else nav.openFile(actual, files)
+            // The verification above is IO, while these effects belong to
+            // the main-thread composition and Android navigation controller.
+            withContext(Dispatchers.Main.immediate) {
+                if (actual == null) {
+                    revision++
+                    FileActions.toast(context, "Файл недоступен")
+                } else nav.openFile(actual, files)
+            }
         }
     }
     val isTv = isTelevisionUi()

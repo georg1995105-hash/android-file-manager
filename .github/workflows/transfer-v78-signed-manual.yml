@@ -1,0 +1,184 @@
+name: Transfer v78 signed manual delivery (no OTA)
+on:
+  push:
+    branches: ['deliver/transfer-v78-signed-20261228']
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: 7ca1987729f5da7f11e765d051731af3abdbc231
+  TARGET: feafc2791b06937707b54769bf8b2b7310cf2aa2
+  PICKER_PRODUCT: 7fe42c42a1672ff556b39724252964a3f1f38f8b
+  PICKER_QA: 6156162bcc10a813fccbcbeae184b07d66b9e842
+  PICKER_RUN: '52270545492'
+  CONSENT_PRODUCT: bf72dd446673aa4a8b711d7137377bf85eb1f7ae
+  CONSENT_QA: 1dd68487effdb1dbe810457fa4e38cf4d9b485ab
+  CONSENT_RUN: '52271106998'
+  OLD_APK_SHA: 91dfbe304b7a5cbb23eaef7a09efecf009c76af46ef80bb11a5850071f32fb21
+  CERT: d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7
+  STABLE_REF_SHA: 8b0149dbcc6eee65ad749295c62afea0ba99582c
+jobs:
+  exact-signed-product:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gate exact accepted source trees, existing code and validated test actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git diff --quiet "$TARGET" HEAD -- app/src/main app/build.gradle.kts
+          git merge-base --is-ancestor "$PICKER_PRODUCT" "$TARGET"
+          git merge-base --is-ancestor "$CONSENT_PRODUCT" "$TARGET"
+          for product in "$PICKER_PRODUCT" "$CONSENT_PRODUCT"; do
+            mapfile -t files < <(git diff --name-only "$BASE" "$product")
+            for f in "${files[@]}"; do git diff --quiet "$product" "$TARGET" -- "$f"; done
+          done
+          for pair in "$PICKER_RUN:$PICKER_QA" "$CONSENT_RUN:$CONSENT_QA"; do
+            run=${pair%%:*}; sha=${pair#*:}
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha==$sha and .status=="completed" and .conclusion=="success"'
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/apk-downloads" --jq .object.sha)" = "$STABLE_REF_SHA"
+          grep -Fxq 'val appVersionCode = 78' app/build.gradle.kts
+          grep -Fxq 'val appVersionName = "0.13.30"' app/build.gradle.kts
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Preserve existing TV OAuth registration
+        env:
+          PFM_DRIVE_TV_CLIENT_ID: '660764622565-jbchfv4s4sddd4ps6dnaa384a9tns249.apps.googleusercontent.com'
+          PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
+        run: python3 tools/verify_drive_oauth.py
+      - name: Build once with original protected release signing identity
+        env:
+          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
+          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
+          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
+          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
+          PFM_DRIVE_ENABLED: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET != '' }}
+          PFM_DRIVE_TV_CLIENT_ID: '660764622565-jbchfv4s4sddd4ps6dnaa384a9tns249.apps.googleusercontent.com'
+          PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
+        run: bash tools/build_signed_release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-v78-signed-candidate
+          path: dist/
+          retention-days: 10
+  signed-tv-upgrade:
+    needs: exact-signed-product
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-signed-candidate
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: personal-file-manager-0.13.29-vc77-7ca1987
+          run-id: 52177237511
+          github-token: ${{ github.token }}
+          path: prior
+      - name: Verify original signature, package, APK bytes and install preparation
+        run: |
+          set -euo pipefail
+          mkdir -p tv-zoom-proof
+          old=$(find "$PWD/prior" -type f -name personal-file-manager-0.13.29-release-vc77-universal.apk -print -quit)
+          new=$(find "$PWD/candidate" -type f -name personal-file-manager-0.13.30-release-vc78-universal.apk -print -quit)
+          test -f "$old"; test -f "$new"
+          echo "$OLD_APK_SHA  $old" | sha256sum -c
+          bt=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -printf '%h\n' | sort -V | tail -1)
+          for pair in "old:$old" "new:$new"; do
+            label=${pair%%:*}; apk=${pair#*:}
+            "$bt/apksigner" verify --min-sdk-version 28 --print-certs "$apk" > "tv-zoom-proof/$label-sig.txt"
+            grep -q "$CERT" "tv-zoom-proof/$label-sig.txt"
+            "$bt/zipalign" -c -P 16 4 "$apk"
+          done
+          "$bt/aapt2" dump badging "$new" > tv-zoom-proof/badging.txt
+          grep -F "package: name='io.personal.filemanager' versionCode='78' versionName='0.13.30'" tv-zoom-proof/badging.txt
+          manifest=$(find candidate -name RELEASE_IDENTITY.json -type f -print -quit)
+          digest=$(sha256sum "$new" | awk '{print $1}')
+          jq -e --arg sha "$digest" --arg cert "$CERT" 'map(select(.abi=="universal"))|length==1 and (.[0]|.package=="io.personal.filemanager" and .version_code==78 and .version_name=="0.13.30" and .sha256==$sha and .certificate_sha256==$cert and .signature_verified==true and .debuggable==false and .zipalign_16k==true)' "$manifest"
+          printf '%s\n' "$digest" | tee tv-zoom-proof/new-sha256.txt
+          printf 'OLD_APK=%s\nNEW_APK=%s\n' "$old" "$new" >> "$GITHUB_ENV"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - name: .29 to exact signed .30 upgrade, retain UID and media; remote viewer regression
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          disk-size: 4096M
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tools/transfer-tests/v78-signed-acceptance.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transfer-v78-signed-tv-proof
+          path: tv-zoom-proof/
+          retention-days: 10
+  verified-owner-draft:
+    needs: signed-tv-upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {contents: write, actions: read}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-signed-candidate
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-v78-signed-tv-proof
+          path: proof
+      - name: Publish only private owner-visible draft, retrieve same served bytes
+        run: |
+          set -euo pipefail
+          r="$GITHUB_REPOSITORY"; mkdir -p delivery-proof
+          test "$(gh api "repos/$r/git/ref/heads/apk-downloads" --jq .object.sha)" = "$STABLE_REF_SHA"
+          grep -Fx 'PASS exact signed .29 -> .30, same UID, media fixture unchanged' proof/overlay.txt
+          grep -F 'PASS: real API28 double OK zoom' proof/result.txt
+          new=$(find candidate -type f -name personal-file-manager-0.13.30-release-vc78-universal.apk -print -quit)
+          digest=$(cat proof/new-sha256.txt)
+          echo "$digest  $new" | sha256sum -c
+          verify=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -1)
+          "$verify" verify --min-sdk-version 28 --print-certs "$new" | tee delivery-proof/signer.txt
+          grep -Fqi "$CERT" delivery-proof/signer.txt
+          short=${TARGET:0:8}
+          tag="manual-transfer-0.13.30-vc78-$short"
+          name="Peredacha-0.13.30-$short.apk"
+          cp "$new" "$name"
+          count=$(gh api "repos/$r/releases?per_page=100" | jq -er --arg t "$tag" '[.[]|select(.tag_name==$t)]|length')
+          if [ "$count" = 0 ]; then
+            gh release create "$tag" "$name" --repo "$r" --target "$TARGET" --draft --title 'Передача 0.13.30 · ручная проверка' --notes 'Полноэкранный выбор файлов ТВ/планшета, управление пультом, существующее безопасное встречное разрешение отправки. Подпись сохранена. OTA не опубликовано.'
+          elif [ "$count" != 1 ]; then exit 1; fi
+          release=$(gh api "repos/$r/releases?per_page=100" | jq -ce --arg t "$tag" --arg s "$TARGET" '[.[]|select(.draft==true and .target_commitish==$s and .tag_name==$t)]|if length==1 then .[0] else error("unverified draft") end')
+          asset=$(jq -ce --arg n "$name" --arg sha "sha256:$digest" '[.assets[]|select(.name==$n and .digest==$sha)]|if length==1 then .[0] else error("asset mismatch") end' <<<"$release")
+          id=$(jq -er .id <<<"$asset")
+          gh api -H 'Accept: application/octet-stream' "repos/$r/releases/assets/$id" > "$RUNNER_TEMP/served.apk"
+          echo "$digest  $RUNNER_TEMP/served.apk" | sha256sum -c
+          cmp "$name" "$RUNNER_TEMP/served.apk"
+          test "$(gh api "repos/$r/git/ref/heads/apk-downloads" --jq .object.sha)" = "$STABLE_REF_SHA"
+          jq -c --argjson asset "$asset" --arg stable "$STABLE_REF_SHA" '{release_id:.id,draft,target_commitish,tag_name,asset:($asset|{id,name,size,browser_download_url,digest}),stable_ref:$stable}' <<<"$release" | tee delivery-proof/manual-receipt.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transfer-v78-delivery-proof
+          path: delivery-proof/
+          retention-days: 10

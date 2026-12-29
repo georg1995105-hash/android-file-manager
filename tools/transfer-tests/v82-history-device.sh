@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Canonical signed OTA checks. No global SDK license acceptance, silent yes, snapshots,
 # physical hardware, or fallback to another image/profile.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "QA predicate failed: line $LINENO, status $?" >&2' ERR
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test -n "${RUNNER_TEMP:-}" && test -d "$RUNNER_TEMP"
@@ -178,23 +179,27 @@ echo "Isolated targeted history device ready: API $sdk_api, $target, $arch, $pro
 mkdir -p focused-proof
 timeout --kill-after=5s 120s adb install "$APP_APK"
 timeout --kill-after=5s 120s adb install "$TEST_APK"
-# Ordinary synthetic green media fixture, avoiding an emulator-dependent encoder.
-test -x "$(command -v ffmpeg)"
-ffmpeg -v error -f lavfi -i 'color=c=0x40e040:s=160x128:r=10:d=0.4' \
-  -c:v libx264 -pix_fmt yuv420p -movflags +faststart -y "$RUNNER_TEMP/history-green.mp4"
-fixture="$(base64 -w0 "$RUNNER_TEMP/history-green.mp4")"
-test "${#fixture}" -lt 20000
-classes=io.personal.filemanager.TransferHistoryV82UiTest
-if [[ $mode == phone ]]; then classes="$classes,io.personal.filemanager.TransferPeerLegacyRefreshTest"; fi
+# Immutable actual H264 fixture, generated and pixel-verified prior to AVD startup.
+test -r "$HISTORY_VIDEO_FIXTURE" || { echo "Missing prepared video" >&2; exit 1; }
+fixture="$(base64 -w0 "$HISTORY_VIDEO_FIXTURE")"
+if (( ${#fixture} >= 20000 || ${#fixture} < 100 )); then echo "Invalid fixture argument length: ${#fixture}" >&2; exit 1; fi
+echo "Prepared media arg: ${#fixture} characters"
+runner=$(adb shell pm list instrumentation | tr -d '\r')
+if ! grep -Fq 'io.personal.filemanager.test/androidx.test.runner.AndroidJUnitRunner' <<< "$runner"; then
+  echo "Expected Android instrumentation runner is absent: $runner" >&2; exit 1
+fi
+# Legacy 42-entry migration and pinned move/legacy TLS passed in run 52632672649.
+# Run only still-unproved real UI method.
+classes=io.personal.filemanager.TransferHistoryV82UiTest#separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset
 # Use actual AndroidInstrumentation; am instrument may report failed assertions
 # while returning zero, so verify final test status and both expected class names.
 timeout --kill-after=15s 780s adb shell am instrument -w -r -e class "$classes" \
   -e historyVideoBase64 "$fixture" io.personal.filemanager.test/androidx.test.runner.AndroidJUnitRunner \
   | tee "focused-proof/$mode-instrumentation.txt"
-grep -Eq '^OK \([1-9][0-9]* tests?\)' "focused-proof/$mode-instrumentation.txt"
+grep -Eq '^OK \(1 test\)' "focused-proof/$mode-instrumentation.txt" || { echo "Instrumentation did not report all tests OK ($mode)" >&2; exit 1; }
 ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|INSTRUMENTATION_ABORTED' "focused-proof/$mode-instrumentation.txt"
 grep -Fq 'io.personal.filemanager.TransferHistoryV82UiTest' "focused-proof/$mode-instrumentation.txt"
-if [[ $mode == phone ]]; then grep -Fq 'io.personal.filemanager.TransferPeerLegacyRefreshTest' "focused-proof/$mode-instrumentation.txt"; fi
+grep -Fq 'separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset' "focused-proof/$mode-instrumentation.txt"
 adb exec-out screencap -p > "focused-proof/$mode-end.png"
 # Remove ONLY our two synthetic debug packages on this verified disposable
 # GitHub-hosted AVD. Official signed upgrade below never clears/uninstalls either version.

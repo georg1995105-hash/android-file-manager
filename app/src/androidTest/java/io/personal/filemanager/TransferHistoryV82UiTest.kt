@@ -198,8 +198,23 @@ class TransferHistoryV82UiTest {
     private fun record(history: TransferHistory, f: File, received: Boolean) =
         history.entries.value.single { it.name == f.name && it.received == received }
 
-    private fun row(entry: TransferHistory.Entry) =
-        rule.onNodeWithTag("transfer.history.${if (entry.received) "received" else "sent"}.${entry.time}.${entry.path}")
+    private fun rowTag(entry: TransferHistory.Entry) =
+        "transfer.history.${if (entry.received) "received" else "sent"}.${entry.time}.${entry.path}"
+
+    private fun row(entry: TransferHistory.Entry) = rule.onNodeWithTag(rowTag(entry))
+
+    private fun awaitJournal(entry: TransferHistory.Entry) {
+        rule.waitUntil(12_000) {
+            rule.onAllNodesWithTag("transfer-local-picker",useUnmergedTree=true).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithText("Файл недоступен",substring=false).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithTag("transfer.sent",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithTag("transfer.received",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithTag(rowTag(entry)).fetchSemanticsNodes().isNotEmpty()
+        }
+        show(row(entry))
+        row(entry).assertHasClickAction()
+    }
 
     private fun preview(entry: TransferHistory.Entry) =
         rule.onNodeWithTag("transfer.history.preview.${entry.time}.${entry.path}",useUnmergedTree=true)
@@ -246,11 +261,11 @@ class TransferHistoryV82UiTest {
             rule.waitUntil(7_000) { rule.onAllNodesWithTag(pickerTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithTag(pickerTag,useUnmergedTree=true).assertIsDisplayed()
             rule.onNodeWithText("Файл недоступен",substring=false).assertDoesNotExist()
-            repeat(5) {
-                if (rule.onAllNodesWithTag(pickerTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()) rule.back()
-            }
-            rule.onNodeWithTag(pickerTag,useUnmergedTree=true).assertDoesNotExist()
-            show(row(entry))
+            // The picker opens at the root (folder == null). Deliver one real
+            // key to the focused Dialog window. MainRule.back() instead calls
+            // MainActivity's dispatcher and can skip the dialog's dismiss path.
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitJournal(entry)
             return
         }
         val open=AtomicReference<Intent>()
@@ -267,11 +282,17 @@ class TransferHistoryV82UiTest {
             activate(locate)
             rule.waitUntil(7_000) { open.get()!=null }
             val intent=checkNotNull(open.get())
-            assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE))
+            // ActivityResultContracts.OpenDocument from Activity 1.13.0 emits
+            // ACTION_OPEN_DOCUMENT and */* without promising CATEGORY_OPENABLE.
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT,intent.action)
+            assertEquals("*/*",intent.type)
+            assertNull(intent.data)
+            assertNull(intent.clipData)
+            assertFalse(intent.hasExtra(Intent.EXTRA_STREAM))
         } finally { instrumentation.removeMonitor(monitor) }
-        val close=rule.onNodeWithText("Закрыть",substring=false)
-        if(close.isDisplayed())activate(close)
-        show(row(entry))
+        // The intercepted picker returned RESULT_CANCELED; verify that this
+        // returned to the original journal without any extra navigation.
+        awaitJournal(entry)
     }
 
     private fun awaitColor(entry: TransferHistory.Entry, photoColor: Boolean) {
@@ -310,8 +331,8 @@ class TransferHistoryV82UiTest {
                  rule.onAllNodesWithContentDescription(file.name,substring=false).fetchSemanticsNodes().isNotEmpty())
         }
         if (tv) rule.onNodeWithTag("tv-media-surface").assertExists()
-        rule.back()
-        show(row(entry))
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        awaitJournal(entry)
     }
 
     private fun openBinary(entry: TransferHistory.Entry, file: File) {
@@ -320,6 +341,8 @@ class TransferHistoryV82UiTest {
         val testPackage = instrumentation.context.packageName
         val deadline = android.os.SystemClock.elapsedRealtime()+20_000
         var opened = ""
+        var chooserSelected = false
+        var onceSelected = false
         while (android.os.SystemClock.elapsedRealtime()<deadline) {
             val root = instrumentation.uiAutomation.rootInActiveWindow
             if (root != null) {
@@ -329,12 +352,14 @@ class TransferHistoryV82UiTest {
                 val chooser = find(root) { node -> node.packageName?.toString()!=app.packageName &&
                     node.packageName?.toString()!=testPackage &&
                     node.text?.toString()=="History QA byte viewer" }
-                if (chooser != null) clickAccessible(chooser)
-                else {
+                // The resolver can leave the chosen row visible when it adds
+                // the one-time-selection buttons. Never keep re-clicking the row.
+                if (!chooserSelected && chooser != null) chooserSelected=clickAccessible(chooser)
+                else if (chooserSelected && !onceSelected) {
                     val justOnce = find(root) { node -> node.packageName?.toString()!=app.packageName &&
                         node.packageName?.toString()!=testPackage &&
                         node.text?.toString() in setOf("Just once","Только сейчас","Только в этот раз") }
-                    if (justOnce != null) clickAccessible(justOnce)
+                    if (justOnce != null) onceSelected=clickAccessible(justOnce)
                 }
             }
             android.os.SystemClock.sleep(250)
@@ -342,9 +367,8 @@ class TransferHistoryV82UiTest {
         assertTrue("Actual separate test Activity did not verify granted bytes",opened.startsWith(expected))
         val uid = opened.removePrefix(expected).toInt()
         assertNotEquals("Reader must be a separate Android UID",Process.myUid(),uid)
-        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
-        rule.waitUntil(10_000) { rule.onAllNodesWithTag("transfer.sent").fetchSemanticsNodes().isNotEmpty() }
-        show(row(entry))
+        assertTrue(instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+        awaitJournal(entry)
     }
 
     private fun find(node: AccessibilityNodeInfo, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {

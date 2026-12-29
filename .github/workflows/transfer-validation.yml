@@ -7,6 +7,10 @@ on:
         type: choice
         options: [standard, signed-01333]
         default: standard
+      signed_lane_only:
+        description: 'Run only the signed emulator lane; separate instrumentation evidence is still required.'
+        type: boolean
+        default: false
       signed_source:
         description: Exact .33 android.yml commit (40 lowercase hex)
         type: string
@@ -152,7 +156,7 @@ jobs:
           retention-days: 7
 
   targeted-instrumentation-01333:
-    if: ${{ inputs.qa_mode == 'signed-01333' }}
+    if: ${{ inputs.qa_mode == 'signed-01333' && !inputs.signed_lane_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     steps:

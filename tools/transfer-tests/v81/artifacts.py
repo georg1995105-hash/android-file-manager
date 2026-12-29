@@ -30,8 +30,15 @@ def verify(run,aid,source,want,version,vc,destination):
    if want is None or digest==want:candidates.append((digest,raw))
   assert len(candidates)==1,'Signed APK absent or ambiguous'
   digest,raw=candidates[0];apk.write_bytes(raw)
- cert=sp.check_output([bt/'apksigner','verify','--print-certs',apk],text=True)
- assert re.findall('Signer #\\d+ certificate SHA-256 digest: ([0-9a-f]{64})',cert)==['d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7']
+ # The SDK CLI has more than one rendering for v3/v3.1 signers. Authenticated
+ # signer identity must come from the verified certificates, not human-readable output.
+ expected='d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
+ jar=bt/'lib'/'apksigner.jar'
+ classes=D/'apksig-classes';classes.mkdir(exist_ok=True)
+ if not (classes/'VerifyApkSigner.class').is_file():
+  sp.run(['javac','-cp',str(jar),'-d',str(classes),'tools/nexus-qa/VerifyApkSigner.java'],check=True)
+ sp.run([bt/'apksigner','verify',apk],check=True)
+ sp.run(['java','-cp',str(classes)+os.pathsep+str(jar),'VerifyApkSigner',str(apk),expected],check=True)
  badging=sp.check_output([bt/'aapt','dump','badging',apk],text=True)
  assert re.search(r"^package: name='io.personal.filemanager' versionCode='"+str(vc)+r"' versionName='"+re.escape(version)+r"'",badging,re.M)
  assert "application-debuggable" not in badging
@@ -39,7 +46,7 @@ def verify(run,aid,source,want,version,vc,destination):
  perms=set(re.findall(r"uses-permission[^:]*: name='([^']+)'",badging))
  return {'sha256':digest,'version':version,'vc':vc,'run':run,'artifact':aid,'source':source,'chooserLabels':sorted(labels),'permissions':sorted(perms)}
 assert re.fullmatch('[a-f0-9]{64}',os.environ['APK_SHA256'])
-a=verify('52584312504','18171986859','acc80cecbc37ca4c542efa9c7b2ef8ee9568fb30',None,'0.13.32',80,'baseline')
+a=verify('52584312504','18171986859','acc80cecbc37ca4c542efa9c7b2ef8ee9568fb30','d06006941980904b41029a9f50b0da3167cdd5da2b44dc4f7cc9357f41ae8a46','0.13.32',80,'baseline')
 b=verify(os.environ['SIGNED_RUN'],os.environ['SIGNED_ARTIFACT'],head,os.environ['APK_SHA256'],'0.13.33',81,'candidate')
 assert set(b['permissions'])<=set(a['permissions']),'Candidate requests additional permissions'
 (D/'identity.json').write_text(json.dumps({'baseline':a,'candidate':b},ensure_ascii=False))

@@ -1,5 +1,6 @@
 package io.personal.filemanager.ui.transfer
 import io.personal.filemanager.data.transfer.probeTrustedEndpoints
+import io.personal.filemanager.data.transfer.deviceStatusProbeTargets
 import io.personal.filemanager.data.transfer.findTrustedEndpoint
 import io.personal.filemanager.data.transfer.TransferHttpException
 import io.personal.filemanager.data.transfer.PeerProbeTarget
@@ -14,8 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.foundation.clickable
@@ -79,8 +78,6 @@ internal fun TransferPeerPanel(
     scan: (() -> Unit)?,
     actions: @Composable (Boolean, (suspend () -> List<java.io.File>) -> Unit) -> Unit,
     idleOperation: @Composable () -> Unit,
-    shortcuts: @Composable () -> Unit,
-    recentReceived: @Composable () -> Unit = {},
     wideLayout: Boolean = false,
     extraContent: @Composable ColumnScope.() -> Unit,
 ) {
@@ -101,33 +98,9 @@ internal fun TransferPeerPanel(
         normalizeTransferPin(value as? String)?.let { name to it }
     }.toMap()
     var knownPins by remember { mutableStateOf(readKnownPins()) }
-    // Incoming approval identifies a client secret, not its outbound TLS
-    // certificate. Show remembered incoming names without authorizing sending.
-    val inboundPrefs = remember { context.getSharedPreferences("transfer-inbound", Context.MODE_PRIVATE) }
-    fun readInboundNames(): Map<String, String> = inboundPrefs.all.mapNotNull { (id, value) ->
-        (value as? String)?.takeIf { it.isNotBlank() }?.let { id to it }
-    }.toMap()
-    var inboundNames by remember { mutableStateOf(readInboundNames()) }
-    DisposableEffect(inboundPrefs) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            inboundNames = readInboundNames()
-        }
-        inboundPrefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { inboundPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
     var verifiedNearby by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var permissionProofs by remember { mutableStateOf<Map<String, PeerPermissionObservation>>(emptyMap()) }
     var legacyOffer by remember { mutableStateOf<Pair<TransferClient, String>?>(null) }
-    var inboundHelp by rememberSaveable { mutableStateOf<String?>(null) }
-    val mutualPrefs = remember { context.getSharedPreferences("transfer-mutual-v1", Context.MODE_PRIVATE) }
-    // Same durable event that creates the outbound row removes its legacy
-    // receive-only duplicate. Listen even when an existing outgoing pin stays.
-    var consentRevision by remember { mutableIntStateOf(0) }
-    DisposableEffect(mutualPrefs) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> consentRevision++ }
-        mutualPrefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { mutualPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
     var resumeRevision by remember { mutableIntStateOf(0) }
     var foreground by remember { mutableStateOf(false) }
     var proofEpoch by remember { mutableLongStateOf(-1L) }
@@ -468,7 +441,7 @@ internal fun TransferPeerPanel(
         val advertised = visible.distinctBy { it.address }.sortedByDescending {
             it.name.removePrefix("Мои файлы ") in knownPins
         }.map { PeerProbeTarget(it.address, knownPins[it.name.removePrefix("Мои файлы ")]) }
-        val targets = (advertised.filter { it.expectedPin != null } + cachedTargets + advertised).filterNot { it.address in own.addresses }.distinctBy { it.address }
+        val targets = deviceStatusProbeTargets(advertised, cachedTargets, own.addresses)
         if (targets.isEmpty()) {
             delay(1500L)
             checkedPins = pins
@@ -546,7 +519,7 @@ internal fun TransferPeerPanel(
             val peer = if (automaticKnown && expectedPin != null) connectKnown(name, expectedPin, endpoint)
                 else connect(name, requireNotNull(endpoint), expectedPin = expectedPin, mutualIntent = mutualIntent,
                     pairingCode = pairingCode)
-            if (!explicitMutual) sendConsented(peer, name, intended)
+            if (!mutualIntent && !explicitMutual) sendConsented(peer, name, intended)
             val pin = normalizeTransferPin(peer.pin)
             if (explicitMutual && pin != null && peer.trusted && peer.supportsReciprocal && session.client === peer &&
                 TransferMutualConsent.canRequest(context.applicationContext, pin))
@@ -555,8 +528,6 @@ internal fun TransferPeerPanel(
     }
     fun submitFiles(source: suspend () -> List<java.io.File>) {
         if (busy || session.preparingSelection || !session.queueLoaded || queue != null) return
-        val pickedFor = session.client?.takeIf { it.token.isNotEmpty() }?.pin
-        val pickedForName = session.connectedName
         session.preparingSelection = true
         message = ""
         session.clearSendConsent()
@@ -573,14 +544,7 @@ internal fun TransferPeerPanel(
                     message = "Не удалось подготовить выбранные файлы"
                     return@launch
                 }
-                session.armSendConsent(items, pickedFor)
-                val peer = session.client
-                if (pickedFor != null && peer != null && peer.token.isNotEmpty() &&
-                    matchesTransferPin(pickedFor, peer.pin.orEmpty()) && !busy && queue == null) {
-                    session.preparingSelection = false
-                    message = "Подготовка отправки…"
-                    runTransfer { sendConsented(peer, pickedForName, items) }
-                }
+                session.armSendConsent(items, null)
             } catch (e: CancellationException) {
                 // Hashing is service-scoped, not a child of this picker job. Revoke
                 // only this generation, including a commit raced against await.
@@ -639,14 +603,7 @@ internal fun TransferPeerPanel(
     var dismissPending by remember { mutableStateOf<TransferQueue?>(null) }
     val selectedPin = if (connected) normalizeTransferPin(currentPeer?.pin) else null
     val rows = transferDeviceRows(knownPins, verifiedNearby, observed, selectedPin, connectedName)
-    val inboundOnly = remember(inboundNames, knownPins, consentRevision) {
-        inboundNames.filterKeys { id -> TransferMutualConsent.migratedPin(context.applicationContext, id)
-            ?.let { it in knownPins.values } != true }
-    }
-    fun ready(pin: String, endpoint: String?): Boolean = endpoint != null && foreground &&
-        permissionProofs[endpoint]?.takeIf { it.fresh(pin, networkEpoch, resumeRevision) }
-            ?.proof == TransferPermissionProof.AUTHORIZED
-    val readyCount = rows.count { ready(it.pin, it.endpoint) }
+    val choosingRecipient = own.shared > 0 && session.hasSendConsent(manager.selectedFiles())
     val unknownNearby = visible.filterNot { it.address in verifiedNearby ||
         (selectedPin != null && it.address == currentPeer?.base) }.distinctBy { it.address }
     val devices: @Composable () -> Unit = {
@@ -654,8 +611,6 @@ internal fun TransferPeerPanel(
         Column(Modifier.fillMaxWidth().testTag("transfer.devices"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Устройства", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                if (!wideLayout) Text("${readyCount} в сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium)
             }
             if (rows.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
@@ -708,63 +663,14 @@ internal fun TransferPeerPanel(
                                 if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = "Выбранное устройство",
                                     tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
                             }
-                            // Manual setup is still available for previously paired devices.
-                            val canAskAgain = remember(pin, selected, consentRevision) {
-                                selected && TransferMutualConsent.canRequest(context.applicationContext, pin)
-                            }
-                            if (canAskAgain) TextButton(
-                                enabled = mayClick,
-                                onClick = { selectPeer(name, endpoint, pin, automaticKnown = true, explicitMutual = true) },
-                                modifier = Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
-                                    .testTag("transfer.mutual.explicit"),
-                            ) { Text("Разрешить приём от этого устройства") }
                             if (index < rows.size - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
                         }
                     }
                 }
             }
-            if (inboundOnly.isNotEmpty()) {
-                Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("Могут отправлять сюда", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    inboundOnly.entries.sortedBy { it.value.lowercase(java.util.Locale.ROOT) }
-                        .forEach { (id, name) ->
-                            key(id) {
-                                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                    .tvRemoteFocus(rowShape).testTag("transfer.inbound.device")
-                                    .clickable(enabled = canConnect, role = Role.Button) { inboundHelp = name }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.bodyLarge)
-                                        Text("Только приём · настроить отправку", style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "Настроить отправку",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                }
-            }
-            if (!wideLayout) TextButton(
-                enabled = canConnect, onClick = { if (scan != null) scan() else addOpen = true },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 45.dp).tvRemoteFocus(rowShape)
-                    .testTag("transfer.add.device"), shape = rowShape,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Icon(Icons.Filled.Add, null)
-                    Text("Подключить устройство")
-                }
-            }
+            if (choosingRecipient && scan != null) TextButton(
+                enabled = canConnect, onClick = scan, modifier = Modifier.tvRemoteFocus(),
+            ) { Text("Сканировать QR") }
         }
     }
     val operation: @Composable () -> Unit = {
@@ -818,7 +724,7 @@ internal fun TransferPeerPanel(
                 }
             }
         } else {
-            if (own.shared > 0 && session.hasSendConsent(manager.selectedFiles())) {
+            if (choosingRecipient) {
                 TransferMaterialBlock(tag = "transfer.send.pick-peer") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Выберите получателя · ${own.shared}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -831,29 +737,8 @@ internal fun TransferPeerPanel(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Keep the ActivityResult launcher in one stable composition position across window sizes.
         actions(canConnect, ::submitFiles)
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (wideLayout) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) { shortcuts() }
-                    TransferWideActionCard(
-                        label = "Подключить устройство",
-                        onClick = { if (scan != null) scan() else addOpen = true },
-                        modifier = Modifier.weight(1f),
-                        enabled = canConnect,
-                        tag = "transfer.add.device",
-                        supporting = "${readyCount} в сети",
-                    ) { modifier, tint -> Icon(Icons.Filled.Add, null, modifier, tint = tint) }
-                }
-                operation()
-                devices()
-            } else if (maxWidth >= 640.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { operation(); shortcuts() }
-                Column(Modifier.weight(1f)) { devices() }
-            } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                operation(); devices(); shortcuts()
-            }
-        }
-        recentReceived()
+        operation()
+        if (choosingRecipient && pending == null) devices()
     }
     if (addOpen) AlertDialog(
         onDismissRequest = { addOpen = false }, title = { Text("Подключить устройство") },
@@ -871,22 +756,6 @@ internal fun TransferPeerPanel(
         } },
         confirmButton = { TextButton(onClick = { addOpen = false }, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") } },
     )
-    inboundHelp?.let { name ->
-        AlertDialog(
-            onDismissRequest = { inboundHelp = null },
-            title = { Text("Отправка на «$name»") },
-            text = { Text(if (scan != null)
-                "Откройте «Принять» на «$name» и отсканируйте QR один раз. Устройство запомнится для отправки и приёма."
-                else "На «$name» выберите это устройство и разрешите приём в «Передаче».") },
-            confirmButton = { TextButton(onClick = {
-                inboundHelp = null
-                scan?.invoke()
-            }, modifier = Modifier.tvRemoteFocus()) { Text(if (scan != null) "Сканировать QR" else "Понятно") } },
-            dismissButton = if (scan != null) {
-                { TextButton(onClick = { inboundHelp = null }, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") } }
-            } else null,
-        )
-    }
     val offer = legacyOffer?.takeIf { (peer, _) ->
         session.client === peer && canConnect && foreground && !additionalOpen && !addOpen
     }
@@ -963,8 +832,17 @@ internal fun TransferPeerPanel(
                         Text("Без подтверждения: ${item.name}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if (canConnect && scan != null) TextButton(onClick = { onAdditionalClose(); addOpen = true },
-                    modifier = Modifier.tvRemoteFocus()) { Text("Поиск устройств рядом") }
+                if (!choosingRecipient && rows.isNotEmpty()) devices()
+                if (canConnect) TransferMenuAction("Поиск устройств рядом", isTv,
+                    onClick = { onAdditionalClose(); addOpen = true })
+                val currentPin = currentPeer?.pin
+                if (currentPin != null && canConnect &&
+                    TransferMutualConsent.canRequest(context.applicationContext, currentPin)) {
+                    TransferMenuAction("Разрешить приём от этого устройства", isTv, onClick = {
+                        onAdditionalClose()
+                        selectPeer(connectedName, currentPeer.base, currentPin, automaticKnown = true, explicitMutual = true)
+                    })
+                }
 
                 if (isTv) TransferMenuAction(
                     label = if (manual) "Скрыть ввод адреса" else "Подключиться по адресу",

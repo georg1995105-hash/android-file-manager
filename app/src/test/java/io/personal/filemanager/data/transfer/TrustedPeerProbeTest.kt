@@ -31,6 +31,22 @@ class TrustedPeerProbeTest {
     private val unknown = (64..95).joinToString(":") { "%02X".format(it) }
     private fun address(i: Int) = "https://192.168.77." + i + ":40000"
 
+    @Test fun anOldDeviceWithTheSameNameDoesNotHideTheNewPinnedDevice() = runBlocking {
+        val tv = address(1)
+        val untrusted = address(2)
+        val targets = deviceStatusProbeTargets(
+            listOf(PeerProbeTarget(tv, known), PeerProbeTarget(untrusted)),
+            listOf(PeerProbeTarget(tv, otherKnown)), emptyList(),
+        )
+        val results = mutableListOf<PeerProbeResult<String>>()
+        probeTrustedEndpoints(targets, setOf(known, otherKnown),
+            inspect = { if (it == tv) otherKnown else unknown },
+            authenticate = { _, pin -> pin },
+            onResult = { results.add(it) })
+        assertEquals(listOf(tv, untrusted), targets.map { it.address })
+        assertEquals(listOf(otherKnown), results.mapNotNull { it.authenticated })
+    }
+
     @Test fun staleEndpointRefreshAcceptsOnlySavedCertificate() = runBlocking {
         val stale=address(1);val wrong=address(2);val replacement=address(3)
         var available=listOf(stale,wrong)

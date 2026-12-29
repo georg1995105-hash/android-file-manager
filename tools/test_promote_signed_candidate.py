@@ -236,7 +236,14 @@ class PromotionTests(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         probe.extract_candidate(src,root/f"bad-{code}.apk",digest)
                     inspect.assert_not_called()
-        self.assertEqual(probe.checkout_identity(),(78,"0.13.30"))
+            checkout = root / "app" / "build.gradle.kts"
+            checkout.parent.mkdir()
+            with patch.object(probe, "__file__", str(root / "tools/nexus-qa/candidate.py")):
+                checkout.write_text('val appVersionCode = 78\nval appVersionName = "0.13.30"\n')
+                self.assertEqual(probe.checkout_identity(), (78, "0.13.30"))
+                checkout.write_text('val appVersionCode = 79\nval appVersionName = "0.13.31"\n')
+                with self.assertRaisesRegex(ValueError, "explicitly protected Nexus checkout"):
+                    probe.checkout_identity()
 
 
 if __name__ == "__main__":

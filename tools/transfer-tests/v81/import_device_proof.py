@@ -184,7 +184,14 @@ def download(artifact):
 
 
 def joblog(job):
-    return command(f"actions/jobs/{job}/logs",4*1024*1024)
+    require(job==PRIOR_JOB, "Unexpected prior job")
+    # Read the official bounded ZIP as binary data. Never print raw terminal/control sequences.
+    logzip=command(f"actions/runs/{PRIOR_RUN}/attempts/1/logs",4*1024*1024)
+    with zipfile.ZipFile(io.BytesIO(logzip)) as z:
+        matches=[v for v in z.infolist() if v.filename=="1_exact-signed-01333.txt"]
+        require(len(matches)==1 and 0<matches[0].file_size<4*1024*1024,"Missing exact named prior job log")
+        data=z.read(matches[0])
+    return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]",b"",data)
 
 
 def main():

@@ -51,6 +51,16 @@ test -r /dev/kvm && test -w /dev/kvm
 phone='system-images;android-35;google_apis;x86_64'; tv='system-images;android-30;android-tv;x86'
 sdkmanager --install emulator platform-tools "$phone"
 python3 "$src/check_tv_image.py"
+# All system libraries come from the already exercised GitHub-hosted signed-UI runner setup.
+# Android Emulator keeps private Qt/device libraries in its own SDK; include them for ldd only.
+emu_root="$ANDROID_HOME/emulator"
+qemu="$emu_root/qemu/linux-x86_64/qemu-system-x86_64"
+test -x "$qemu"
+sdk_dirs="$(find "$emu_root/lib64" -type f -name '*.so*' -printf '%h\n' | sort -u | paste -sd:)"
+test -n "$sdk_dirs"
+missing="$(env LD_LIBRARY_PATH="$sdk_dirs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$qemu" | awk '/=> not found/{print $1}')"
+if test -n "$missing"; then printf 'Missing Android Emulator runtime libraries: %s\n' "$missing";exit 127;fi
+emulator -version >/dev/null
 ver="$(emulator -version | sed -nE 's/.*[Ee]mulator version ([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' | head -1)"
 test -n "$ver" && test "$(printf '%s\n' 36.5 "$ver" | sort -V | head -1)" = 36.5
 adb start-server >/dev/null

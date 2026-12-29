@@ -10,6 +10,14 @@ import java.util.concurrent.atomic.AtomicInteger
 internal data class PeerProbeTarget(val address: String, val expectedPin: String? = null)
 internal data class PeerProbeResult<T>(val target: PeerProbeTarget, val pin: String?, val authenticated: T?)
 
+/** Only the actual certificate identifies a device in the status list.
+ * A name shared by two devices only affects the order of the probes. */
+internal fun deviceStatusProbeTargets(
+    advertised: List<PeerProbeTarget>, saved: List<PeerProbeTarget>, localAddresses: Collection<String>,
+): List<PeerProbeTarget> =
+    (advertised.filter { it.expectedPin != null } + saved + advertised)
+        .map { it.address }.distinct().filterNot { it in localAddresses }.map { PeerProbeTarget(it) }
+
 /** Concurrent bounded workers, with each result delivered immediately on the
  * calling context. A cancelled discovery epoch cannot publish late results. */
 internal suspend fun <T> probeTrustedEndpoints(

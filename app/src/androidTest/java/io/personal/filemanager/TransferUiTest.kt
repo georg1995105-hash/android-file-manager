@@ -22,19 +22,12 @@ class TransferUiTest {
         rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("hub-tab-TRANSFER").performSemanticsAction(SemanticsActions.RequestFocus)
         rule.onNodeWithTag("hub-tab-TRANSFER").performKeyInput { pressKey(Key.DirectionCenter) }
-        // Explicit receive starts the listener. Modal QR dismissal does not stop it.
-        rule.waitText("Принять", 15000)
-        rule.remoteCenter("Принять")
         rule.waitUntil(15_000) {
             rule.onAllNodesWithContentDescription("QR подключения").fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithContentDescription("QR подключения").assertIsDisplayed()
-        rule.remoteCenter("Готово")
-        rule.waitText("Готов к приёму", 15000)
-        rule.remoteCenter("Показать QR-код")
-        rule.onNodeWithContentDescription("QR подключения").assertIsDisplayed()
-        rule.remoteCenter("Остановить приём")
-        rule.waitText("Принять", 15000)
+        rule.onNodeWithTag("transfer.mode.receive").assertDoesNotExist()
+        rule.onNodeWithTag("transfer.mode.send").assertDoesNotExist()
     }
 
     @Test fun receivedFilesAppearImmediatelyAndOpenFromRemote() {
@@ -57,11 +50,7 @@ class TransferUiTest {
         rule.waitUntil(20000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("hub-tab-TRANSFER").performSemanticsAction(SemanticsActions.RequestFocus)
         rule.onNodeWithTag("hub-tab-TRANSFER").performKeyInput { pressKey(Key.DirectionCenter) }
-        rule.waitText("Принять",15000)
-        rule.remoteCenter("Принять")
         rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("QR подключения").fetchSemanticsNodes().isNotEmpty() }
-        rule.remoteCenter("Готово")
-        rule.waitText("Готов к приёму",15000)
         val address = java.net.URI(manager.state.value.browserAddresses.first())
         fun request(method: String, path: String, body: ByteArray = byteArrayOf(),
                     headers: Map<String,String> = emptyMap()): String {
@@ -95,8 +84,10 @@ class TransferUiTest {
                 request("POST","/upload/$id",headers=auth)
                 val output=java.io.File(manager.receivedDirectory,name)
                 assertArrayEquals(data,output.readBytes())
-                rule.waitUntil(15000) { rule.onAllNodesWithTag("transfer.received."+output.canonicalPath).fetchSemanticsNodes().isNotEmpty() }
             }
+            val additional = rule.onNodeWithTag("transfer.more")
+            additional.performSemanticsAction(SemanticsActions.RequestFocus)
+            additional.performKeyInput { pressKey(Key.DirectionCenter) }
             val first=java.io.File(manager.receivedDirectory,payloads.first().first)
             rule.onNodeWithTag("transfer.received."+first.canonicalPath).assertDoesNotExist()
             payloads.drop(1).forEach { (name,_) ->

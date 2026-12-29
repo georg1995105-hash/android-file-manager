@@ -54,4 +54,5 @@ sleep 3
 adb shell dumpsys activity activities > ota-activity.txt
 grep -Eq 'mResumedActivity:.*io\.personal\.filemanager/\.MainActivity|topResumedActivity=ActivityRecord.*io\.personal\.filemanager/\.MainActivity|ResumedActivity: ActivityRecord.*io\.personal\.filemanager/\.MainActivity' ota-activity.txt
 adb exec-out screencap -p > ota-screen.png
+python3 tools/transfer-tests/verify-inline-pairing.py tv "$TMP/transfer-proof"
 echo "PASS: verified signed candidate, upgraded vc${old[2]} -> vc${new[2]} without uninstall, same UID"

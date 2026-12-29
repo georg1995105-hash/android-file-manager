@@ -39,8 +39,14 @@ object FileActions {
 
     fun openExternally(context: Context, entry: FileEntry) {
         val uri = contentUri(context, entry.path) ?: return toast(context, "Не удалось получить ссылку на файл")
+        openContentUri(context, uri, mimeOf(entry))
+    }
+
+    /** Only explicit picker or journal-linked content URI, never file:// or remote web links. */
+    fun openContentUri(context: Context, uri: Uri, mime: String) {
+        if (uri.scheme != "content") return toast(context, "Файл недоступен")
         val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, mimeOf(entry))
+            .setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             context.startActivity(intent)

@@ -40,6 +40,7 @@ class TransferManager(private val context: Context) {
         @Volatile var cancelled: Boolean = false, @Volatile var receivedBytes: Long = 0, var finishedAt: Long = 0)
     data class Shared(val file: File, val name: String, val size: Long, val modified: Long, val hash: String) {
         internal var original: FileStamp? = null
+        internal var sourceUri: String = ""
         val canDelete get() = original != null
         internal fun unchanged() = canDelete && file.length() == size && file.lastModified() == modified &&
             file.stamp() == original
@@ -346,7 +347,10 @@ class TransferManager(private val context: Context) {
                             val hash = fileHashes(f) { request.ensureActive() }.first
                             check(size == f.length() && modified == f.lastModified()) { "Файл изменился: ${f.name}" }
                             val relative = if (root.isDirectory) root.name + "/" + rootPath.relativize(path) else root.name
-                            found[id()] = Shared(f, relative, size, modified, hash).apply { original = stamp }
+                            found[id()] = Shared(f, relative, size, modified, hash).apply {
+                                original = stamp
+                                sourceUri = LocalShareFiles.sourceFor(f)
+                            }
                         }
                     }
                 }

@@ -78,12 +78,23 @@ class TransferClient(address: String, internal val pin: String? = null,
         require(timeoutMillis in 250..10_000)
         var actual = ""
         val network = lanNetwork()
-        (network?.socketFactory?.createSocket() ?: Socket()).use { raw ->
-            raw.soTimeout = timeoutMillis
-            raw.connect(InetSocketAddress(peerIp, port), timeoutMillis)
-            (ssl { actual = it }.socketFactory.createSocket(raw, host, port, true) as SSLSocket).use {
+        if (network == null) {
+            // Preserve the deployed default TLS path when Android already
+            // routes this peer. In particular, do not opt out of VPN policy.
+            val socket = ssl { actual = it }.socketFactory.createSocket() as SSLSocket
+            socket.use {
                 it.soTimeout = timeoutMillis
+                it.connect(InetSocketAddress(host, port), timeoutMillis)
                 it.startHandshake()
+            }
+        } else {
+            network.socketFactory.createSocket().use { raw ->
+                raw.soTimeout = timeoutMillis
+                raw.connect(InetSocketAddress(peerIp, port), timeoutMillis)
+                (ssl { actual = it }.socketFactory.createSocket(raw, host, port, true) as SSLSocket).use {
+                    it.soTimeout = timeoutMillis
+                    it.startHandshake()
+                }
             }
         }
         return actual

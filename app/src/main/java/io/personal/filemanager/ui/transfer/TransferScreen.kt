@@ -216,7 +216,7 @@ fun TransferScreen(
                     Button(onClick = ::scanRecipient, enabled = hasCamera,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
-                        modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("transfer.add.device")) {
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("transfer.add.device")) {
                         Text("Сканировать QR")
                     }
                     IconButton(onClick = { additional = true }, modifier = Modifier.tvRemoteFocus()
@@ -334,7 +334,7 @@ fun TransferScreen(
                 extraContent = {
                     TransferMenuAction("Папка приёма", isTv,
                         onClick = { additional = false; pickReceiveFolder = true })
-                    TransferMenuAction("Полученные файлы", isTv, onClick = { additional = false; openInbox() })
+                    TransferMenuAction("Открыть папку приёма", isTv, onClick = { additional = false; openInbox() })
                     if (!isTv) TransferMenuAction("Мой QR-код", false, onClick = {
                         additional = false
                         myQr = true

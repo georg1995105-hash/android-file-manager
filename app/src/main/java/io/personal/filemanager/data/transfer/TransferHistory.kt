@@ -26,6 +26,8 @@ internal class TransferHistory(private val context: Context) {
     data class Entry(
         val time: Long, val peer: String, val size: Long, val path: String,
         val received: Boolean, val verified: Boolean, val apkHash: String,
+        val sourcePath: String = "", val sourceUri: String = "",
+        val sourceModified: Long = 0L, val sourceHash: String = "",
     ) {
         val name get() = File(path).name
         val installable get() = received && verified && name.endsWith(".apk", true) && apkHash.matches(Regex("[a-f0-9]{64}"))
@@ -36,14 +38,76 @@ internal class TransferHistory(private val context: Context) {
         List(minOf(array.length(), 50)) { i ->
             with(array.getJSONObject(i)) {
                 Entry(getLong("time"), getString("peer"), getLong("size"), getString("path"),
-                    getBoolean("received"), getBoolean("verified"), optString("apkHash"))
+                    getBoolean("received"), getBoolean("verified"), optString("apkHash"),
+                    optString("sourcePath"), optString("sourceUri"), optLong("sourceModified"), optString("sourceHash"))
             }
         }
     }.getOrDefault(emptyList()))
     val entries = records.asStateFlow()
 
-    fun sent(item: TransferManager.Shared, device: String, verified: Boolean) =
-        add(Entry(System.currentTimeMillis(), device.take(100), item.size, item.name, false, verified, ""))
+    fun sent(item: TransferManager.Shared, device: String, verified: Boolean) {
+        // Never mistake a disposable staging copy for the original. It is
+        // deleted on process restart; the provider UA remains authoritative.
+        val ordinary = runCatching {
+            val file = item.file.canonicalFile
+            file.takeIf { it.isFile && it.canRead() &&
+                it == item.file.absoluteFile &&
+                !it.toPath().startsWith(context.cacheDir.canonicalFile.toPath()) &&
+                it.length() == item.size && it.lastModified() == item.modified }
+        }.getOrNull()
+        add(Entry(System.currentTimeMillis(), device.take(100), item.size, item.name, false, verified, "",
+            sourcePath = ordinary?.path.orEmpty(), sourceUri = item.sourceUri,
+            sourceModified = ordinary?.lastModified() ?: 0L, sourceHash = item.hash))
+    }
+
+    /** Explicit document-picker result only, never guess a legacy original by display name. */
+    suspend fun locate(entry: Entry, uri: android.net.Uri): Entry {
+        require(uri.scheme == "content") { "Выберите локальный файл" }
+        val resolver = context.contentResolver
+        val matched = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME,
+            android.provider.OpenableColumns.SIZE), null, null, null)?.use {
+            it.moveToFirst() && it.getString(0) == entry.name && !it.isNull(1) && it.getLong(1) == entry.size
+        } == true
+        check(matched) { "Имя или размер не совпадает. Выберите исходный файл." }
+        verifyLocated(entry) { resolver.openInputStream(uri) ?: error("Файл недоступен") }
+        // This is a narrow existing OpenDocument grant, not any global permission.
+        runCatching { resolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        return attachSource(entry, uri = uri.toString())
+    }
+
+    /** Local picker alternative for TV without a system DocumentsUI provider. */
+    suspend fun locateLocal(entry: Entry, file: File): Entry {
+        check(file.absoluteFile == file.canonicalFile && file.isFile && file.canRead() &&
+            file.name == entry.name && file.length() == entry.size) { "Имя или размер не совпадает. Выберите исходный файл." }
+        verifyLocated(entry) { Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS) }
+        return attachSource(entry, path = file.path, modified = file.lastModified())
+    }
+
+    private suspend fun verifyLocated(entry: Entry, stream: () -> java.io.InputStream) {
+        val expected = entry.sourceHash.ifBlank { entry.apkHash }
+        if (!expected.matches(Regex("[a-f0-9]{64}"))) return
+        val hash = MessageDigest.getInstance("SHA-256")
+        stream().use {
+            val buffer = ByteArray(256 * 1024)
+            var remaining = entry.size
+            while (remaining > 0) {
+                currentCoroutineContext().ensureActive()
+                val n = it.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                check(n > 0) { "Файл изменился" }
+                hash.update(buffer, 0, n)
+                remaining -= n
+            }
+            check(it.read() == -1 && hash.digest().hex() == expected) { "Файл не совпадает с историей передачи" }
+        }
+    }
+
+    @Synchronized
+    private fun attachSource(entry: Entry, path: String = "", uri: String = "", modified: Long = 0L): Entry {
+        check(entry in records.value) { "Запись истории уже недоступна" }
+        val updated = entry.copy(sourcePath = path, sourceUri = uri, sourceModified = modified)
+        persist(records.value.map { if (it == entry) updated else it })
+        return updated
+    }
 
     /** Передавать SHA-256 только после проверенного приёма от приложения по TLS. */
     fun received(file: File, size: Long, hash: String, peer: String = "") {
@@ -58,11 +122,16 @@ internal class TransferHistory(private val context: Context) {
 
     @Synchronized
     private fun add(entry: Entry) {
-        val next = listOf(entry) + records.value.take(49)
+        persist(listOf(entry) + records.value.take(49))
+    }
+
+    private fun persist(next: List<Entry>) {
         val array = JSONArray()
         for (e in next) array.put(JSONObject().put("time", e.time).put("peer", e.peer)
             .put("size", e.size).put("path", e.path).put("received", e.received)
-            .put("verified", e.verified).put("apkHash", e.apkHash))
+            .put("verified", e.verified).put("apkHash", e.apkHash)
+            .put("sourcePath", e.sourcePath).put("sourceUri", e.sourceUri)
+            .put("sourceModified", e.sourceModified).put("sourceHash", e.sourceHash))
         prefs.edit().putString("records", array.toString()).apply()
         records.value = next
     }

@@ -12,6 +12,15 @@ import java.io.File
 internal object LocalShareFiles {
     // Only this app's disposable cache; never remove user-selected originals.
     private var cleaned = false
+    // Only the active, explicitly selected batch; no copying of source content for history.
+    private val sources = linkedMapOf<String, String>()
+    @Synchronized
+    fun sourceFor(file: File): String = sources.remove(file.absolutePath).orEmpty()
+    @Synchronized
+    private fun rememberSource(file: File, uri: Uri) {
+        sources[file.absolutePath] = uri.toString()
+        while (sources.size > 200) sources.remove(sources.keys.first())
+    }
 
     // Called on I/O by the first staging/upload request, never on the application startup thread.
     @Synchronized
@@ -60,6 +69,11 @@ internal object LocalShareFiles {
                         out.fd.sync()
                     }
                 }
+                // OpenDocument offers a narrow persistable grant. SEND/GET_CONTENT
+                // grants are never expanded: if they expire, the journal offers Locate.
+                if (fromPicker) runCatching { resolver.takePersistableUriPermission(uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                rememberSource(file, uri)
                 file
             }
         }catch(e:Exception){batch.deleteRecursively();throw e}

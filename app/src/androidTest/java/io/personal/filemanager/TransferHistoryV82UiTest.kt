@@ -1,0 +1,465 @@
+package io.personal.filemanager
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
+import android.os.Process
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.personal.filemanager.data.transfer.TransferHistory
+import io.personal.filemanager.data.transfer.TransferManager
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+
+/** Device instrumentation over the real journal, thumbnails, app navigation and ordinary URI grant.
+ * Only disposable files and a deliberately pristine app history are used. No permission grants.
+ */
+@RunWith(AndroidJUnit4::class)
+class TransferHistoryV82UiTest {
+    @get:Rule val rule = createAndroidComposeRule<MainActivity>()
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val app get() = rule.activity.application as FileManagerApp
+    private val tv get() = rule.activity.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK ==
+        Configuration.UI_MODE_TYPE_TELEVISION
+
+    private class LegacyContext(base: Context, private val namespace: String) : ContextWrapper(base) {
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
+            super.getSharedPreferences(if (name == "transfer-history") namespace else name, mode)
+    }
+
+    @Test fun fortyTwoPersistedV81RowsSurviveReopenAndOneNewReceipt() {
+        val namespace = "qa-history-v82-" + UUID.randomUUID().toString()
+        val context = LegacyContext(app, namespace)
+        val prefs = context.getSharedPreferences("transfer-history", Context.MODE_PRIVATE)
+        val prefix = "history-v82-" + UUID.randomUUID().toString()
+        val root = File(app.filesDir.canonicalFile, "received")
+        check(root.isDirectory || root.mkdirs())
+        val array = JSONArray()
+        val expected = (0 until 42).map { i ->
+            val received = i % 2 == 0
+            val name = "$prefix-${if (received) "in" else "out"}-$i.bin"
+            val path = if (received) File(root, name).absolutePath else name
+            JSONObject().put("time", 1_700_000_100_000L - i).put("peer", "Fixture peer $i")
+                .put("size", (100+i).toLong()).put("path", path).put("received", received)
+                .put("verified", i % 3 == 0).put("apkHash", "").also { array.put(it) }
+        }
+        try {
+            assertTrue(prefs.edit().putString("records", array.toString()).commit())
+            val before = TransferHistory(context).entries.value
+            assertEquals(42,before.size)
+            assertEquals(21,before.count { it.received })
+            assertEquals(21,before.count { !it.received })
+            before.forEachIndexed { index, entry ->
+                val old = expected[index]
+                assertEquals(old.getLong("time"),entry.time)
+                assertEquals(old.getString("peer"),entry.peer)
+                assertEquals(old.getLong("size"),entry.size)
+                assertEquals(old.getString("path"),entry.path)
+                assertEquals(old.getBoolean("received"),entry.received)
+                assertEquals(old.getBoolean("verified"),entry.verified)
+                assertEquals(File(old.getString("path")).name,entry.name)
+                // Old sent basenames must not acquire an arbitrary local source.
+                if (!entry.received) assertEquals("",entry.sourcePath)
+            }
+            val fresh = TransferHistory(context)
+            assertEquals(before,fresh.entries.value)
+            val added = File(root,"$prefix-added.bin").apply { writeBytes(byteArrayOf(4,2,8)) }
+            try {
+                fresh.received(added,added.length(),sha(added),"New fixture")
+                assertEquals(43,fresh.entries.value.size)
+                assertEquals(before,fresh.entries.value.drop(1))
+                assertEquals(fresh.entries.value,TransferHistory(context).entries.value)
+            } finally { assertTrue(added.delete()) }
+        } finally {
+            // This namespace is exclusively synthetic. The installed real history is never reset.
+            assertTrue(app.deleteSharedPreferences(namespace))
+        }
+    }
+
+    @Test fun separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset() {
+        val manager = app.container.transfer
+        val history = manager.history
+        assertTrue("Run this targeted QA on a pristine disposable installation",history.entries.value.isEmpty())
+        val unique = "history-v82-" + UUID.randomUUID().toString()
+        val root = File(app.filesDir.canonicalFile,"received")
+        check(root.isDirectory || root.mkdirs())
+        val owned = mutableListOf<File>()
+        fun file(suffix: String): File = File(root,"$unique-$suffix").also { owned += it; check(!it.exists()) }
+        val missingSent = File(app.cacheDir,"$unique-sent-missing.bin").also { owned += it; it.writeText("staged only") }
+        val missingReceived = file("received-missing.bin").apply { writeText("temporarily here") }
+        val sentPhoto = file("sent-photo.jpg")
+        val sentVideo = file("sent-video.mp4")
+        val sentBinary = file("sent-binary.bin").apply { writeBytes(byteArrayOf(5,7,9,11)) }
+        val receivedPhoto = file("received-photo.jpg")
+        val receivedVideo = file("received-video.mp4")
+        val receivedBinary = file("received-binary.bin").apply { writeBytes(byteArrayOf(8,6,4,2)) }
+        try {
+            enterTransfer()
+            // Exercise the real staging/selection path, including a non-durable cache source.
+            addSent(manager,listOf(missingSent))
+            history.received(missingReceived,missingReceived.length(),sha(missingReceived),"Fixture receipt")
+            assertTrue(missingSent.delete());assertTrue(missingReceived.delete())
+            val unavailableSent = record(history,missingSent,false)
+            val unavailableReceived = record(history,missingReceived,true)
+            assertEquals("",unavailableSent.sourcePath)
+            assertSections()
+            assertUnavailable(unavailableSent)
+            assertUnavailable(unavailableReceived)
+            assertEquals(2,history.entries.value.size)
+
+            createPhoto(sentPhoto)
+            createPhoto(receivedPhoto)
+            createVideo(sentVideo)
+            sentVideo.copyTo(receivedVideo)
+            addSent(manager,listOf(sentPhoto,sentVideo,sentBinary))
+            listOf(receivedPhoto,receivedVideo,receivedBinary).forEach {
+                history.received(it,it.length(),sha(it),"Fixture receipt")
+            }
+            val before = history.entries.value.toList()
+            assertEquals(8,before.size)
+            assertEquals(4,before.count { it.received })
+            assertEquals(4,before.count { !it.received })
+            assertSections()
+            for ((f,received) in listOf(sentPhoto to false,sentVideo to false,sentBinary to false,
+                                        receivedPhoto to true,receivedVideo to true,receivedBinary to true)) {
+                val entry = record(history,f,received)
+                if (!received) assertEquals(f.canonicalPath,entry.sourcePath)
+                show(row(entry))
+                row(entry).assertHasClickAction()
+                // The preview child is tagged only after genuine media decoding.
+                // Binary rows intentionally show KindBadge without this media tag.
+                when (f.extension) {
+                    "jpg" -> awaitColor(entry,photoColor=true)
+                    "mp4" -> awaitColor(entry,photoColor=false)
+                    "bin" -> assertBadgePixels(entry)
+                }
+                when (f.extension) {
+                    "jpg","mp4" -> openMedia(entry,f)
+                    "bin" -> openBinary(entry,f)
+                }
+                assertEquals(before,history.entries.value)
+            }
+            // Recreate the actual hub, then independently read the persisted journal.
+            rule.activityRule.scenario.recreate()
+            enterTransfer()
+            assertSections()
+            assertEquals(before,history.entries.value)
+            assertEquals(before,TransferHistory(app).entries.value)
+            listOf(sentPhoto,receivedPhoto).forEach { f ->
+                val entry = before.single { it.name == f.name }
+                show(row(entry));row(entry).assertHasClickAction()
+            }
+        } finally {
+            manager.clearShared()
+            // Never clear another test's/file owner's history. Only our unique isolated fixture.
+            if (history.entries.value.all { it.name.startsWith(unique) }) history.clear()
+            owned.forEach { if (it.exists()) assertTrue("Cannot remove disposable fixture ${it.name}",it.delete()) }
+        }
+    }
+
+    private fun addSent(manager: TransferManager, files: List<File>) {
+        val selection = checkNotNull(runBlocking {
+            withTimeout(20_000) { checkNotNull(manager.share(files)).await() }
+        })
+        assertEquals(files.map { it.name }.toSet(),selection.map { it.name }.toSet())
+        selection.forEach { manager.history.sent(it,"Fixture destination",true) }
+        manager.clearShared()
+    }
+
+    private fun record(history: TransferHistory, f: File, received: Boolean) =
+        history.entries.value.single { it.name == f.name && it.received == received }
+
+    private fun row(entry: TransferHistory.Entry) =
+        rule.onNodeWithTag("transfer.history.${if (entry.received) "received" else "sent"}.${entry.time}.${entry.path}")
+
+    private fun preview(entry: TransferHistory.Entry) =
+        rule.onNodeWithTag("transfer.history.preview.${entry.time}.${entry.path}",useUnmergedTree=true)
+
+    private fun enterTransfer() {
+        rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
+        activate(rule.onNodeWithTag("hub-tab-TRANSFER"))
+        rule.waitUntil(15_000) { rule.onAllNodesWithTag("transfer.sent").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun assertSections() {
+        val sent = rule.onNodeWithTag("transfer.sent",useUnmergedTree=true)
+        val received = rule.onNodeWithTag("transfer.received",useUnmergedTree=true)
+        sent.assertExists();received.assertExists()
+        show(rule.onNodeWithText("Отправленные файлы", substring=false))
+        show(rule.onNodeWithText("Полученные файлы", substring=false))
+    }
+
+    private fun show(node: SemanticsNodeInteraction) {
+        if (!node.isDisplayed()) node.performScrollTo()
+        node.assertIsDisplayed()
+    }
+
+    private fun activate(node: SemanticsNodeInteraction) {
+        show(node)
+        if (tv) {
+            instrumentation.setInTouchMode(false)
+            node.performSemanticsAction(SemanticsActions.RequestFocus)
+            node.performKeyInput { pressKey(Key.DirectionCenter) }
+        } else node.performClick()
+    }
+
+    private fun assertUnavailable(entry: TransferHistory.Entry) {
+        row(entry).assertHasClickAction()
+        activate(row(entry))
+        rule.onNodeWithText("Файл недоступен",substring=false).assertIsDisplayed()
+        val locate=rule.onNodeWithText("Найти файл",substring=false)
+        locate.assertIsDisplayed().assertHasClickAction()
+        if (tv) {
+            // The TV product path really opens its D-pad-compatible built-in picker.
+            // Observe its real dialog, then back out without selecting a user's file.
+            activate(locate)
+            val pickerTag="transfer-local-picker"
+            rule.waitUntil(7_000) { rule.onAllNodesWithTag(pickerTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithTag(pickerTag,useUnmergedTree=true).assertIsDisplayed()
+            rule.onNodeWithText("Файл недоступен",substring=false).assertDoesNotExist()
+            repeat(5) {
+                if (rule.onAllNodesWithTag(pickerTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()) rule.back()
+            }
+            rule.onNodeWithTag(pickerTag,useUnmergedTree=true).assertDoesNotExist()
+            show(row(entry))
+            return
+        }
+        val open=AtomicReference<Intent>()
+        // On touch devices verify the real SAF launch path without choosing or reading a user's file.
+        val monitor=object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if(intent.action!=Intent.ACTION_OPEN_DOCUMENT)return null
+                open.set(Intent(intent))
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED,null)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            activate(locate)
+            rule.waitUntil(7_000) { open.get()!=null }
+            val intent=checkNotNull(open.get())
+            assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE))
+        } finally { instrumentation.removeMonitor(monitor) }
+        val close=rule.onNodeWithText("Закрыть",substring=false)
+        if(close.isDisplayed())activate(close)
+        show(row(entry))
+    }
+
+    private fun awaitColor(entry: TransferHistory.Entry, photoColor: Boolean) {
+        // A placeholder with a valid testTag is not a thumbnail. Require real fixture pixels.
+        rule.waitUntil(20_000) {
+            runCatching {
+                val pixels = preview(entry).captureToImage().toPixelMap()
+                var count = 0
+                for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+                    val p = pixels[x,y]
+                    if (photoColor) {
+                        if (p.red > .78f && p.blue > .70f && p.green < .30f) count++
+                    } else if (p.green > .68f && p.red < .34f && p.blue < .34f) count++
+                }
+                count >= 30 && count >= pixels.width*pixels.height/15
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun assertBadgePixels(entry: TransferHistory.Entry) {
+        // KindBadge has no decoded-preview tag. Sample the actual row's left
+        // thumbnail area, not the filename or the entire row background.
+        val pixels = row(entry).captureToImage().toPixelMap()
+        val side=minOf(pixels.height,pixels.width/3)
+        val colors = mutableSetOf<Int>()
+        for (y in pixels.height/4 until pixels.height*3/4)
+            for (x in side/6 until side*2/3) colors += pixels[x,y].toArgb()
+        assertTrue("Binary badge is not a blank uniform placeholder",colors.size >= 3)
+    }
+
+    private fun openMedia(entry: TransferHistory.Entry, file: File) {
+        activate(row(entry))
+        rule.waitUntil(15_000) {
+            rule.onAllNodesWithTag("transfer.history.${if (entry.received) "received" else "sent"}.${entry.time}.${entry.path}").fetchSemanticsNodes().isEmpty() &&
+                (rule.onAllNodesWithText(file.name,substring=false).fetchSemanticsNodes().isNotEmpty() ||
+                 rule.onAllNodesWithContentDescription(file.name,substring=false).fetchSemanticsNodes().isNotEmpty())
+        }
+        if (tv) rule.onNodeWithTag("tv-media-surface").assertExists()
+        rule.back()
+        show(row(entry))
+    }
+
+    private fun openBinary(entry: TransferHistory.Entry, file: File) {
+        activate(row(entry))
+        val expected = "History QA verified ${file.name} bytes=${file.length()} sha256=${sha(file)} uid="
+        val testPackage = instrumentation.context.packageName
+        val deadline = android.os.SystemClock.elapsedRealtime()+20_000
+        var opened = ""
+        while (android.os.SystemClock.elapsedRealtime()<deadline) {
+            val root = instrumentation.uiAutomation.rootInActiveWindow
+            if (root != null) {
+                val result = find(root) { node -> node.packageName?.toString()==testPackage &&
+                    node.text?.toString()?.startsWith(expected)==true }
+                if (result != null) { opened=result.text.toString();break }
+                val chooser = find(root) { node -> node.packageName?.toString()!=app.packageName &&
+                    node.packageName?.toString()!=testPackage &&
+                    node.text?.toString()=="History QA byte viewer" }
+                if (chooser != null) clickAccessible(chooser)
+                else {
+                    val justOnce = find(root) { node -> node.packageName?.toString()!=app.packageName &&
+                        node.packageName?.toString()!=testPackage &&
+                        node.text?.toString() in setOf("Just once","Только сейчас","Только в этот раз") }
+                    if (justOnce != null) clickAccessible(justOnce)
+                }
+            }
+            android.os.SystemClock.sleep(250)
+        }
+        assertTrue("Actual separate test Activity did not verify granted bytes",opened.startsWith(expected))
+        val uid = opened.removePrefix(expected).toInt()
+        assertNotEquals("Reader must be a separate Android UID",Process.myUid(),uid)
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("transfer.sent").fetchSemanticsNodes().isNotEmpty() }
+        show(row(entry))
+    }
+
+    private fun find(node: AccessibilityNodeInfo, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (match(node)) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            find(child,match)?.let { return it }
+        }
+        return null
+    }
+
+    private fun clickAccessible(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        repeat(5) {
+            if (current?.isClickable==true &&
+                current?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true) return true
+            current = current?.parent
+        }
+        return false
+    }
+
+    private fun sha(f: File): String =
+        MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    private fun createPhoto(f: File) {
+        val bitmap = Bitmap.createBitmap(160,128,Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.rgb(242,18,235))
+            f.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG,96,it)) }
+        } finally { bitmap.recycle() }
+    }
+
+    /** Encode a real small green H.264 MP4 using ordinary platform APIs, no fixture storage permission. */
+    private fun createVideo(f: File) {
+        // The existing hosted runner can supply a tiny synthetic ffmpeg MP4 as an
+        // instrumentation argument. It is decoded only into our private fixture,
+        // so older TV emulators need no H.264 encoder and no storage permission.
+        val supplied=InstrumentationRegistry.getArguments().getString("historyVideoBase64")
+        if (!supplied.isNullOrBlank()) {
+            require(supplied.length<=32_768 && f.absoluteFile==f.canonicalFile)
+            val bytes=java.util.Base64.getDecoder().decode(supplied)
+            require(bytes.size in 128..24_576)
+            f.writeBytes(bytes)
+            validateVideoFrame(f)
+            return
+        }
+        val width=160;val height=128
+        val format=MediaFormat.createVideoFormat("video/avc",width,height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            setInteger(MediaFormat.KEY_BIT_RATE,160_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE,8)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1)
+        }
+        val codec=MediaCodec.createEncoderByType("video/avc")
+        val muxer=MediaMuxer(f.absolutePath,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val info=MediaCodec.BufferInfo()
+        var track=-1;var muxing=false;var inputEnded=false;var outputEnded=false;var frame=0
+        try {
+            codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start()
+            val until=android.os.SystemClock.elapsedRealtime()+25_000
+            while (!outputEnded && android.os.SystemClock.elapsedRealtime()<until) {
+                if (!inputEnded) {
+                    val i=codec.dequeueInputBuffer(10_000)
+                    if (i>=0) {
+                        val pts=frame*125_000L
+                        if (frame==8) {
+                            codec.queueInputBuffer(i,0,0,pts,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEnded=true
+                        } else {
+                            val image=checkNotNull(codec.getInputImage(i))
+                            val values=intArrayOf(145,54,34)
+                            image.planes.forEachIndexed { planeIndex,plane ->
+                                val cols=if(planeIndex==0)width else width/2
+                                val rows=if(planeIndex==0)height else height/2
+                                val buf=plane.buffer;val start=buf.position()
+                                for(y in 0 until rows) for(x in 0 until cols)
+                                    buf.put(start+y*plane.rowStride+x*plane.pixelStride,values[planeIndex].toByte())
+                            }
+                            codec.queueInputBuffer(i,0,width*height*3/2,pts,0);frame++
+                        }
+                    }
+                }
+                val out=codec.dequeueOutputBuffer(info,10_000)
+                if(out==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    check(!muxing);track=muxer.addTrack(codec.outputFormat);muxer.start();muxing=true
+                } else if(out>=0) {
+                    if(info.size>0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0) {
+                        check(muxing)
+                        val buf=checkNotNull(codec.getOutputBuffer(out))
+                        buf.position(info.offset);buf.limit(info.offset+info.size)
+                        muxer.writeSampleData(track,buf,info)
+                    }
+                    outputEnded=(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0
+                    codec.releaseOutputBuffer(out,false)
+                }
+            }
+            check(outputEnded && muxing && frame==8)
+        } finally {
+            runCatching { codec.stop() };codec.release()
+            if(muxing)muxer.stop()
+            muxer.release()
+        }
+        validateVideoFrame(f)
+    }
+
+    private fun validateVideoFrame(f: File) {
+        assertTrue(f.isFile && f.length()>0)
+        val retriever=MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(f.absolutePath)
+            val bitmap=checkNotNull(retriever.getFrameAtTime(250_000))
+            try {
+                val color=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
+                assertTrue(Color.green(color)>170 && Color.red(color)<90 && Color.blue(color)<90)
+            } finally { bitmap.recycle() }
+        } finally { retriever.release() }
+    }
+}

@@ -38,6 +38,16 @@ internal object TransferLanPath {
         return preferred?.takeIf { it in candidates } ?: candidates.singleOrNull()
     }
 
+    /** Use Android's default routing when the current default LAN already
+     * directly reaches the peer, or when VPN routing may apply. Only bind to
+     * a distinct available physical LAN that the default cannot address.
+     */
+    fun <T> chooseOverride(peer: Inet4Address, vpn: Boolean, preferred: T?, prefixes: List<Prefix<T>>): T? {
+        if (vpn || !usable(peer)) return null
+        if (preferred != null && prefixes.any { it.network == preferred && it.contains(peer) }) return null
+        return choose(peer, false, preferred, prefixes)
+    }
+
     fun <T> resolved(addresses: List<InetAddress>, prefixes: List<Prefix<T>>): String? =
         addresses.filterIsInstance<Inet4Address>().firstOrNull { ip ->
             usable(ip) && prefixes.any { it.contains(ip) }
@@ -80,9 +90,16 @@ internal object TransferLanPath {
         val active = cm.activeNetwork
         // VPNs may inherit Wi-Fi/Ethernet transports; never treat one as a physical path.
         val caps = active?.let(cm::getNetworkCapabilities)
-        val systemOnly = active != null && (caps == null ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
-        return choose(peer, systemOnly, active, if (systemOnly) emptyList() else prefixes(cm))
+        val systemOnly = if (active == null) {
+            // A missing default may also mean Android has blocked access
+            // under an active VPN. Do not select a physical override then.
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+        } else {
+            caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+        if (systemOnly) return null
+        return chooseOverride(peer, false, active, prefixes(cm))
     }
 }

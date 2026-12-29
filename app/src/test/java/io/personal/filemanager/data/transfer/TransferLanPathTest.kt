@@ -40,4 +40,26 @@ class TransferLanPathTest {
         assertNull(TransferLanPath.resolved(listOf(v6, unrelated), listOf(wifi)))
         assertNull(TransferLanPath.resolved(listOf(direct), listOf(ether)))
     }
+
+    @Test fun matchingDefaultLanStaysOnAndroidRouting() {
+        val peer = v4("192.168.10.66")
+        val alternateNarrower = net("ethernet", "192.168.10.67", 28)
+        // Do not change the default merely because a different physical LAN
+        // has a more-specific overlapping prefix.
+        assertNull(TransferLanPath.chooseOverride(peer, false, "wifi", listOf(wifi, alternateNarrower)))
+        assertNull(TransferLanPath.chooseOverride(peer, false, "wifi", listOf(wifi)))
+    }
+
+    @Test fun overrideOnlyForOtherReachablePhysicalLanAndNeverVpn() {
+        val peer = v4("192.168.10.66")
+        assertEquals("wifi", TransferLanPath.chooseOverride(peer, false, "cellular", listOf(wifi)))
+        assertEquals("wifi", TransferLanPath.chooseOverride(peer, false, "ethernet", listOf(wifi, ether)))
+        // Local LAN may be usable even without an Internet/default network.
+        assertEquals("wifi", TransferLanPath.chooseOverride(peer, false, null, listOf(wifi)))
+        assertNull(TransferLanPath.chooseOverride(peer, true, "vpn", listOf(wifi)))
+        assertNull(TransferLanPath.chooseOverride(peer, true, null, listOf(wifi)))
+        assertNull(TransferLanPath.chooseOverride(peer, false, "ethernet", listOf(ether)))
+        assertNull(TransferLanPath.chooseOverride(peer, false, "cellular",
+            listOf(wifi, net("other", "192.168.10.67", 26))))
+    }
 }

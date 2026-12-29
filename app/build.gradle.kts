@@ -153,6 +153,7 @@ dependencies {
 // Скриншот-тесты (Robolectric) запускаются отдельно: ./gradlew testDebugUnitTest -Pscreenshots --tests "*ScreenshotTest"
 tasks.withType<Test>().configureEach {
     if (!project.hasProperty("screenshots")) exclude("**/ScreenshotTest*")
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     // Robolectric (SDK 36) на JDK 21 обращается к внутренним классам JDK.
     jvmArgs(
         "--add-exports=java.base/jdk.internal.access=ALL-UNNAMED",

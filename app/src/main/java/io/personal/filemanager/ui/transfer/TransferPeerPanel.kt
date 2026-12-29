@@ -228,7 +228,7 @@ internal fun TransferPeerPanel(
             // Never replace an authorized session with an unapproved or failed attempt.
             if (client?.pin != peer.pin) receipts = emptyList()
             client = peer; connectedName = name; files = emptyList()
-            message = "Подключено к «$name»"
+            message = if (mutualIntent) "Устройство «$name» подключено" else "Подключено к «$name»"
             if (peer.trusted) {
                 markAuthorized(peer)
                 val pin = normalizeTransferPin(peer.pin)

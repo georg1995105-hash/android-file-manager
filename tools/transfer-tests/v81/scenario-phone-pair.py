@@ -65,7 +65,11 @@ sc.row_for=paired_row
 
 def install(s):
  device(s)
- assert not v.shell("pm","path",PKG).startswith("package:"),"Phone AVD not pristine for product lane"
+ # pm path returns exit 1 for an absent package. Prove PM is healthy using android,
+ # then use its success-on-empty exact package listing; offline or failing PM still fails.
+ assert v.shell("pm","path","android").startswith("package:"),"Android package manager unavailable"
+ packages=v.shell("pm","list","packages","--user","0",PKG).splitlines()
+ assert all(x.strip()!="package:"+PKG for x in packages),"Phone AVD not pristine for product lane"
  assert "Success" in sc.call("install",str(D/"candidate.apk"),timeout=120).decode()
  assert "Success" in sc.call("install",str(D/"fixture.apk"),timeout=100).decode()
  q=sc.state();assert q["vc"]==81

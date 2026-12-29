@@ -12,6 +12,7 @@ py=/usr/bin/python3
 "$py" -c 'from PIL import Image; from pyzbar.pyzbar import decode'
 test -r /dev/kvm && test -w /dev/kvm
 sdkmanager --install emulator platform-tools 'system-images;android-35;google_apis;x86_64'
+if [[ "${FILES81_MOBILE_ONLY:-false}" != true ]]; then
 sdkmanager --list >"$D/sdk-list"
 tv=''
 for im in 'system-images;android-35;android-tv;x86_64' 'system-images;android-35;google-tv;x86_64' 'system-images;android-34;android-tv;x86_64' 'system-images;android-34;google-tv;x86_64' 'system-images;android-33;android-tv;x86_64' 'system-images;android-30;android-tv;x86'; do
@@ -22,10 +23,11 @@ sdkmanager --install "$tv"
 ver="$(emulator -version | sed -nE 's/.*[Ee]mulator version ([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' | head -1)"
 test -n "$ver" && test "$(printf '%s\n' 36.5 "$ver" | sort -V | head -1)" = 36.5 || { echo 'Emulator 36.5+ shared Wi-Fi is required'; exit 1; }
 printf 'emulator=%s\ntv=%s\n' "$ver" "$tv" >> files81-evidence/scope.txt
+fi
 bash "$src/fixture/build.sh" "$D/fixture.apk"
 create(){ echo no | avdmanager create avd --force -n "$1" -k "$2" -d "$3"; printf '\ndisk.dataPartition.size=2600M\n' >> "$ANDROID_AVD_HOME/$1.avd/config.ini"; }
 phone='system-images;android-35;google_apis;x86_64'
-create tv81 "$tv" tv_1080p; create phone81 "$phone" pixel_7
+create phone81 "$phone" pixel_7
 boot(){
  local name="$1" port="$2" cam="$3" s="emulator-$2"
  emulator "@$name" -port "$port" -accel on -cores 2 -memory 2048 -no-window -gpu swiftshader -noaudio -no-snapshot -no-boot-anim -camera-back "$cam" -camera-front none >"$D/$name.log" 2>&1 &
@@ -45,6 +47,21 @@ stop(){
  for i in $(seq 1 60);do if ! adb devices | grep -q "^emulator-$1[[:space:]]";then sleep 1;return;fi;sleep 1;done
  return 1
 }
+if [[ "${FILES81_MOBILE_ONLY:-false}" == true ]]; then
+ boot phone81 5554 none
+ "$py" "$src/scenario.py" old-phone
+ "$py" "$src/scenario.py" phone-upgrade
+ stop 5554
+ td=pixel_tablet
+ avdmanager list device > "$D/devices"
+ if ! grep -Fq '"pixel_tablet"' "$D/devices"; then td=pixel_c; fi
+ create tablet81 "$phone" "$td";boot tablet81 5558 none
+ "$py" "$src/scenario.py" tablet
+ cp "$D/identity.json" files81-evidence/identity.json
+ echo 'PHONE/TABLET ONLY; no television, live QR pair, or release approval.' >> files81-evidence/scope.txt
+ exit 0
+fi
+create tv81 "$tv" tv_1080p
 boot tv81 5556 none
 adb -s emulator-5556 shell pm list features | grep -F 'android.software.leanback' > /dev/null
 boot phone81 5554 none

@@ -143,6 +143,30 @@ jobs:
           SIGNED_ARTIFACT: ${{ inputs.signed_artifact }}
           APK_SHA256: ${{ inputs.apk_sha256 }}
         run: python3 tools/transfer-tests/v81/artifacts.py
+      - name: Preflight the complete hosted harness before installing AVD images
+        run: |
+          set -euo pipefail
+          bash -n tools/transfer-tests/v81/run.sh
+          bash -n tools/transfer-tests/v81/fixture/build.sh
+          python3 -m compileall -q tools/transfer-tests/v81
+          python3 - <<'PY'
+          import ast, re, pathlib, xml.etree.ElementTree as ET
+          p=pathlib.Path('tools/transfer-tests/v81')
+          manifest=ET.parse(p/'fixture/AndroidManifest.xml').getroot()
+          n='{http://schemas.android.com/apk/res/android}'
+          assert manifest.get('package')=='test.files81.sender'
+          assert {e.get(n+'name') for e in manifest.findall('uses-permission')}=={'android.permission.FOREGROUND_SERVICE'}
+          viewer=next(e for e in manifest.findall('application/activity') if e.get(n+'name')=='.Emit')
+          view=viewer.find('intent-filter');assert view.find('action').get(n+'name')=='android.intent.action.VIEW'
+          data=view.find('data');assert data.get(n+'host')=='io.personal.filemanager.files' and data.get(n+'pathPrefix')=='/received/'
+          runner=(p/'run.sh').read_text(); scenarios=(p/'scenario.py').read_text()
+          for phase in set(re.findall(r'"[$]src/scenario.py" ([a-z-]+)',runner)):
+              assert "phase=='"+phase+"'" in scenarios,phase
+          assert runner.index('adb start-server') < runner.index('boot(){')
+          assert 'pm grant' not in runner and 'adb root' not in runner
+          for name in ('rotation.py','scenario.py','screens.py','artifacts.py','check_tv_image.py'):
+              ast.parse((p/name).read_text(),filename=name)
+          PY
       - name: Set up Android-hosted QA only
         run: |
           set -euo pipefail

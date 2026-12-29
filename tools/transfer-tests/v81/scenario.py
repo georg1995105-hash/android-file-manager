@@ -19,9 +19,13 @@ def seed_old_tv():
   result=peer.request('GET','/pair/'+p);assert result['trusted'];peer.credential=result['token']
   n='fa81-old-tv.bin';payload=('Files81|'+n+'\n').encode()*197;sha=hashlib.sha256(payload).hexdigest()
   fid=peer.request('POST','/offer',{'name':n,'size':len(payload),'sha256':sha})['id'];route='/upload/'+fid
-  peer.request('PUT',route,payload,{'X-Offset':'0','X-SHA256':sha});peer.request('POST',route);ack=peer.request('GET',route);assert ack['done'] and ack['sha256']==sha
-  proof=saved_names(TV,[n]);report('baseline-file-on-signed-32',fixtureOnly='local ADB forwarded pinned receiver, not Wi-Fi',proof=proof)
+  peer.request('PUT',route,payload,{'X-Offset':'0','X-SHA256':sha});peer.request('POST',route);ack=peer.request('GET',route);assert ack['done'] and ack['sha256']==sha and ack['size']==len(payload)
  finally:call('forward','--remove','tcp:'+fwd)
+ # Now independently read the actual file through the signed .32 UI/URI grant,
+ # not the sender's ACK, a shell-private path, or a later candidate installation.
+ assert state()['vc']==80
+ proof=saved_names(TV,[n]);report('baseline-file-on-signed-32',fixtureOnly='local ADB forwarded pinned receiver, not Wi-Fi',proof=proof,
+   measuredVc=80,oracle='actual old signed UI, received ACTION_VIEW read grant')
 def no_vpn(s):
  device(s);nets=v.shell('ip','-o','-4','addr');assert not re.search(r'\btun\d+\s+inet',nets),'Baseline already has a VPN'
 def wifi(s):
@@ -97,6 +101,11 @@ def main():
   # Queue offers only after chooser selection; no second QR, permission, or pairing interaction.
   device(PHONE);enter();row_for(PHONE)
   send(PHONE,TV,['fa81-with-vpn.bin'])
+  send(TV,PHONE,['fa81-vpn-back.bin'])
   offline()
+  device(TV);enter()
+  device(PHONE);enter();row_for(PHONE)
+  send(PHONE,TV,['fa81-reconnected.bin'])
+  report('online-after-reconnect',authenticated=True,repeatScan=False)
  else:raise AssertionError('Unknown phase')
 if __name__=='__main__':main()

@@ -95,27 +95,90 @@ def fixture_start(names):
   time.sleep(.2)
  raise AssertionError('Share did not open Files')
 def saved_names(s,names):
+ """Use only the signed app's ordinary journal/open flow and the fixture UID's read grant."""
  device(s);out=[]
+ fixture_pkg='test.files81.sender'
+ fixture_uid=re.search(r'uid:(\d+)',v.shell('pm','list','packages','-U',fixture_pkg))[1]
+ assert fixture_uid!=state()['uid'],'Oracle must be a separate Android UID'
  for n in names:
   expected=('Files81|'+n+'\n').encode()*197
-  end=time.monotonic()+22
+  digest=hashlib.sha256(expected).hexdigest()
+  version=state()['vc']
+  assert re.fullmatch(r'fa81-(old-tv|phone-one|tv-back|restart-a|restart-b|with-vpn|vpn-back|reconnected)\.bin',n)
+  # This is read verification after arrival, not a pairing/receive approval.
+  # Only the transfer tab and already-received exact synthetic filename may be opened.
+  enter()
+  if version==80:
+   assert s==TV and n=='fa81-old-tv.bin','Unexpected baseline verification'
+   r=v.ui()
+   if not v.matches(r,n):v.activate('Дополнительно')
+   # Compact legacy TV can offer the inbox action rather than inline rows.
+   r=v.ui()
+   if not v.matches(r,n):
+    choices=v.matches(r,'Полученные файлы')
+    if any(v.target_for(r,k).get('clickable')=='true' for k in choices):
+     v.activate('Полученные файлы')
+  end=time.monotonic()+35
   while time.monotonic()<end:
-   # Documents are newly generated fixtures. Never inspect a physical/shared-storage device.
-   q=sp.run(['adb','-s',s,'shell','find','/sdcard/','-type','f','-name',n],capture_output=True,timeout=8)
-   paths=[x for x in q.stdout.decode(errors='replace').splitlines() if x.endswith('/'+n)]
-   if len(paths)>1:raise AssertionError('Duplicate received fixture: '+n)
-   if paths:
-    payload=call('exec-out','cat',shlex.quote(paths[0]))
-    if payload==expected:break
+   try:r,node=seek(n,4)
+   except AssertionError:continue
+   named=[k for k in v.matches(r,n) if k.get('package')==PKG]
+   assert len(named)<=1,'Ambiguous received synthetic file in UI: '+n
+   if named:
+    target=v.target_for(r,named[0])
+    tag=target.get('resource-id','')
+    # vc81 has an explicit per-file received-row id. vc80 wide preview uses the same;
+    # if legacy compact uses its ordinary inbox file list, the exact unique name suffices.
+    if target.get('clickable')=='true' and (version==80 or ('transfer.received.' in tag and tag.endswith('/'+n))):break
    time.sleep(.4)
-  else:raise AssertionError('Missing or incorrect received bytes: '+n)
-  out.append([n,len(payload),hashlib.sha256(payload).hexdigest()])
+  else:raise AssertionError('No readable received fixture in signed app UI: '+n)
+  # A fresh unique filename may only be opened once; old cached viewer logs are not valid proof.
+  prior=call('logcat','-d','-s','Files81View:I','*:S').decode(errors='replace')
+  marker=f'verified {n} bytes={len(expected)} sha256={digest} uid={fixture_uid}'
+  assert marker not in prior,'Already observed stale viewer receipt: '+n
+  if v.tv:
+   v.remote(n,v.bounds(target));v.key(23)
+  else:v.shell('input','tap',*v.center(target))
+  end=time.monotonic()+15
+  chooser_used=False
+  while time.monotonic()<end:
+   r=v.ui()
+   actual=[k for k in r.iter('node') if k.get('package')==fixture_pkg]
+   if actual:
+    assert not v.matches(r,'Files81 fixture read failed'),'Read-granted content was rejected'
+    if any('Files81 fixture verified' in t and n in t for k in actual for t in v.words(k)):
+     break
+   # Only choose the synthetic external viewer when Android presents a real resolver.
+   labels=('Files81 fixture viewer',)
+   matches=[k for k in v.matches(r,labels) if k.get('package') not in (PKG,fixture_pkg)]
+   if matches and not chooser_used:
+    v.activate(labels);chooser_used=True
+   elif chooser_used and v.matches(r,('Just once','Только сейчас','Только в этот раз')):
+    v.activate(('Just once','Только сейчас','Только в этот раз'))
+   time.sleep(.4)
+  else:raise AssertionError('Actual external fixture viewer did not open: '+n)
+  observed=call('logcat','-d','-s','Files81View:I','*:S').decode(errors='replace')
+  verify=[l for l in observed.splitlines() if marker in l]
+  assert len(verify)==1,'Missing or ambiguous independent SHA/name/length/granted-UID read: '+n
+  report('read-granted-received-file',device=s,vc=version,name=n,sha256=digest,bytes=len(expected),
+    readerUid=fixture_uid,method='ACTION_VIEW ContentResolver, received root')
+  out.append([n,len(expected),digest])
+  v.key(4)
+  # Legacy menu may still be open. It has no new confirmation, just return to real transfer screen.
+  if version==80:
+   r=v.ui()
+   if not v.matches(r,'@hub-tab-TRANSFER'):v.key(4)
+  enter()
  return out
 def row_for(s):
  device(s)
  for _ in range(18):
   r=v.ui();rows=[n for n in r.iter('node') if n.get('resource-id','').split('/')[-1].startswith('transfer-device-') and v.visible(n)]
   online=[node for node in rows if v.matches(node,('В сети','Выбрано · В сети'))]
+  # The host-only baseline sender has no advertised Android receiver endpoint.
+  # Its stale trust must not be mistaken for an online destination or picked for sends.
+  assert not any(any("Baseline history fixture" in word for child in node.iter("node") for word in v.words(child))
+                 for node in online), "Baseline pseudo-sender falsely shown as verified online"
   assert len(online)<=1,'Ambiguous verified recipients in isolated fixture'
   if online:return r,online[0]
   if not rows and _ in (1,5,9):

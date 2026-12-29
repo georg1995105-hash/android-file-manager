@@ -66,6 +66,13 @@ if [[ "${FILES81_MOBILE_ONLY:-false}" == true ]]; then
  echo 'PHONE/TABLET ONLY; no television, live QR pair, or release approval.' >> files81-evidence/scope.txt
  exit 0
 fi
+# Independent official AVD: no simulated resize of the original phone and no copying trusted state.
+td=pixel_tablet
+avdmanager list device > "$D/devices"
+if ! grep -Fq '"pixel_tablet"' "$D/devices"; then td=pixel_c; fi
+create tablet81 "$phone" "$td";boot tablet81 5558 none
+"$py" "$src/scenario.py" tablet
+stop 5558
 # These are independent of TV boot. Preserve the same phone data for the eventual native QR pairing.
 boot phone81 5554 none
 "$py" "$src/scenario.py" old-phone
@@ -82,12 +89,6 @@ pair_rc=0;frames_rc=0
 "$py" "$src/scenario.py" pair || pair_rc=$?
 "$py" "$src/scenario.py" frames || frames_rc=$?
 stop 5554;stop 5556
-# Third official AVD: no simulated resize of the original phone and no copying trusted state.
-td=pixel_tablet
-avdmanager list device > "$D/devices"
-if ! grep -Fq '"pixel_tablet"' "$D/devices"; then td=pixel_c; fi
-create tablet81 "$phone" "$td";boot tablet81 5558 none
-"$py" "$src/scenario.py" tablet
 cp "$D/identity.json" files81-evidence/identity.json
 test "$pair_rc" -eq 0 && test "$frames_rc" -eq 0 || { echo "Observed failure: paired=$pair_rc frames=$frames_rc";exit 1; }
 printf 'PASS: signed in-place phone, tablet, TV + one native scan, Android sharesheet bytes and restarts.\n' >> files81-evidence/scope.txt

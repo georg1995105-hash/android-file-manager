@@ -2,7 +2,14 @@
   <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="33"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
   <application android:label="Fixture source" android:allowBackup="false">
-    <activity android:name=".Emit" android:exported="true"/>
+    <activity android:name=".Emit" android:exported="true" android:label="Files81 fixture viewer">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <data android:scheme="content" android:host="io.personal.filemanager.files"
+          android:pathPrefix="/received/" android:mimeType="application/octet-stream"/>
+      </intent-filter>
+    </activity>
     <activity android:name=".VpnSetup" android:exported="true"/>
     <service android:name=".TestVpn" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE"><intent-filter><action android:name="android.net.VpnService"/></intent-filter></service>
     <provider android:name=".Streams" android:authorities="test.files81.sender.streams" android:exported="false" android:grantUriPermissions="true"/>

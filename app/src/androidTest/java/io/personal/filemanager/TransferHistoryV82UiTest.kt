@@ -46,6 +46,28 @@ import java.util.concurrent.atomic.AtomicReference
 class TransferHistoryV82UiTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
+    @Volatile private var currentPhase = "not-started"
+    // Baseline lane exists only to reproduce/localize .34's first-photo crash.
+    // The .35 gate never sets this flag and must prove resumed destination readiness.
+    private val baselineProbe: Boolean get() =
+        androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("historyBaseline") == "true"
+
+    private fun stage(phase: String) {
+        currentPhase=phase
+        val message="HISTORY_V82_STAGE $phase"
+        android.util.Log.i("HistoryV82Stage",message)
+        println(message)
+        System.out.flush()
+    }
+
+    private fun stageFailure(t: Throwable) {
+        val message="HISTORY_V82_FAILURE phase=$currentPhase type=${t.javaClass.name}"
+        android.util.Log.e("HistoryV82Stage",message,t)
+        println(message)
+        t.printStackTrace(System.out)
+        System.out.flush()
+    }
+
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val app get() = rule.activity.application as FileManagerApp
     private val tv get() = rule.activity.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK ==
@@ -122,8 +144,11 @@ class TransferHistoryV82UiTest {
         val receivedPhoto = file("received-photo.jpg")
         val receivedVideo = file("received-video.mp4")
         val receivedBinary = file("received-binary.bin").apply { writeBytes(byteArrayOf(8,6,4,2)) }
+        var failure: Throwable? = null
         try {
+            stage("journal-enter-start")
             enterTransfer()
+            stage("journal-enter-complete")
             // Exercise the real staging/selection path, including a non-durable cache source.
             addSent(manager,listOf(missingSent))
             history.received(missingReceived,missingReceived.length(),sha(missingReceived),"Fixture receipt")
@@ -132,10 +157,15 @@ class TransferHistoryV82UiTest {
             val unavailableReceived = record(history,missingReceived,true)
             assertEquals("",unavailableSent.sourcePath)
             assertSections()
+            stage("missing-sent-start")
             assertUnavailable(unavailableSent)
+            stage("missing-sent-returned")
+            stage("missing-received-start")
             assertUnavailable(unavailableReceived)
+            stage("missing-received-returned")
             assertEquals(2,history.entries.value.size)
 
+            stage("fixture-generation-start")
             createPhoto(sentPhoto)
             createPhoto(receivedPhoto)
             createVideo(sentVideo)
@@ -149,9 +179,12 @@ class TransferHistoryV82UiTest {
             assertEquals(4,before.count { it.received })
             assertEquals(4,before.count { !it.received })
             assertSections()
+            stage("eight-records-and-sections-verified")
             for ((f,received) in listOf(sentPhoto to false,sentVideo to false,sentBinary to false,
                                         receivedPhoto to true,receivedVideo to true,receivedBinary to true)) {
                 val entry = record(history,f,received)
+                val fixture = "${if(received) "received" else "sent"}-${f.extension}"
+                stage("$fixture-row-start")
                 if (!received) assertEquals(f.canonicalPath,entry.sourcePath)
                 show(row(entry))
                 row(entry).assertHasClickAction()
@@ -162,13 +195,34 @@ class TransferHistoryV82UiTest {
                     "mp4" -> awaitColor(entry,photoColor=false)
                     "bin" -> assertBadgePixels(entry)
                 }
+                stage("$fixture-preview-verified")
                 when (f.extension) {
-                    "jpg","mp4" -> openMedia(entry,f)
-                    "bin" -> openBinary(entry,f)
+                    "jpg","mp4" -> openMedia(entry,f,fixture)
+                    "bin" -> openBinary(entry,f,fixture)
                 }
                 assertEquals(before,history.entries.value)
+                stage("$fixture-history-retained")
+                if (f==sentPhoto) {
+                    if (baselineProbe) {
+                        stage("baseline-first-photo-returned-without-crash")
+                        return
+                    }
+                    rapidDoubleOpen(entry,f)
+                    assertEquals(before,history.entries.value)
+                    stage("rapid-double-open-history-retained")
+                    // Recreate with an actual image destination at the top, rather than
+                    // merely recreating the already returned journal.
+                    activate(row(entry))
+                    waitViewerReady(entry,f,"viewer-before-recreate")
+                    stage("viewer-activity-recreate-start")
+                    rule.activityRule.scenario.recreate()
+                    waitViewerReady(entry,f,"viewer-after-recreate")
+                    returnFromViewer(entry,"viewer-after-recreate")
+                    assertEquals(before,history.entries.value)
+                }
             }
             // Recreate the actual hub, then independently read the persisted journal.
+            stage("activity-recreate-start")
             rule.activityRule.scenario.recreate()
             enterTransfer()
             assertSections()
@@ -178,11 +232,26 @@ class TransferHistoryV82UiTest {
                 val entry = before.single { it.name == f.name }
                 show(row(entry));row(entry).assertHasClickAction()
             }
+            stage("activity-recreate-and-persisted-history-verified")
+        } catch (t: Throwable) {
+            failure=t
+            // Publish the exact first throwable before cleanup or ActivityScenario teardown
+            // can mask it with a secondary lifecycle exception.
+            stageFailure(t)
+            throw t
         } finally {
-            manager.clearShared()
-            // Never clear another test's/file owner's history. Only our unique isolated fixture.
-            if (history.entries.value.all { it.name.startsWith(unique) }) history.clear()
-            owned.forEach { if (it.exists()) assertTrue("Cannot remove disposable fixture ${it.name}",it.delete()) }
+            try {
+                stage("fixture-cleanup-start")
+                manager.clearShared()
+                // Never clear another test's/file owner's history. Only our unique isolated fixture.
+                if (history.entries.value.all { it.name.startsWith(unique) }) history.clear()
+                owned.forEach { if (it.exists()) assertTrue("Cannot remove disposable fixture ${it.name}",it.delete()) }
+                stage("fixture-cleanup-complete")
+            } catch (cleanup: Throwable) {
+                stageFailure(cleanup)
+                val primary=failure
+                if (primary!=null) primary.addSuppressed(cleanup) else throw cleanup
+            }
         }
     }
 
@@ -198,8 +267,31 @@ class TransferHistoryV82UiTest {
     private fun record(history: TransferHistory, f: File, received: Boolean) =
         history.entries.value.single { it.name == f.name && it.received == received }
 
-    private fun row(entry: TransferHistory.Entry) =
-        rule.onNodeWithTag("transfer.history.${if (entry.received) "received" else "sent"}.${entry.time}.${entry.path}")
+    private fun rowTag(entry: TransferHistory.Entry) =
+        "transfer.history.${if (entry.received) "received" else "sent"}.${entry.time}.${entry.path}"
+
+    private fun row(entry: TransferHistory.Entry) = rule.onNodeWithTag(rowTag(entry))
+
+    private fun hostResumed(): Boolean = runCatching {
+        rule.activityRule.scenario.state==androidx.lifecycle.Lifecycle.State.RESUMED &&
+            !rule.activity.isFinishing && !rule.activity.isDestroyed
+    }.getOrDefault(false)
+
+    private fun awaitJournal(entry: TransferHistory.Entry) {
+        rule.waitUntil(12_000) {
+            hostResumed() &&
+                rule.onAllNodesWithTag("transfer.history.viewer.resumed",useUnmergedTree=true).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithTag("transfer-local-picker",useUnmergedTree=true).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithText("Файл недоступен",substring=false).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithTag("transfer.sent",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithTag("transfer.received",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithTag(rowTag(entry)).fetchSemanticsNodes().isNotEmpty()
+        }
+        show(row(entry))
+        row(entry).assertHasClickAction()
+        assertTrue("Host activity is finishing after journal return",hostResumed())
+    }
 
     private fun preview(entry: TransferHistory.Entry) =
         rule.onNodeWithTag("transfer.history.preview.${entry.time}.${entry.path}",useUnmergedTree=true)
@@ -246,11 +338,11 @@ class TransferHistoryV82UiTest {
             rule.waitUntil(7_000) { rule.onAllNodesWithTag(pickerTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithTag(pickerTag,useUnmergedTree=true).assertIsDisplayed()
             rule.onNodeWithText("Файл недоступен",substring=false).assertDoesNotExist()
-            repeat(5) {
-                if (rule.onAllNodesWithTag(pickerTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()) rule.back()
-            }
-            rule.onNodeWithTag(pickerTag,useUnmergedTree=true).assertDoesNotExist()
-            show(row(entry))
+            // The picker opens at the root (folder == null). Deliver one real
+            // key to the focused Dialog window. MainRule.back() instead calls
+            // MainActivity's dispatcher and can skip the dialog's dismiss path.
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitJournal(entry)
             return
         }
         val open=AtomicReference<Intent>()
@@ -267,11 +359,17 @@ class TransferHistoryV82UiTest {
             activate(locate)
             rule.waitUntil(7_000) { open.get()!=null }
             val intent=checkNotNull(open.get())
-            assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE))
+            // ActivityResultContracts.OpenDocument from Activity 1.13.0 emits
+            // ACTION_OPEN_DOCUMENT and */* without promising CATEGORY_OPENABLE.
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT,intent.action)
+            assertEquals("*/*",intent.type)
+            assertNull(intent.data)
+            assertNull(intent.clipData)
+            assertFalse(intent.hasExtra(Intent.EXTRA_STREAM))
         } finally { instrumentation.removeMonitor(monitor) }
-        val close=rule.onNodeWithText("Закрыть",substring=false)
-        if(close.isDisplayed())activate(close)
-        show(row(entry))
+        // The intercepted picker returned RESULT_CANCELED; verify that this
+        // returned to the original journal without any extra navigation.
+        awaitJournal(entry)
     }
 
     private fun awaitColor(entry: TransferHistory.Entry, photoColor: Boolean) {
@@ -302,24 +400,95 @@ class TransferHistoryV82UiTest {
         assertTrue("Binary badge is not a blank uniform placeholder",colors.size >= 3)
     }
 
-    private fun openMedia(entry: TransferHistory.Entry, file: File) {
-        activate(row(entry))
+    private fun waitViewerReady(entry: TransferHistory.Entry, file: File, fixture: String) {
+        stage("$fixture-await-real-viewer-title-and-lifecycle")
         rule.waitUntil(15_000) {
-            rule.onAllNodesWithTag("transfer.history.${if (entry.received) "received" else "sent"}.${entry.time}.${entry.path}").fetchSemanticsNodes().isEmpty() &&
-                (rule.onAllNodesWithText(file.name,substring=false).fetchSemanticsNodes().isNotEmpty() ||
-                 rule.onAllNodesWithContentDescription(file.name,substring=false).fetchSemanticsNodes().isNotEmpty())
+            hostResumed() &&
+                rule.onAllNodesWithTag(rowTag(entry)).fetchSemanticsNodes().isEmpty() &&
+                (baselineProbe || rule.onAllNodesWithTag("transfer.history.viewer.resumed",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()) &&
+                rule.onAllNodesWithText(file.name,substring=false).fetchSemanticsNodes().isNotEmpty() &&
+                (!tv || rule.onAllNodesWithTag("tv-media-surface").fetchSemanticsNodes().isNotEmpty())
         }
+        // A filename alone or semantic visibility during a transition is not readiness.
+        if(!baselineProbe) rule.onNodeWithTag("transfer.history.viewer.resumed",useUnmergedTree=true).assertExists()
         if (tv) rule.onNodeWithTag("tv-media-surface").assertExists()
-        rule.back()
-        show(row(entry))
+        assertTrue("Media host is not resumed",hostResumed())
+        stage("$fixture-viewer-resumed-title-verified")
+        // Real on-screen compositor pixels, including native video surfaces.
+        // The small synthetic solid-color media makes a placeholder or empty page fail.
+        val photo = file.extension.equals("jpg",true)
+        rule.waitUntil(20_000) {
+            runCatching {
+                val bitmap = instrumentation.uiAutomation.takeScreenshot() ?: return@runCatching false
+                try {
+                    var matched=0
+                    var total=0
+                    val stride=maxOf(4,minOf(bitmap.width,bitmap.height)/80)
+                    for (y in bitmap.height/5 until bitmap.height*4/5 step stride) {
+                        for (x in bitmap.width/5 until bitmap.width*4/5 step stride) {
+                            val c = bitmap.getPixel(x,y)
+                            total++
+                            val r=android.graphics.Color.red(c); val g=android.graphics.Color.green(c); val b=android.graphics.Color.blue(c)
+                            if (if(photo) r>198 && b>178 && g<77 else g>173 && r<87 && b<87) matched++
+                        }
+                    }
+                    val valid=matched>=30 && matched*20>=total
+                    if(valid) {
+                        val dir=java.io.File(app.cacheDir,"history-v83-proof")
+                        check(dir.isDirectory || dir.mkdirs())
+                        val target=java.io.File(dir,fixture+".png")
+                        target.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)) }
+                    }
+                    valid
+                } finally { bitmap.recycle() }
+            }.getOrDefault(false)
+        }
+        stage("$fixture-real-viewer-pixels-verified")
     }
 
-    private fun openBinary(entry: TransferHistory.Entry, file: File) {
+    private fun returnFromViewer(entry: TransferHistory.Entry, fixture: String) {
+        stage("$fixture-physical-back-send")
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        stage("$fixture-physical-back-delivered")
+        awaitJournal(entry)
+        stage("$fixture-single-back-exact-journal-returned")
+    }
+
+    private fun openMedia(entry: TransferHistory.Entry, file: File, fixture: String) {
+        stage("$fixture-activate-row")
         activate(row(entry))
+        stage("$fixture-row-activated")
+        waitViewerReady(entry,file,fixture)
+        returnFromViewer(entry,fixture)
+    }
+
+    private fun rapidDoubleOpen(entry: TransferHistory.Entry, file: File) {
+        stage("rapid-double-open-two-genuine-semantic-clicks")
+        show(row(entry))
+        // Obtain the actual clickable action while the row is displayed, then
+        // deliver two clicks in the same main-loop turn before IO can finish.
+        val click = checkNotNull(row(entry).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        rule.runOnIdle {
+            assertTrue(click())
+            assertTrue(click())
+        }
+        stage("rapid-double-open-two-clicks-dispatched")
+        waitViewerReady(entry,file,"rapid-double-open")
+        // If a second viewer was enqueued, one Back would leave the viewer
+        // instead of the exact journal. This is checked, not assumed.
+        returnFromViewer(entry,"rapid-double-open")
+    }
+
+    private fun openBinary(entry: TransferHistory.Entry, file: File, fixture: String) {
+        stage("$fixture-activate-binary-row")
+        activate(row(entry))
+        stage("$fixture-binary-row-activated")
         val expected = "History QA verified ${file.name} bytes=${file.length()} sha256=${sha(file)} uid="
         val testPackage = instrumentation.context.packageName
         val deadline = android.os.SystemClock.elapsedRealtime()+20_000
         var opened = ""
+        var chooserSelected = false
+        var onceSelected = false
         while (android.os.SystemClock.elapsedRealtime()<deadline) {
             val root = instrumentation.uiAutomation.rootInActiveWindow
             if (root != null) {
@@ -329,12 +498,14 @@ class TransferHistoryV82UiTest {
                 val chooser = find(root) { node -> node.packageName?.toString()!=app.packageName &&
                     node.packageName?.toString()!=testPackage &&
                     node.text?.toString()=="History QA byte viewer" }
-                if (chooser != null) clickAccessible(chooser)
-                else {
+                // The resolver can leave the chosen row visible when it adds
+                // the one-time-selection buttons. Never keep re-clicking the row.
+                if (!chooserSelected && chooser != null) chooserSelected=clickAccessible(chooser)
+                else if (chooserSelected && !onceSelected) {
                     val justOnce = find(root) { node -> node.packageName?.toString()!=app.packageName &&
                         node.packageName?.toString()!=testPackage &&
                         node.text?.toString() in setOf("Just once","Только сейчас","Только в этот раз") }
-                    if (justOnce != null) clickAccessible(justOnce)
+                    if (justOnce != null) onceSelected=clickAccessible(justOnce)
                 }
             }
             android.os.SystemClock.sleep(250)
@@ -342,9 +513,11 @@ class TransferHistoryV82UiTest {
         assertTrue("Actual separate test Activity did not verify granted bytes",opened.startsWith(expected))
         val uid = opened.removePrefix(expected).toInt()
         assertNotEquals("Reader must be a separate Android UID",Process.myUid(),uid)
-        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
-        rule.waitUntil(10_000) { rule.onAllNodesWithTag("transfer.sent").fetchSemanticsNodes().isNotEmpty() }
-        show(row(entry))
+        stage("$fixture-independent-view-grant-bytes-verified")
+        stage("$fixture-global-back-send")
+        assertTrue(instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+        awaitJournal(entry)
+        stage("$fixture-exact-journal-returned")
     }
 
     private fun find(node: AccessibilityNodeInfo, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {

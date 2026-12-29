@@ -80,6 +80,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
 import io.personal.filemanager.BuildConfig
 import androidx.navigation.NavHostController
@@ -213,36 +215,56 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
         }
     }
 
-    val navigator = remember(nav) {
+    val hostOwner = LocalLifecycleOwner.current
+    val navigator = remember(nav, hostOwner) {
         object : AppNavigator {
             override fun openSection(id: SectionId) {
                 nav.navigate(Routes.section(id)) { launchSingleTop = true }
             }
 
+            override fun isFileOriginCurrent(origin: LifecycleOwner): Boolean =
+                nav.currentBackStackEntry === origin &&
+                    origin.lifecycle.currentState != Lifecycle.State.DESTROYED &&
+                    hostOwner.lifecycle.currentState != Lifecycle.State.DESTROYED
+
+            override fun openFileFrom(origin: LifecycleOwner, entry: FileEntry, siblings: List<FileEntry>): Boolean {
+                // Both the host and the exact originating destination must still own the foreground.
+                // No late IO callback can insert a route into a paused/removed back stack.
+                if (!isFileOriginCurrent(origin) || origin.lifecycle.currentState != Lifecycle.State.RESUMED ||
+                    hostOwner.lifecycle.currentState != Lifecycle.State.RESUMED) return false
+                openFileInternal(entry, siblings, singleTop = true)
+                return true
+            }
+
             override fun openFile(entry: FileEntry, siblings: List<FileEntry>) {
+                openFileInternal(entry, siblings, singleTop = false)
+            }
+
+            private fun openFileInternal(entry: FileEntry, siblings: List<FileEntry>, singleTop: Boolean) {
+                fun go(route: String) { nav.navigate(route) { launchSingleTop = singleTop } }
                 when (entry.kind) {
                     FileKind.IMAGE, FileKind.VIDEO -> {
                         // Соседние фото и видео листаются в одном просмотре.
                         MediaViewerSession.paths = siblings.filter { it.kind == FileKind.IMAGE || it.kind == FileKind.VIDEO }
                             .map { it.path }
                             .ifEmpty { listOf(entry.path) }
-                        nav.navigate(if (entry.kind == FileKind.IMAGE) Routes.image(entry.path) else Routes.video(entry.path))
+                        go(if (entry.kind == FileKind.IMAGE) Routes.image(entry.path) else Routes.video(entry.path))
                     }
                     FileKind.AUDIO -> {
                         AudioViewerSession.paths = siblings.filter { it.kind == FileKind.AUDIO }
                             .map { it.path }.ifEmpty { listOf(entry.path) }
-                        nav.navigate(Routes.audio(entry.path))
+                        go(Routes.audio(entry.path))
                     }
-                    FileKind.TEXT -> nav.navigate(Routes.text(entry.path))
-                    FileKind.APK -> nav.navigate(Routes.apk(entry.path))
-                    FileKind.PDF -> nav.navigate(Routes.pdf(entry.path))
+                    FileKind.TEXT -> go(Routes.text(entry.path))
+                    FileKind.APK -> go(Routes.apk(entry.path))
+                    FileKind.PDF -> go(Routes.pdf(entry.path))
                     FileKind.ARCHIVE -> if (ArchiveFormats.detect(entry.name) != null) {
-                        nav.navigate(Routes.archive(entry.path))
+                        go(Routes.archive(entry.path))
                     } else {
                         FileActions.openExternally(context, entry)
                     }
                     // Папка из поиска/избранного — открываем в обзоре файлов.
-                    FileKind.FOLDER -> nav.navigate(Routes.browser(entry.path))
+                    FileKind.FOLDER -> go(Routes.browser(entry.path))
                     else -> FileActions.openExternally(context, entry)
                 }
             }
@@ -379,7 +401,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                     composable(
                         Routes.IMAGE,
                         arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
-                    ) { entry -> MediaViewerScreen(entry.arguments?.getString("path").orEmpty()) }
+                    ) { entry -> ResumedMediaDestination(entry.arguments?.getString("path").orEmpty()) }
                     composable(
                         Routes.TEXT,
                         arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
@@ -387,7 +409,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                     composable(
                         Routes.VIDEO,
                         arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
-                    ) { entry -> MediaViewerScreen(entry.arguments?.getString("path").orEmpty()) }
+                    ) { entry -> ResumedMediaDestination(entry.arguments?.getString("path").orEmpty()) }
                     composable(
                         Routes.AUDIO,
                         arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
@@ -477,6 +499,17 @@ private fun SectionScreen(id: SectionId, showBack: Boolean = true) {
 }
 
 /** Вкладка «Файлы» — главный экран «Передача»; остальные — разделы. Назад с вкладки ведёт на главную. */
+/** Semantics-only lifecycle marker; retains existing viewer, sizing and transitions. */
+@Composable
+private fun ResumedMediaDestination(path: String) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val current by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    Box(Modifier.fillMaxSize().then(if (current == Lifecycle.State.RESUMED)
+        Modifier.testTag("transfer.history.viewer.resumed") else Modifier)) {
+        MediaViewerScreen(path)
+    }
+}
+
 private fun selectTab(nav: NavHostController, id: SectionId) {
     if (id == SectionId.FILES) {
         if (nav.currentDestination?.route != Routes.HOME) nav.popBackStack(Routes.HOME, inclusive = false)

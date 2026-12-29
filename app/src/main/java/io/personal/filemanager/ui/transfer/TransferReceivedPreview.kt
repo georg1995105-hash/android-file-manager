@@ -31,6 +31,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.withResumed
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -94,6 +97,8 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
     val receivedRows = if (receivedExpanded) received else received.take(3)
     val visible = sentRows + receivedRows
     val nav = LocalNavigator.current
+    val origin = LocalLifecycleOwner.current
+    var opening by remember(origin) { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isTv = isTelevisionUi()
@@ -119,14 +124,28 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
     }
     fun openSource(record: TransferHistory.Entry, source: HistorySource) {
         if (source.file != null) {
-            nav.openFile(source.file, available.values.mapNotNull { it.file }.distinctBy { it.path })
-        } else if (source.uri != null) FileActions.openContentUri(context, source.uri, FileActions.mimeOf(record.name))
+            nav.openFileFrom(origin, source.file, available.values.mapNotNull { it.file }.distinctBy { it.path })
+        } else if (source.uri != null && nav.isFileOriginCurrent(origin) &&
+            origin.lifecycle.currentState == Lifecycle.State.RESUMED) {
+            FileActions.openContentUri(context, source.uri, FileActions.mimeOf(record.name))
+        }
     }
     fun open(record: TransferHistory.Entry) {
+        // Only one user open can be outstanding, and it belongs to this destination.
+        // IO may complete after a system picker, Back, a new tab or Activity recreation.
+        if (opening || !nav.isFileOriginCurrent(origin)) return
+        opening = true
         scope.launch {
-            val actual = withContext(Dispatchers.IO) { readableSource(context, record) }
-            if (actual == null) { revision++; inaccessible = record }
-            else openSource(record, actual)
+            try {
+                val actual = withContext(Dispatchers.IO) { readableSource(context, record) }
+                if (!nav.isFileOriginCurrent(origin)) return@launch
+                origin.lifecycle.withResumed {
+                    if (nav.isFileOriginCurrent(origin)) {
+                        if (actual == null) { revision++; inaccessible = record }
+                        else openSource(record, actual)
+                    }
+                }
+            } finally { opening = false }
         }
     }
     val locator = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

@@ -2,6 +2,8 @@ package io.personal.filemanager.ui
 
 import android.net.Uri
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import io.personal.filemanager.core.SectionId
 import io.personal.filemanager.data.FileEntry
 
@@ -51,6 +53,19 @@ object Routes {
 interface AppNavigator {
     fun openSection(id: SectionId)
     fun openFile(entry: FileEntry, siblings: List<FileEntry> = emptyList())
+
+    /**
+     * Asynchronous history opens belong to the exact route that accepted the click.
+     * Other callers (including activity-start incoming files) keep their existing API.
+     */
+    fun isFileOriginCurrent(origin: LifecycleOwner): Boolean =
+        origin.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    fun openFileFrom(origin: LifecycleOwner, entry: FileEntry, siblings: List<FileEntry> = emptyList()): Boolean {
+        if (!isFileOriginCurrent(origin) || origin.lifecycle.currentState != Lifecycle.State.RESUMED) return false
+        openFile(entry, siblings)
+        return true
+    }
     fun openSearch()
     fun openTileSettings()
     fun openTabSettings()

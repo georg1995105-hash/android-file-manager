@@ -78,7 +78,7 @@ jobs:
         run: |
           set -o pipefail
           tasks=(testDebugUnitTest assembleDebug)
-          if { [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v72-fast-trusted-reconnect" ]] && grep -Eq '^val appVersionCode = 72$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v73-tv-receive" ]] && grep -Eq '^val appVersionCode = 73$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v75-trusted-send" ]] && grep -Eq '^val appVersionCode = 75$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v77-mutual" ]] && grep -Eq '^val appVersionCode = 77$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/fix/files-transfer-01334-15821" ]] && grep -Eq '^val appVersionCode = 82$' app/build.gradle.kts; }; then
+          if { [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v72-fast-trusted-reconnect" ]] && grep -Eq '^val appVersionCode = 72$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v73-tv-receive" ]] && grep -Eq '^val appVersionCode = 73$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v75-trusted-send" ]] && grep -Eq '^val appVersionCode = 75$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v77-mutual" ]] && grep -Eq '^val appVersionCode = 77$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/fix/files-transfer-01335-15821" ]] && grep -Eq '^val appVersionCode = 83$' app/build.gradle.kts; }; then
             tasks+=(assembleDebugAndroidTest)
           fi
           ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee build.log
@@ -137,10 +137,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Verify focused v70 instrumentation identity
-        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75') || (github.ref == 'refs/heads/agent/transfer-v77-mutual' && steps.apk.outputs.version_code == '77') || (github.ref == 'refs/heads/fix/files-transfer-01334-15821' && steps.apk.outputs.version_code == '82')
+        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75') || (github.ref == 'refs/heads/agent/transfer-v77-mutual' && steps.apk.outputs.version_code == '77') || (github.ref == 'refs/heads/fix/files-transfer-01335-15821' && steps.apk.outputs.version_code == '83')
         run: bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - name: Preserve exact declared QR runtime for scoped v82 test
-        if: github.ref == 'refs/heads/fix/files-transfer-01334-15821'
+        if: github.ref == 'refs/heads/fix/files-transfer-01335-15821'
         run: |
           set -euo pipefail
           mapfile -t j < <(find "$HOME/.gradle/caches/modules-2/files-2.1/com.google.zxing/core/3.5.3" -mindepth 2 -maxdepth 2 -type f -name core-3.5.3.jar)
@@ -151,14 +151,14 @@ jobs:
           cp "${j[0]}" qa-v82-runtime/core-3.5.3.jar
           printf '%s\n' "$got" > qa-v82-runtime/core-3.5.3.sha1
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/fix/files-transfer-01334-15821'
+        if: github.ref == 'refs/heads/fix/files-transfer-01335-15821'
         with:
-          name: scoped-v82-qr-runtime
+          name: scoped-v83-qr-runtime
           path: qa-v82-runtime/
           if-no-files-found: error
           retention-days: 10
       - uses: actions/upload-artifact@v4
-        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75') || (github.ref == 'refs/heads/agent/transfer-v77-mutual' && steps.apk.outputs.version_code == '77') || (github.ref == 'refs/heads/fix/files-transfer-01334-15821' && steps.apk.outputs.version_code == '82')
+        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75') || (github.ref == 'refs/heads/agent/transfer-v77-mutual' && steps.apk.outputs.version_code == '77') || (github.ref == 'refs/heads/fix/files-transfer-01335-15821' && steps.apk.outputs.version_code == '83')
         with:
           name: transfer-batch-tests-${{ github.sha }}
           path: |
@@ -741,8 +741,8 @@ jobs:
           retention-days: 10
 
 
-  transfer-history-v82:
-    if: github.ref == 'refs/heads/fix/files-transfer-01334-15821'
+  transfer-history-v83:
+    if: github.ref == 'refs/heads/fix/files-transfer-01335-15821'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -761,12 +761,12 @@ jobs:
           path: candidate-debug
       - uses: actions/download-artifact@v4
         with:
-          pattern: personal-file-manager-0.13.34-vc82-*
+          pattern: personal-file-manager-0.13.35-vc83-*
           merge-multiple: true
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: scoped-v82-qr-runtime
+          name: scoped-v83-qr-runtime
           path: qa-v82-runtime
       - uses: actions/download-artifact@v4
         if: matrix.device == 'phone'
@@ -775,9 +775,32 @@ jobs:
           github-token: ${{ github.token }}
           run-id: 52593297230
           path: previous-signed
+      - uses: actions/download-artifact@v4
+        with:
+          name: v82-synthetic-video
+          github-token: ${{ github.token }}
+          run-id: 52632672649
+          path: fixture
+      - uses: actions/download-artifact@v4
+        if: matrix.device == 'phone'
+        with:
+          name: transfer-batch-tests-b58c9a8fa0845350bae5efd21d0429d0b641f88a
+          github-token: ${{ github.token }}
+          run-id: 52630547946
+          path: baseline34-debug
       - name: Validate exact test and signed artifacts; prepare KVM
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          trap 'echo "v83 preflight failed on line $LINENO" >&2' ERR
+          sha256sum -c fixture/VIDEO_SHA256
+          printf '%s  %s\n' 'edc549bb8711b65fd4ed349a18d3c2c97bedd557611fdec63cd5504cca6f0f15' "$PWD/fixture/history-green.mp4" | sha256sum -c -
+          printf 'HISTORY_VIDEO_FIXTURE=%s\n' "$PWD/fixture/history-green.mp4" >> "$GITHUB_ENV"
+          bash -n tools/transfer-tests/v83-history-device.sh
+          if [[ '${{ matrix.device }}' == phone ]]; then
+            baseline=$(find "$PWD/baseline34-debug" -name app-universal-debug.apk -type f -print -quit)
+            printf '%s  %s\n' '8df720584031a59c129d8c6810c43405268348b9c29ec0ee0e45d7445f5fecd3' "$baseline" | sha256sum -c -
+            printf 'BASELINE_DEBUG=%s\n' "$baseline" >> "$GITHUB_ENV"
+          fi
           debug=$(find "$PWD/candidate-debug" -name app-universal-debug.apk -type f -print -quit)
           testapk=$(find "$PWD/candidate-debug" -name app-debug-androidTest.apk -type f -print -quit)
           test -s "$debug" && test -s "$testapk"
@@ -787,7 +810,7 @@ jobs:
           d=pathlib.Path('dist')
           m,=json.loads((d/'RELEASE_IDENTITY.json').read_text())
           p=d/m['file']
-          assert m['version_code']==82 and m['version_name']=='0.13.34'
+          assert m['version_code']==83 and m['version_name']=='0.13.35'
           assert m['signature_verified'] and not m['debuggable'] and m['certificate_sha256']=='d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
           assert hashlib.sha256(p.read_bytes()).hexdigest()==m['sha256']
           print(p.resolve())
@@ -802,11 +825,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Actual focused history UI and signed device checks
-        run: bash tools/transfer-tests/v82-history-device.sh "${{ matrix.device }}"
+        run: bash tools/transfer-tests/v83-history-device.sh "${{ matrix.device }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: focused-v82-${{ matrix.device }}-${{ github.sha }}
+          name: focused-v83-${{ matrix.device }}-${{ github.sha }}
           path: |
             focused-proof/
             dist/RELEASE_UPGRADE.json

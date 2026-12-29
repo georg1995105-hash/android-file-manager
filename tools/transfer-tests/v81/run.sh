@@ -19,6 +19,12 @@ ver="$(emulator -version | sed -nE 's/.*[Ee]mulator version ([0-9]+\.[0-9]+(\.[0
 test -n "$ver" && test "$(printf '%s\n' 36.5 "$ver" | sort -V | head -1)" = 36.5 || { echo 'Emulator 36.5+ shared Wi-Fi is required'; exit 1; }
 printf 'emulator=%s\ntv=%s\n' "$ver" "$tv" >> files81-evidence/scope.txt
 fi
+# Establish the disposable hosted runner's ordinary emulator ADB identity before the first guest boots.
+# No image modification, device authorization override, external device, or exported key.
+test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_ACTIONS" = true
+adb start-server >/dev/null
+test -s "$HOME/.android/adbkey.pub" || { echo 'Missing SDK-generated ephemeral ADB public key before emulator start'; exit 1; }
+adb devices >/dev/null
 bash "$src/fixture/build.sh" "$D/fixture.apk"
 create(){ echo no | avdmanager create avd --force -n "$1" -k "$2" -d "$3"; printf '\ndisk.dataPartition.size=2600M\n' >> "$ANDROID_AVD_HOME/$1.avd/config.ini"; }
 phone='system-images;android-35;google_apis;x86_64'
@@ -27,13 +33,17 @@ boot(){
  local name="$1" port="$2" cam="$3" s="emulator-$2"
  emulator "@$name" -port "$port" -accel on -cores 2 -memory 2048 -no-window -gpu swiftshader -noaudio -no-snapshot -no-boot-anim -camera-back "$cam" -camera-front none >"$D/$name.log" 2>&1 &
  local pid=$! end=$((SECONDS+330))
+ local ready=false
  while test $SECONDS -lt "$end"; do
-  kill -0 "$pid" || { echo "Emulator $name failed to boot"; return 1; }
-  if test "$(adb -s "$s" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1; then break; fi; sleep 2
+  kill -0 "$pid" || { echo "Official emulator $name exited before boot"; return 1; }
+  if test "$(adb -s "$s" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1; then ready=true; break; fi; sleep 2
  done
- test "$(adb -s "$s" shell getprop sys.boot_completed | tr -d '\r')" = 1
- adb -s "$s" shell input keyevent KEYCODE_WAKEUP
- adb -s "$s" shell wm dismiss-keyguard
+ if test "$ready" != true; then
+  echo "Boot timeout on disposable $name"; adb devices -l
+  grep -Ei 'adb|unauthori|KVM|error:|failed|out of memory' "$D/$name.log" | grep -Eiv 'key|token|password|certificate|fingerprint|-----' | tail -10 || :
+  return 1
+ fi
+ echo "Official $name booted, local ADB authorized by Android SDK"
  adb -s "$s" shell svc wifi enable
  for key in window_animation_scale transition_animation_scale animator_duration_scale;do adb -s "$s" shell settings put global "$key" 0;done
 }
@@ -56,12 +66,13 @@ if [[ "${FILES81_MOBILE_ONLY:-false}" == true ]]; then
  echo 'PHONE/TABLET ONLY; no television, live QR pair, or release approval.' >> files81-evidence/scope.txt
  exit 0
 fi
-create tv81 "$tv" tv_1080p
-boot tv81 5556 none
-adb -s emulator-5556 shell pm list features | grep -F 'android.software.leanback' > /dev/null
+# These are independent of TV boot. Preserve the same phone data for the eventual native QR pairing.
 boot phone81 5554 none
 "$py" "$src/scenario.py" old-phone
 "$py" "$src/scenario.py" phone-upgrade
+create tv81 "$tv" tv_1080p
+boot tv81 5556 none
+adb -s emulator-5556 shell pm list features | grep -F 'android.software.leanback' > /dev/null
 "$py" "$src/scenario.py" tv
 "$py" "$src/scenario.py" nearby
 stop 5554

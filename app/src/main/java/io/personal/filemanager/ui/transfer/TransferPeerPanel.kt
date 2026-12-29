@@ -117,7 +117,7 @@ internal fun TransferPeerPanel(
     }
     var verifiedNearby by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var permissionProofs by remember { mutableStateOf<Map<String, PeerPermissionObservation>>(emptyMap()) }
-    var legacyOffer by remember { mutableStateOf<Triple<TransferClient, String, Boolean>?>(null) }
+    var legacyOffer by remember { mutableStateOf<Pair<TransferClient, String>?>(null) }
     var inboundHelp by rememberSaveable { mutableStateOf<String?>(null) }
     val mutualPrefs = remember { context.getSharedPreferences("transfer-mutual-v1", Context.MODE_PRIVATE) }
     // Same durable event that creates the outbound row removes its legacy
@@ -203,11 +203,11 @@ internal fun TransferPeerPanel(
         permissionProofs = permissionProofs + (peer.base to PeerPermissionObservation(pin,
             TransferPermissionProof.REVOKED, android.os.SystemClock.elapsedRealtime(), networkEpoch, resumeRevision))
     }
-    suspend fun grantReciprocal(peer: TransferClient, name: String, reportFailure: Boolean) {
+    suspend fun grantReciprocal(peer: TransferClient, name: String, reportFailure: Boolean, refresh: Boolean = false) {
         val pin = normalizeTransferPin(peer.pin) ?: return
         if (session.client !== peer || !peer.trusted || !peer.supportsReciprocal ||
             !TransferMutualConsent.allowed(context.applicationContext, pin) ||
-            TransferMutualConsent.completed(context.applicationContext, pin)) return
+            (!refresh && TransferMutualConsent.completed(context.applicationContext, pin))) return
         val success = try {
             peer.enableReciprocal(context.applicationContext, name, manager.state.value.addresses.firstOrNull())
         } catch (e: CancellationException) {
@@ -220,7 +220,7 @@ internal fun TransferPeerPanel(
     }
     suspend fun connect(name: String, rawAddress: String, previous: TransferQueue? = null, automatic: Boolean = false,
                         expectedPin: String? = null, freshProof: String? = null,
-                        mutualIntent: Boolean = false): TransferClient {
+                        mutualIntent: Boolean = false, pairingCode: String? = null): TransferClient {
         message = "Подключение к «$name»…"
         val probe = TransferClient(rawAddress)
         session.connectingClient = probe
@@ -238,7 +238,7 @@ internal fun TransferPeerPanel(
             val peer = TransferClient(probe.base, fingerprint)
             session.connectingClient = peer
             try {
-                peer.pairTrusted(context.applicationContext, Build.MODEL, automatic) {
+                peer.pairTrusted(context.applicationContext, Build.MODEL, automatic, pairingCode) {
                     message = "Сверьте код $it и разрешите подключение на другом устройстве"
                 }
             } catch (e: TransferAuthorizationRequiredException) {
@@ -264,7 +264,7 @@ internal fun TransferPeerPanel(
                     TransferMutualConsent.allow(context.applicationContext, pin)
                 }
                 // Retry only already-recorded consent following a real authenticated pairing.
-                grantReciprocal(peer, name, reportFailure = mutualIntent)
+                grantReciprocal(peer, name, reportFailure = mutualIntent, refresh = pairingCode != null)
             }
             return peer
         } finally {
@@ -368,7 +368,8 @@ internal fun TransferPeerPanel(
                 message = "Результат отправки не подтверждён. Проверьте очередь"
                 return
             }
-            if (pending.remoteFree in 0 until pending.pending.sumOf { it.size }) {
+            // The receiver checks the missing bytes of an existing partial.
+            if (!pending.trusted && pending.remoteFree in 0 until pending.pending.sumOf { it.size }) {
                 message = "У получателя недостаточно места"
                 return
             }
@@ -396,10 +397,6 @@ internal fun TransferPeerPanel(
                 }
                 if (pending.pending.isEmpty()) {
                     queue = null
-                    return
-                }
-                if (pending.remoteFree in 0 until pending.pending.sumOf { it.size }) {
-                    message = "У получателя недостаточно места"
                     return
                 }
                 check(renewed.trusted && matchesTransferPin(pending.pin, renewed.pin.orEmpty())) {
@@ -542,21 +539,18 @@ internal fun TransferPeerPanel(
     }
 
     fun selectPeer(name: String, endpoint: String?, expectedPin: String? = null, automaticKnown: Boolean = false,
-                   mutualIntent: Boolean = false, explicitMutual: Boolean = false) {
+                   mutualIntent: Boolean = false, explicitMutual: Boolean = false, pairingCode: String? = null) {
         if (busy || session.preparingSelection || !session.queueLoaded || queue != null) return
         val intended = manager.selectedFiles().takeIf { it.isNotEmpty() && session.hasSendConsent(it) }
         runTransfer {
             val peer = if (automaticKnown && expectedPin != null) connectKnown(name, expectedPin, endpoint)
-                else connect(name, requireNotNull(endpoint), expectedPin = expectedPin, mutualIntent = mutualIntent)
+                else connect(name, requireNotNull(endpoint), expectedPin = expectedPin, mutualIntent = mutualIntent,
+                    pairingCode = pairingCode)
             if (!explicitMutual) sendConsented(peer, name, intended)
             val pin = normalizeTransferPin(peer.pin)
-            // Legacy upgrade is offered only after a deliberate device-row action,
-            // never from discovery, automatic recovery, or a fresh native QR scan.
-            if (automaticKnown && !mutualIntent && pin != null && peer.trusted &&
-                peer.supportsReciprocal && session.client === peer &&
-                (if (explicitMutual) TransferMutualConsent.canRequest(context.applicationContext, pin)
-                 else TransferMutualConsent.canOffer(context.applicationContext, pin)))
-                legacyOffer = Triple(peer, name, explicitMutual)
+            if (explicitMutual && pin != null && peer.trusted && peer.supportsReciprocal && session.client === peer &&
+                TransferMutualConsent.canRequest(context.applicationContext, pin))
+                legacyOffer = peer to name
         }
     }
     fun submitFiles(source: suspend () -> List<java.io.File>) {
@@ -607,7 +601,10 @@ internal fun TransferPeerPanel(
         onNativeQrConsumed()
         if (busy || session.preparingSelection || queue != null) {
             message = "Завершите текущую передачу"
-        } else selectPeer(target.deviceName, target.appAddress, target.fingerprint, mutualIntent = true)
+        } else {
+            val label = TransferMutualConsent.deviceName(context.applicationContext, target.fingerprint, target.deviceName)
+            selectPeer(label, target.appAddress, target.fingerprint, mutualIntent = true, pairingCode = target.pairingCode)
+        }
     }
     LaunchedEffect(connected, currentPeer?.base) {
         if (connected && manual) {
@@ -711,12 +708,9 @@ internal fun TransferPeerPanel(
                                 if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = "Выбранное устройство",
                                     tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
                             }
-                            // A refusal is durable for automatic offers, not a
-                            // permanent dead end. The explicit action connects
-                            // to the same pinned FULL peer but never sends files.
+                            // Manual setup is still available for previously paired devices.
                             val canAskAgain = remember(pin, selected, consentRevision) {
-                                selected && TransferMutualConsent.canRequest(context.applicationContext, pin) &&
-                                    !TransferMutualConsent.canOffer(context.applicationContext, pin)
+                                selected && TransferMutualConsent.canRequest(context.applicationContext, pin)
                             }
                             if (canAskAgain) TextButton(
                                 enabled = mayClick,
@@ -881,17 +875,24 @@ internal fun TransferPeerPanel(
         AlertDialog(
             onDismissRequest = { inboundHelp = null },
             title = { Text("Отправка на «$name»") },
-            text = { Text("На этом устройстве пока разрешён только приём. Откройте «Передачу» на «$name», выберите это устройство и нажмите «Разрешить приём». Повторно сканировать QR не нужно.") },
-            confirmButton = { TextButton(onClick = { inboundHelp = null }, modifier = Modifier.tvRemoteFocus()) { Text("Понятно") } },
+            text = { Text(if (scan != null)
+                "Откройте «Принять» на «$name» и отсканируйте QR один раз. Устройство запомнится для отправки и приёма."
+                else "На «$name» выберите это устройство и разрешите приём в «Передаче».") },
+            confirmButton = { TextButton(onClick = {
+                inboundHelp = null
+                scan?.invoke()
+            }, modifier = Modifier.tvRemoteFocus()) { Text(if (scan != null) "Сканировать QR" else "Понятно") } },
+            dismissButton = if (scan != null) {
+                { TextButton(onClick = { inboundHelp = null }, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") } }
+            } else null,
         )
     }
     val offer = legacyOffer?.takeIf { (peer, _) ->
         session.client === peer && canConnect && foreground && !additionalOpen && !addOpen
     }
-    offer?.let { (peer, name, explicit) ->
+    offer?.let { (peer, name) ->
         val pin = normalizeTransferPin(peer.pin)
-        if (pin != null && (if (explicit) TransferMutualConsent.canRequest(context.applicationContext, pin)
-            else TransferMutualConsent.canOffer(context.applicationContext, pin))) {
+        if (pin != null && TransferMutualConsent.canRequest(context.applicationContext, pin)) {
             fun decline() {
                 if (session.client === peer) TransferMutualConsent.defer(context.applicationContext, pin)
                 legacyOffer = null

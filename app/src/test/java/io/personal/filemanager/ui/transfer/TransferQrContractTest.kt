@@ -18,6 +18,18 @@ class TransferQrContractTest {
         assertEquals(browser, transferQrPayload(browser, listOf("https://192.168.10.21:40112"), pin, "DBY-W09"))
     }
 
+    @Test fun pairingQrKeepsTheOneTimeCodeInTheFragment() {
+        val code = "ab".repeat(32)
+        val payload = transferQrPayload(browser, listOf(app), pin, "Телевизор", code)!!
+        assertEquals(browser, payload.substringBefore('#'))
+        assertTrue(payload.startsWith(browser + "#pfm2="))
+        assertEquals(TransferQrTarget.Native(browser, app, pin, "Телевизор", code), parseTransferQr(payload))
+        assertNull(parseTransferQr(payload.substringBeforeLast('.')))
+        assertNull(parseTransferQr(payload.dropLast(1)))
+        assertNull(parseTransferQr(payload + ".extra"))
+        assertNull(parseTransferQr(payload.dropLast(1) + "!"))
+    }
+
     @Test fun rejectUnrelatedEndpointsAndMalformedNativeClaims() {
         listOf("https://192.168.10.20:40111", "http://8.8.8.8:40111", "http://localhost:40111",
             "http://user:pass@192.168.10.20:40111", "http://192.168.10.20:40111?x=y",
@@ -39,7 +51,10 @@ class TransferQrContractTest {
 
     @Test fun cameraQrPixelsDecodeTheExactTrustedLinkAndLegacyBrowserLink() {
         val native = transferQrPayload(browser, listOf(app), pin, "DBY-W09")!!
+        val pairingCode = "aa".repeat(32)
+        val pairing = transferQrPayload(browser, listOf(app), pin, "DBY-W09", pairingCode)!!
         val cases = listOf(
+            pairing to TransferQrTarget.Native(browser, app, pin, "DBY-W09", pairingCode),
             native to TransferQrTarget.Native(browser, app, pin, "DBY-W09"),
             browser to TransferQrTarget.Browser(browser),
             (browser + "#unknown=1") to null,

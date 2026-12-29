@@ -124,7 +124,7 @@ class TransferClient(address: String, internal val pin: String? = null) {
         } finally { c.disconnect(); active = null }
     }
     suspend fun pairTrusted(context: android.content.Context, name: String, automatic: Boolean = false,
-                            showCode: (String) -> Unit = {}) {
+                            pairingCode: String? = null, showCode: (String) -> Unit = {}) {
         val prefs = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
         val fingerprint = requireNotNull(pin)
         val full = prefs.getString(fingerprint, null)
@@ -133,7 +133,17 @@ class TransferClient(address: String, internal val pin: String? = null) {
             if (automatic) throw TransferAuthorizationRequiredException()
             randomKey()
         }
-        pairRequest(JSONObject().put("name", name).put("deviceKey", secret).put("automatic", automatic), showCode, automatic)
+        val request = JSONObject().put("name", name).put("deviceKey", secret).put("automatic", automatic)
+        if (pairingCode != null) request.put("pairingCode", pairingCode)
+        try {
+            pairRequest(request, showCode, automatic)
+        } catch (e: IOException) {
+            // Recover a lost reply using the same identity. The receiver may
+            // already have saved it and consumed the QR.
+            if (pairingCode == null) throw e
+            currentCoroutineContext().ensureActive()
+            pairRequest(request, showCode, automatic)
+        }
         if (automatic && !trusted) throw TransferAuthorizationRequiredException()
         currentCoroutineContext().ensureActive()
         // Limited reciprocal keys must not be copied into legacy FULL trust.

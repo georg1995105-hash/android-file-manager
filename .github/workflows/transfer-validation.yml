@@ -1,23 +1,27 @@
-name: Files verified phone-to-phone transfer on isolated Wi-Fi
+name: Files canonical signed checks only
 on:
   workflow_dispatch:
     inputs:
       qa_mode:
-        description: Use existing signed .32/.33; no build, release key or publishing.
+        description: Stock TV30 and API37 verified candidate tests only; never publish.
         type: choice
-        options: [phone-wifi-signed]
-        default: phone-wifi-signed
+        options: [stock-signed-only]
+        default: stock-signed-only
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: files-topology-proof-${{ github.ref }}
+  group: files-stock-check-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  verify-phone-transfer:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.qa_mode == 'phone-wifi-signed' && startsWith(github.ref,'refs/tags/files-qa-phone-') }}
+  stock-gate:
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/files-qa-stock-') && inputs.qa_mode == 'stock-signed-only' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [tv, phone]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,17 +35,6 @@ jobs:
           SIGNED_ARTIFACT: '18174653892'
           APK_SHA256: '1c7b4f60dccb1b013f2f1857ee33e9fd3e9efb881965192269497112e229017f'
         run: python3 tools/transfer-tests/v81/artifacts.py
-      - name: Import verified earlier device checks without replay
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 tools/transfer-tests/v81/import_device_proof.py
-      - name: Preflight the scoped official emulator setup
-        run: |
-          set -euo pipefail
-          test "$GITHUB_ACTIONS" = true
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          bash -n tools/transfer-tests/v81/run-lan-diag.sh
-          python3 -m compileall -q tools/transfer-tests/v81/
       - name: Set up Android-hosted QA only
         run: |
           set -euo pipefail
@@ -49,12 +42,38 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends ffmpeg python3-pil python3-pyzbar
-      - name: Gate actual signed two-phone Files scenarios on bilateral Android NSD and exact socket bytes
-        run: bash tools/transfer-tests/v81/run-lan-diag.sh phone-wifi-signed
-      - uses: actions/upload-artifact@v4
+      - name: Verify the original release archive and stage exact signed bytes locally
+        run: |
+          set -euo pipefail
+          python3 tools/transfer-tests/v81/stock-stage.py
+      - name: Resolve only the same declared QR test runtime on the TV runner
+        if: matrix.profile == 'tv'
+        uses: gradle/actions/setup-gradle@v4
+      - name: Resolve the unmodified stock TV decoder without building the app
+        if: matrix.profile == 'tv'
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain -- app tools/transfer-tests/verify-inline-pairing.py tools/verify_ota_candidate.sh tools/release_upgrade.py)"
+          ./gradlew --no-daemon -I tools/transfer-tests/v81/stock-zxing.gradle :app:existingQrDecoderOnly
+      - name: Prepare the stock project Android17 CLI without accepting any new agreement
+        if: matrix.profile == 'phone'
+        run: |
+          set -euo pipefail
+          t="$ANDROID_HOME/cmdline-tools"
+          if ! test -x "$t/22.0/bin/sdkmanager"; then timeout 300 "$t/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --channel=0 --install 'cmdline-tools;22.0' </dev/null; fi
+          test -x "$t/22.0/bin/sdkmanager"
+          if [[ "$(readlink -f "$t/latest")" != "$(readlink -f "$t/22.0")" ]]; then mv "$t/latest" "$RUNNER_TEMP/old-cli-for-stock-gate" && ln -s 22.0 "$t/latest"; fi
+      - name: Run stock signed acceptance on official Android guest
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: bash tools/transfer-tests/v81/stock-emulator.sh "$PROFILE"
+      - name: Save result evidence without APK, QR, session secrets or publishing
         if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: files-real-phone-wifi-transfer
-          path: files81-evidence/
+          name: files-stock-signed-${{ matrix.profile }}
+          path: |
+            dist/RELEASE_UPGRADE.json
+            stock-identity.txt
           if-no-files-found: warn
           retention-days: 7

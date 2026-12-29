@@ -1,0 +1,15 @@
+allprojects {
+  afterEvaluate { project ->
+    if (project.path == ':app') {
+      tasks.register('existingQrDecoderOnly') {
+        doLast {
+          def found = project.configurations.getByName('releaseRuntimeClasspath').incoming.artifactView {
+            componentFilter { id -> id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier && id.group == 'com.google.zxing' && id.module == 'core' && id.version == '3.5.3' }
+          }.files.files
+          if (found.size() != 1 || found.iterator().next().name != 'core-3.5.3.jar') throw new GradleException('Declared stock QR dependency unavailable')
+          println('Resolved existing QR decoder only; no application assembly')
+        }
+      }
+    }
+  }
+}

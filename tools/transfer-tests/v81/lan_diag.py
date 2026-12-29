@@ -68,7 +68,7 @@ def open_page(s):
     sc.enter()
     return {'enteredTransfer':True}
 
-def endpoint(s,phase,meta):
+def endpoint(s,phase,meta,ephemeral_pins):
     if not meta.get('fixtureIp'):return {'status':'no-local-address'}
     sc.device(s)
     opened=False
@@ -83,8 +83,11 @@ def endpoint(s,phase,meta):
         # Discard everything except validated disposable physical IP and published HTTPS port.
         physical={x['ip'] for x in meta['addresses']}
         if host not in physical: return {'status':'not-physical-fixture-host'}
-        port=int(u.fragment[5:].split('.',1)[0])
-        if not 1<=port<=65535: return {'status':'invalid-port'}
+        fields=u.fragment[5:].split('.')
+        port=int(fields[0]); pin=fields[1]
+        if not 1<=port<=65535 or not re.fullmatch(r'[0-9a-fA-F]{64}',pin):
+            return {'status':'invalid-fixture-endpoint'}
+        ephemeral_pins[s]=pin   # private memory only, never included in the report
         return {'status':'physical-qr-endpoint','host':host,'port':port}
     except Exception as e:return {'status':'qr-not-observed','errorClass':type(e).__name__}
     finally:
@@ -166,7 +169,7 @@ def system_nsd(s,model,peer_model):
     except Exception as e:out['wifiErrorClass']=type(e).__name__
     return out
 
-def instrument(role,meta,peer,peer_ep,control,mode):
+def instrument(role,meta,peer,peer_ep,control,mode,peer_pin):
     s=roles[role]
     # The only target is the other disposable guest's own physical IPv4.
     own=meta.get('fixtureIp'); dst=peer.get('fixtureIp')
@@ -177,6 +180,10 @@ def instrument(role,meta,peer,peer_ep,control,mode):
     args=['am','instrument','-w','-r','-e','role',role,'-e','mode',mode,'-e','own',own,'-e','peer',dst,
           '-e','peerName64',name,'-e','peerPort',str(port),'-e','control',control,
           '-e','lockdown','1' if meta.get('lockdown') else '0',fixture+'/.Probe']
+    if mode=='product' and port and peer_pin:
+        # Only the disposable public QR fingerprint is used for TLS identity.
+        # It is not written to any file, report, or command output.
+        args[-1:-1]=['-e','peerPin',peer_pin]
     try:
         raw=shell(s,*args,timeout=65)
         match=re.search(r'^INSTRUMENTATION_RESULT: json64=([A-Za-z0-9+/=]+)$',raw,re.M)
@@ -194,8 +201,9 @@ def phase(version,prior=None):
         stage[role]['meta']=soft(lambda:local_meta(s))
         stage[role]['page']=soft(lambda:open_page(s))
         save()
+    ephemeral_pins={}
     for role,s in roles.items():
-        stage[role]['endpoint']=soft(lambda:endpoint(s,version,stage[role]['meta']))
+        stage[role]['endpoint']=soft(lambda:endpoint(s,version,stage[role]['meta'],ephemeral_pins))
         save()
     for role,s in roles.items():
         peer=stage['tv' if role=='phone' else 'phone']
@@ -212,7 +220,9 @@ def phase(version,prior=None):
             jobs={}
             for role in roles:
                 a=stage[role];b=stage['tv' if role=='phone' else 'phone']
-                jobs[role]=pool.submit(instrument,role,a['meta'],b['meta'],b['endpoint'],control,mode)
+                peer_s=roles['tv' if role=='phone' else 'phone']
+                jobs[role]=pool.submit(instrument,role,a['meta'],b['meta'],b['endpoint'],control,mode,
+                                       ephemeral_pins.get(peer_s))
             for role,j in jobs.items():
                 stage[role][key]=soft(j.result);save()
     return stage
@@ -239,17 +249,23 @@ def main():
             x=stage[role]; f=x['independent']; product=f.get('product',{})
             comparison[role][label]={'productUiPeerMatched':x['ui'].get('matchedClickable'),
                 'osPeerFoundExact':product.get('foundExact'),'osPeerResolvedExactAddress':product.get('resolvedPeer'),
-                'directTcp':f.get('tcp',{}).get('status')}
+                'directTcp':f.get('tcp',{}).get('status'),
+                'directPeerCertificate':f.get('tcp',{}).get('tlsPeerCertificate'),
+                'directSourceMatchesPhysical':f.get('tcp',{}).get('sourceIsPhysicalFixture')}
     report['comparison']=comparison
     report['diagnosticComplete']=bool(complete)
     report['candidateTwoWayDiscoveryConfirmed']=bool(complete and all(
         new[r]['ui'].get('matchedClickable') is True and new[r]['independent']['product'].get('resolvedPeer') is True
         for r in roles))
+    for key,stage in [('baseline',old),('candidate',new)]:
+        report[key+'DirectPinnedPeersConfirmed']=bool(all(
+            stage[r]['independent'].get('tcp',{}).get('tlsPeerCertificate')=='exact-pinned-peer' and
+            stage[r]['independent'].get('tcp',{}).get('sourceIsPhysicalFixture') is True for r in roles))
     save()
     print('Off-VPN diagnostic: complete=%s, candidate exact two-way discovery=%s' %
           (report['diagnosticComplete'],report['candidateTwoWayDiscoveryConfirmed']))
     # Distinguish a reported app/environment failure from a successfully collected report.
-    return 0 if report['candidateTwoWayDiscoveryConfirmed'] else 2
+    return 0 if report['candidateTwoWayDiscoveryConfirmed'] and report['candidateDirectPinnedPeersConfirmed'] else 2
 
 if __name__=='__main__':
     save()

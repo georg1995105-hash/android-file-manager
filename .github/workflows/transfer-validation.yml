@@ -123,7 +123,7 @@ jobs:
             transfer-screen.png
 
   exact-signed-01333:
-    name: signed-lan-diagnostic-01333 (not a release gate)
+    name: exact-signed-01333
     if: ${{ inputs.qa_mode == 'signed-01333' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -143,6 +143,10 @@ jobs:
           SIGNED_ARTIFACT: ${{ inputs.signed_artifact }}
           APK_SHA256: ${{ inputs.apk_sha256 }}
         run: python3 tools/transfer-tests/v81/artifacts.py
+      - name: Import verified earlier device checks without replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/transfer-tests/v81/import_device_proof.py
       - name: Preflight the complete hosted harness before installing AVD images
         run: |
           set -euo pipefail
@@ -176,14 +180,14 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends ffmpeg python3-pil python3-pyzbar
-      - name: Targeted signed pre/post LAN experiment, no release authorization
+      - name: Signed installed update and scoped device checks
         env:
           FILES81_MOBILE_ONLY: ${{ inputs.mobile_only }}
         run: bash tools/transfer-tests/v81/run-lan-diag.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: signed-01333-lan-diagnostic
+          name: signed-01333-device-evidence
           path: files81-evidence/
           if-no-files-found: warn
           retention-days: 7

@@ -12,6 +12,10 @@ import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.nio.charset.StandardCharsets;
+import javax.net.ssl.*;
+import java.security.MessageDigest;
+import java.security.cert.X509Certificate;
+import java.security.cert.CertificateException;
 
 // Runs as its own test-only UID on an isolated AVD. No app data access,
 // packet capture, enrollment, VPN bypass, multicast lock or port forwarding.
@@ -103,17 +107,51 @@ public final class Probe extends Instrumentation {
         return true;
     }
 
+    private static byte[] pinBytes(String hex){
+        if(hex==null || !hex.matches("[0-9A-Fa-f]{64}"))return null;
+        byte[] out=new byte[32];
+        for(int i=0;i<out.length;i++)out[i]=(byte)Integer.parseInt(hex.substring(2*i,2*i+2),16);
+        return out;
+    }
     private JSONObject tcp(InetAddress peer, int port, Network local) {
         JSONObject out=new JSONObject();
         if(port<1||port>65535) return put(out,"status","no-peer-qr-endpoint");
         if(local==null || !stillOffVpn())return put(out,"status","not-run-network-policy");
-        // Default Android routing only; no bindProcessToNetwork or interface override.
+        // Default Android routing only. The optional TLS check uses the exact
+        // ephemeral peer QR certificate SHA-256, never trust-all or enrollment.
+        byte[] expected=pinBytes(args.getString("peerPin"));
         try(Socket s=new Socket()){
             s.connect(new InetSocketAddress(peer,port),2500);
             InetAddress source=s.getLocalAddress();
             put(out,"status","connected"); put(out,"sourceIsPhysicalFixture",
                 source.getHostAddress().equals(args.getString("own")));
             put(out,"peer",peer.getHostAddress()); put(out,"port",port);
+            if(expected==null){put(out,"tlsPeerCertificate","no-fixture-pin");return out;}
+            if(!stillOffVpn()){put(out,"tlsPeerCertificate","not-run-network-policy");return out;}
+            try{
+                X509TrustManager pinned=new X509TrustManager(){
+                    public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+                    public void checkClientTrusted(X509Certificate[] chain,String auth) throws CertificateException{
+                        throw new CertificateException("Client certificates not used");
+                    }
+                    public void checkServerTrusted(X509Certificate[] chain,String auth) throws CertificateException{
+                        if(chain==null||chain.length==0)throw new CertificateException("No peer certificate");
+                        try{
+                            chain[0].checkValidity();
+                            byte[] actual=MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
+                            if(!MessageDigest.isEqual(actual,expected))throw new CertificateException("Wrong fixture certificate");
+                        }catch(CertificateException e){throw e;}
+                        catch(Exception e){throw new CertificateException("Certificate check failed",e);}
+                    }
+                };
+                SSLContext ssl=SSLContext.getInstance("TLS");
+                ssl.init(null,new TrustManager[]{pinned},null);
+                try(SSLSocket channel=(SSLSocket)ssl.getSocketFactory().createSocket(s,peer.getHostAddress(),port,false)){
+                    channel.setSoTimeout(3500);
+                    channel.startHandshake();
+                    put(out,"tlsPeerCertificate","exact-pinned-peer");
+                }
+            }catch(Exception e){put(out,"tlsPeerCertificate","not-proven");put(out,"tlsException",kind(e));}
         }catch(Exception e){put(out,"status","failed"); put(out,"exception",kind(e));}
         return out;
     }

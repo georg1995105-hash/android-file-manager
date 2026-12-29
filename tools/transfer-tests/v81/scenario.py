@@ -59,12 +59,25 @@ def discovery():
  device(TV);enter();q=qr()[1].decode();encoded=urlparse(q).fragment.split('.')[2]
  name=base64.urlsafe_b64decode(encoded+'='*(-len(encoded)%4)).decode().removeprefix('Мои файлы ')
  assert name
- no_vpn(PHONE);nearby(name,'off');vpn();nearby(name,'LAN-visible Android VPN')
- device(PHONE);v.shell('am','force-stop','test.files81.sender')
- for _ in range(10):
-  if '192.0.2.2/32' not in v.shell('ip','-o','-4','addr'):break
-  time.sleep(.25)
- no_vpn(PHONE)
+ failures=[]
+ try:
+  try:
+   no_vpn(PHONE);nearby(name,'off')
+  except Exception as e:
+   failures.append('off')
+   report('unpaired-nearby-failure',vpn='off',errorClass=type(e).__name__)
+  try:
+   vpn();nearby(name,'LAN-visible Android VPN')
+  except Exception as e:
+   failures.append('on')
+   report('unpaired-nearby-failure',vpn='LAN-visible Android VPN',errorClass=type(e).__name__)
+ finally:
+  device(PHONE);v.shell('am','force-stop','test.files81.sender')
+  for _ in range(10):
+   if '192.0.2.2/32' not in v.shell('ip','-o','-4','addr'):break
+   time.sleep(.25)
+  no_vpn(PHONE)
+ assert not failures,'One or more independent native Nearby legs failed'
 def offline():
  device(TV);v.shell('am','force-stop',PKG)
  device(PHONE);enter();end=time.monotonic()+70

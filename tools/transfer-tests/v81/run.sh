@@ -13,13 +13,8 @@ py=/usr/bin/python3
 test -r /dev/kvm && test -w /dev/kvm
 sdkmanager --install emulator platform-tools 'system-images;android-35;google_apis;x86_64'
 if [[ "${FILES81_MOBILE_ONLY:-false}" != true ]]; then
-sdkmanager --list >"$D/sdk-list"
-tv=''
-for im in 'system-images;android-35;android-tv;x86_64' 'system-images;android-35;google-tv;x86_64' 'system-images;android-34;android-tv;x86_64' 'system-images;android-34;google-tv;x86_64' 'system-images;android-33;android-tv;x86_64' 'system-images;android-30;android-tv;x86'; do
- if grep -Fq "$im " "$D/sdk-list";then tv="$im";break;fi
-done
-test -n "$tv" || { echo "No supported official TV system image" >&2; exit 1; }
-sdkmanager --install "$tv"
+tv='system-images;android-30;android-tv;x86'
+"$py" "$src/check_tv_image.py"
 ver="$(emulator -version | sed -nE 's/.*[Ee]mulator version ([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' | head -1)"
 test -n "$ver" && test "$(printf '%s\n' 36.5 "$ver" | sort -V | head -1)" = 36.5 || { echo 'Emulator 36.5+ shared Wi-Fi is required'; exit 1; }
 printf 'emulator=%s\ntv=%s\n' "$ver" "$tv" >> files81-evidence/scope.txt

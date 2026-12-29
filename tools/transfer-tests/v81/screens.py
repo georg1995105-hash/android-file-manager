@@ -36,7 +36,7 @@ def startup():
 def enter():
  startup();v.nav('Передача')
 def install_old(s):
- device(s);assert not v.shell('pm','path',PKG).startswith('package:'),'AVD is not pristine'
+ device(s);assert ('package:'+PKG) not in v.shell('pm','list','packages',PKG).splitlines(),'AVD is not pristine'
  assert 'Success' in call('install',str(D/'baseline.apk'),timeout=120).decode()
  assert 'Success' in call('install',str(D/'fixture.apk'),timeout=100).decode()
  q=state();assert q['vc']==80;(D/(s+'-state.json')).write_text(json.dumps(q))

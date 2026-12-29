@@ -23,7 +23,7 @@ public final class TopologyProbe extends Instrumentation {
     private Bundle args;
     private ConnectivityManager cm;
     private NsdManager nsd;
-    private String role, other, nonce;
+    private String role, other, nonce, iface;
     private InetAddress own, peer;
     private final Set<String> incoming=Collections.synchronizedSet(new HashSet<>());
     private final CountDownLatch inboundDone=new CountDownLatch(2);
@@ -60,24 +60,25 @@ public final class TopologyProbe extends Instrumentation {
         for(Network n:cm.getAllNetworks()){
             NetworkCapabilities c=cm.getNetworkCapabilities(n);
             LinkProperties l=cm.getLinkProperties(n);
-            if(c==null||l==null||!c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||
-                c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||!"wlan0".equals(l.getInterfaceName()))continue;
+            int expected="wlan0".equals(iface)?NetworkCapabilities.TRANSPORT_WIFI:NetworkCapabilities.TRANSPORT_ETHERNET;
+            if(c==null||l==null||!c.hasTransport(expected)||
+                c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||!iface.equals(l.getInterfaceName()))continue;
             boolean hasOwn=false;
             JSONArray routes=new JSONArray();
             for(LinkAddress a:l.getLinkAddresses())if(a.getAddress().equals(own)){hasOwn=true;break;}
             if(!hasOwn)continue;
             boolean connected=false;
             for(RouteInfo r:l.getRoutes()){
-                boolean local="wlan0".equals(r.getInterface())&&r.getDestination().getAddress() instanceof Inet4Address&&
+                boolean local=iface.equals(r.getInterface())&&r.getDestination().getAddress() instanceof Inet4Address&&
                     r.getDestination().contains(peer)&&(r.getGateway()==null||r.getGateway().isAnyLocalAddress())&&
                     !r.isDefaultRoute();
                 if(local){connected=true;routes.put(r.getDestination().toString());}
             }
             put(out,"networkHandle",n.getNetworkHandle());put(out,"networkIsDefault",n.equals(active));
-            put(out,"interface","wlan0");put(out,"transport","wifi");
+            put(out,"interface",iface);put(out,"transport","wlan0".equals(iface)?"wifi":"ethernet");
             put(out,"exactOwnAddress",hasOwn);put(out,"connectedRouteToPeer",connected);
             put(out,"matchingLocalRoutes",routes);
-            put(out,"wifiValidated",c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+            put(out,"networkValidated",c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
             if(connected)return n;
         }
         return null;
@@ -144,7 +145,7 @@ public final class TopologyProbe extends Instrumentation {
             NsdServiceInfo i=new NsdServiceInfo();i.setServiceName(label(role));i.setServiceType(TYPE);i.setPort(PORT);
             if(Build.VERSION.SDK_INT>=33)i.setNetwork(n);
             synchronized(out){put(out,"registered",false);put(out,"exactName",false);
-                put(out,"registrationScope",Build.VERSION.SDK_INT>=33?"wlan0 Network":"legacy Android");}
+                put(out,"registrationScope",Build.VERSION.SDK_INT>=33?iface+" Network":"legacy Android");}
             try{attempted=true;nsd.registerService(i,NsdManager.PROTOCOL_DNS_SD,this);}
             catch(Exception e){synchronized(out){put(out,"registerException",kind(e));}done.countDown();}
             done.await(4,TimeUnit.SECONDS);
@@ -194,7 +195,7 @@ public final class TopologyProbe extends Instrumentation {
             boolean begun=false;
             try{
                 if(Build.VERSION.SDK_INT>=33){
-                    put(out,"discoveryScope","wlan0 Network");
+                    put(out,"discoveryScope",iface+" Network");
                     nsd.discoverServices(TYPE,NsdManager.PROTOCOL_DNS_SD,n,DIRECT,this);
                 }else{put(out,"discoveryScope","legacy Android");nsd.discoverServices(TYPE,NsdManager.PROTOCOL_DNS_SD,this);}
                 begun=true;done.await(15,TimeUnit.SECONDS);
@@ -209,14 +210,17 @@ public final class TopologyProbe extends Instrumentation {
         JSONObject out=new JSONObject();Registration registration=null;ServerSocket server=null;
         ExecutorService workers=Executors.newFixedThreadPool(2);
         try{
-            role=args.getString("role");other="phone".equals(role)?"tv":"phone";
-            if(!("phone".equals(role)||"tv".equals(role)))throw new IllegalArgumentException();
+            role=args.getString("role");other=args.getString("other");iface=args.getString("iface");
+            if(!("wlan0".equals(iface)||"eth0".equals(iface)))throw new IllegalArgumentException();
+            if(!(("phone".equals(role)&&"tv".equals(other))||("tv".equals(role)&&"phone".equals(other))||
+                 ("phone1".equals(role)&&"phone2".equals(other))||("phone2".equals(role)&&"phone1".equals(other))))
+                throw new IllegalArgumentException();
             nonce=args.getString("nonce");if(nonce==null||!nonce.matches("[0-9a-f]{12}"))throw new IllegalArgumentException();
             own=numeric(args.getString("own"));peer=numeric(args.getString("peer"));if(own.equals(peer))throw new IllegalArgumentException();
             put(out,"role",role);put(out,"model",Build.MODEL);put(out,"api",Build.VERSION.SDK_INT);
             cm=getTargetContext().getSystemService(ConnectivityManager.class);
             nsd=getTargetContext().getSystemService(NsdManager.class);
-            Network n=physical(out);if(n==null)throw new IllegalStateException("No permitted exact local Wi-Fi route");
+            Network n=physical(out);if(n==null)throw new IllegalStateException("No permitted exact local physical route");
             server=new ServerSocket(PORT,8,own);ServerSocket listener=server;
             workers.submit(()->serve(listener));
             // Independent IP reachability starts before NSD results and doesn't replace them.

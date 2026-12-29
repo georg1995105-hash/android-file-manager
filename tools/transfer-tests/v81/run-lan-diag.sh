@@ -33,12 +33,18 @@ def load(name):
  except Exception:return {}
 a=load('lan-topology-preflight.json');b=load('lan-topology-initial.json');c=load('lan-topology-peer-probe.json')
 d=load('lan-topology-camera.json');e=load('lan-topology-camera-peer-probe.json')
+fallback={}
+for phase in ('mixed','phone-pair-tap','phone-pair-ethernet','phone-pair-shared-wifi'):
+ t=load('lan-topology-'+phase+'.json');p=load('lan-topology-'+phase+'-peer-probe.json')
+ if t or p:fallback[phase]={'distinctTopology':t.get('verified') is True,'bilateralSocketAndNsd':p.get('bilateralProof') is True}
 r={'mode':os.environ['F81_MODE'],'exit':int(os.environ['F81_FINAL_RC']),
    'hostReady':a.get('ready') is True,'initialDistinctRealWlan':b.get('verified') is True,
    'initialBilateralSocketAndNsd':c.get('bilateralProof') is True,
    'cameraHostTopologyVerified':d.get('verified') if d else None,
    'cameraBilateralSocketAndNsd':e.get('bilateralProof') if e else None,
-   'productAcceptanceRun':os.environ['F81_MODE']=='signed-remaining'}
+   'productAcceptanceRun':os.environ['F81_MODE']=='signed-remaining',
+   'alternateProfilesNotCanonicalTvWifiProof':fallback,
+   'fallbackPlan':load('lan-topology-fallback-plan.json')}
 (out/'lan-topology-summary.json').write_text(json.dumps(r,indent=2))
 PY
  exit "$rc"
@@ -76,41 +82,134 @@ bash "$src/lan/build.sh" "$D/lan-fixture.apk"
 if test "$MODE" = signed-remaining;then bash "$src/fixture/build.sh" "$D/fixture.apk";fi
 create(){ echo no | avdmanager create avd --force -n "$1" -k "$2" -d "$3"; printf '\ndisk.dataPartition.size=2600M\n' >> "$ANDROID_AVD_HOME/$1.avd/config.ini"; }
 boot(){
- local name="$1" port="$2" cam="${3:-none}" s="emulator-$2" tap
+ local name="$1" port="$2" cam="${3:-none}" s="emulator-$2" tap backend="${4:-wifi-tap}"
  if test "$port" = 5554;then tap="$TAP_P";elif test "$port" = 5556;then tap="$TAP_T";else return 1;fi
- emulator "@$name" -port "$port" -feature VirtioWifi,-WiFiPacketStream -wifi-tap "$tap" -accel on -cores 2 -memory 2048 -no-window -gpu swiftshader -noaudio -no-snapshot -no-boot-anim -camera-back "$cam" -camera-front none >"$D/$name.log" 2>&1 &
- local pid=$! end=$((SECONDS+330))
+ local -a network
+ case "$backend" in
+  wifi-tap) network=(-feature VirtioWifi,-WiFiPacketStream -wifi-tap "$tap");;
+  ethernet) network=(-feature -WiFiPacketStream -net-tap "$tap");;
+  shared-wifi) network=(-feature WiFiPacketStream);;
+  *) return 1;;
+ esac
+ emulator "@$name" -port "$port" "${network[@]}" -accel on -cores 2 -memory 2048 -no-window -gpu swiftshader -noaudio -no-snapshot -no-boot-anim -camera-back "$cam" -camera-front none >"$D/$name.log" 2>&1 &
+ local pid=$! duration=330
+ test "$MODE" != topology-only || duration=160
+ local end=$((SECONDS+duration))
+ printf '%s\n' "$pid" >"$D/owned-emu-$port.pid" 
  while test $SECONDS -lt "$end"; do
-  kill -0 "$pid" || return 1
+  if ! kill -0 "$pid" 2>/dev/null;then echo "Owned guest $name exited before boot";return 1;fi
   if test "$(adb -s "$s" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1; then
-   adb -s "$s" shell svc wifi enable
+   if test "$backend" != ethernet;then adb -s "$s" shell svc wifi enable >/dev/null 2>&1 || :;fi
    for key in window_animation_scale transition_animation_scale animator_duration_scale; do
-    adb -s "$s" shell settings put global "$key" 0
+    adb -s "$s" shell settings put global "$key" 0 >/dev/null 2>&1 || :
    done
    printf 'Official guest %s booted using SDK ADB identity\n' "$name"
    return 0
   fi
   sleep 2
  done
- echo "Boot timeout for disposable $name"; return 1
+ echo "Boot timeout for disposable $name"
+ kill -TERM "$pid" 2>/dev/null || :
+ return 1
 }
 stop(){
- adb -s "emulator-$1" emu kill >/dev/null
- for i in $(seq 1 60);do if ! adb devices | grep -q "^emulator-$1[[:space:]]";then sleep 1;return;fi;sleep 1;done
+ local port="$1" target="emulator-$1" pid
+ adb -s "$target" emu kill >/dev/null 2>&1 || :
+ for i in $(seq 1 12);do if ! adb devices | grep -q "^$target[[:space:]]";then sleep 1;return 0;fi;sleep 1;done
+ # Only an emulator child whose process ID we created in this fresh local runner.
+ if test -s "$D/owned-emu-$port.pid";then
+  pid="$(cat "$D/owned-emu-$port.pid")"
+  if [[ "$pid" =~ ^[0-9]+$ ]] && test "$(ps -o ppid= -p "$pid" | tr -d ' ')" = "$$";then
+   kill -TERM "$pid" 2>/dev/null || :
+  fi
+ fi
+ for i in $(seq 1 12);do if ! adb devices | grep -q "^$target[[:space:]]";then sleep 1;return 0;fi;sleep 1;done
  return 1
 }
 create lan-phone "$phone" pixel_7
 create lan-tv "$tv" tv_1080p
 # Both guests use distinct SDK virtio-wifi TAP backends on the already prepared bridge.
-boot lan-phone 5554 none
-boot lan-tv 5556 none
-adb -s emulator-5556 shell pm list features | grep -F 'android.software.leanback' >/dev/null
+boot_phone_rc=0;boot_tv_rc=0
+boot lan-phone 5554 none || boot_phone_rc=$?
+boot lan-tv 5556 none || boot_tv_rc=$?
 export FILES81_EMULATOR_VERSION="$ver"
 py=/usr/bin/python3
-"$py" "$src/lan_topology.py" initial || { echo 'Shared topology is not established; stop before app installs.';exit 2; }
-# Only independent companion installations, no Files APK, in topology-only mode.
-for s in emulator-5554 emulator-5556; do adb -s "$s" install "$D/lan-fixture.apk" | grep -F Success >/dev/null;done
-"$py" "$src/lan_topology_peer.py" initial || { echo 'Guest socket or Android NSD is unconfirmed; stop before Files.';exit 2; }
+# One per-phase diagnostic, preserving each guest even if its sibling lacks WLAN.
+probe_phase(){
+ local phase="$1" s
+ "$py" "$src/lan_topology.py" "$phase" || return 2
+ for s in emulator-5554 emulator-5556;do
+  if ! adb -s "$s" shell pm list packages test.files81.lan | grep -Fxq 'package:test.files81.lan';then
+   adb -s "$s" install "$D/lan-fixture.apk" >/dev/null 2>&1 || :
+  fi
+ done
+ "$py" "$src/lan_topology_peer.py" "$phase"
+}
+primary_rc=0
+probe_phase initial || primary_rc=$?
+if test "$primary_rc" != 0 && test "$MODE" = topology-only;then
+ # A bounded, evidence-selected alternate. No app, no new VM/service; no fallback is TV-WLAN proof.
+ net_tap_help="$(emulator -help-all 2>&1 || true)"
+ net_tap_ok=false
+ if grep -Eq -- '-net-tap( |<)' <<< "$net_tap_help";then net_tap_ok=true;else
+  net_tap_help="$(emulator -help-net-tap 2>&1 || true)"
+  if grep -Eiq 'TAP interface|tap network|net-tap' <<< "$net_tap_help" && ! grep -Eiq 'unknown|invalid option|no help' <<< "$net_tap_help";then net_tap_ok=true;fi
+ fi
+ "$py" - "$net_tap_ok" "$boot_phone_rc" "$boot_tv_rc" <<'PYPLAN'
+import json,pathlib,sys
+o=pathlib.Path('files81-evidence');p=o/'lan-topology-initial.json'
+try:a=json.loads(p.read_text())
+except Exception:a={}
+x=a.get('selectedIPv4',{});g=a.get('guests',{});m=a.get('actualMacObserved',{})
+phone_ok=bool(x.get('phone') and m.get('phone') and g.get('phone',{}).get('api')==35)
+tv_wifi_ok=bool(x.get('tv') and m.get('tv'))
+ether=bool(g.get('phone',{}).get('interfaces',{}).get('eth0',{}).get('present'))
+tap_supported=sys.argv[1]=='true'
+choice='phone-pair-tap' if phone_ok else ('phone-pair-ethernet' if ether and tap_supported else 'phone-pair-shared-wifi')
+plan={'initialBootCodes':{'phone':int(sys.argv[2]),'tv':int(sys.argv[3])},
+      'phoneWlanLeaseObserved':phone_ok,'tvWlanLeaseObserved':tv_wifi_ok,
+      'phoneEthInterfaceObserved':ether,'sdkEthernetTapHelpObserved':tap_supported,
+      'tryMixed':bool(phone_ok and not tv_wifi_ok and tap_supported and int(sys.argv[3])==0),
+      'phonePairPhase':choice,'canonicalTvWifiUnproven':True}
+(o/'lan-topology-fallback-plan.json').write_text(json.dumps(plan,indent=2))
+PYPLAN
+ mixed="$("$py" -c 'import json;print(str(json.load(open("files81-evidence/lan-topology-fallback-plan.json"))["tryMixed"]).lower())')"
+ if test "$mixed" = true;then
+  if stop 5556;then
+   boot lan-tv 5556 none ethernet || :
+   probe_phase mixed || :
+  fi
+ fi
+ choice="$("$py" -c 'import json;print(json.load(open("files81-evidence/lan-topology-fallback-plan.json"))["phonePairPhase"])')"
+ # Separate pair of actual phone35 system images. Never rename a TV result as phone or vice versa.
+ if stop 5556;then
+  create lan-phone2 "$phone" pixel_7
+  case "$choice" in
+   phone-pair-tap)
+    boot lan-phone2 5556 none wifi-tap || :
+    probe_phase "$choice" || :
+    ;;
+   phone-pair-ethernet)
+    if stop 5554;then
+     boot lan-phone 5554 none ethernet || :
+     boot lan-phone2 5556 none ethernet || :
+     probe_phase "$choice" || :
+    fi
+    ;;
+   phone-pair-shared-wifi)
+    if stop 5554;then
+     export ANDROID_TMP="$D/netsim-fresh-phonepair";mkdir -p "$ANDROID_TMP"
+     boot lan-phone 5554 none shared-wifi || :
+     boot lan-phone2 5556 none shared-wifi || :
+     probe_phase "$choice" || :
+    fi
+    ;;
+  esac
+ fi
+ echo 'Canonical phone35/TV30 WLAN unconfirmed. Alternate evidence, if any, is separate.'
+ exit 2
+fi
+test "$primary_rc" = 0 && test "$boot_phone_rc" = 0 && test "$boot_tv_rc" = 0 || { echo 'No canonical phone/TV proof; stop before Files.';exit 2; }
 if test "$MODE" = topology-only;then
  # Optional bounded camera-backend reboot proof, not a QR/Files acceptance.
  if test "${FILES81_TOPOLOGY_CAMERA_REBOOT:-false}" = true;then

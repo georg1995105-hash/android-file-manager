@@ -43,7 +43,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.personal.filemanager.data.transfer.PAIRING_QR_LIFETIME_MS
 import io.personal.filemanager.data.transfer.TransferService
 import io.personal.filemanager.ui.*
 
@@ -70,9 +72,6 @@ fun TransferScreen(
     var nativeQr by remember { mutableStateOf<TransferQrTarget.Native?>(null) }
     var shareChoice by remember(incomingShared) { mutableStateOf(incomingShared.isNotEmpty()) }
     val scope = rememberCoroutineScope()
-    val qrPayload = remember(state.browserAddresses, state.addresses, state.fingerprint) {
-        transferQrPayload(state.browserAddresses.firstOrNull(), state.addresses, state.fingerprint, Build.MODEL)
-    }
     fun receive() {
         qrOpen = true
         val starting = receiveRequested && !manager.state.value.running
@@ -385,7 +384,29 @@ fun TransferScreen(
     if (qrOpen) AlertDialog(
         onDismissRequest = { qrOpen = false }, title = { Text("Приём файлов") },
         text = { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-            if (state.running) TransferQr(qrPayload, isTv, compact)
+            if (state.running && state.browserAddresses.isNotEmpty()) {
+                val pairingCode by manager.access.displayedPairingCode.collectAsStateWithLifecycle()
+                if (state.addresses.isNotEmpty()) {
+                    LifecycleResumeEffect(manager) {
+                        val rotation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            while (isActive) {
+                                manager.access.showPairingQr()
+                                delay(PAIRING_QR_LIFETIME_MS)
+                            }
+                        }
+                        onPauseOrDispose {
+                            rotation.cancel()
+                            manager.access.hidePairingQr()
+                        }
+                    }
+                }
+                val qrPayload = remember(state.browserAddresses, state.addresses, state.fingerprint, pairingCode) {
+                    transferQrPayload(state.browserAddresses.firstOrNull(), state.addresses, state.fingerprint, Build.MODEL, pairingCode)
+                }
+                if (state.addresses.isEmpty() || pairingCode != null) TransferQr(qrPayload, isTv, compact)
+                else Text("Готовим QR…")
+            } else if (state.running && !manager.hasExplicitReceiver()) Text("Включаем приём…")
+            else if (state.running) TransferQr(null, isTv, compact)
             else Text("Включаем приём…")
         } },
         confirmButton = {
@@ -617,7 +638,8 @@ private fun TransferQr(
                 }
             }
             val caption: @Composable () -> Unit = {
-                Text(if (isTv) "Сканируйте QR телефоном" else "Сканируйте QR в той же сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(if ("#pfm2=" in address) "Сканируйте QR в приложении, чтобы запомнить устройство"
+                    else "Сканируйте QR в той же сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
             val qrFailure: @Composable () -> Unit = {

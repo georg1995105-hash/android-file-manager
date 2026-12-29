@@ -107,7 +107,7 @@ internal object TransferMutualConsent {
     @Synchronized fun outboundKey(context: Context, pin: String): String? =
         if (pinPattern.matches(pin)) outgoingRecord(prefs(context).getString("outbound:$pin", null))?.key else null
 
-    private fun uniqueName(context: Context, pin: String, requested: String): String {
+    @Synchronized fun deviceName(context: Context, pin: String, requested: String): String {
         val map = names(context).all
         map.entries.firstOrNull { it.value == pin }?.let { return it.key }
         val base = cleanName(requested)
@@ -122,7 +122,7 @@ internal object TransferMutualConsent {
     private fun mirror(context: Context, pin: String, record: Outgoing) {
         // Canonical key is in the new store. If an installed full direction
         // exists, keep it; never replace it with an upload-only key.
-        val label = uniqueName(context, pin, record.name)
+        val label = deviceName(context, pin, record.name)
         val names = names(context)
         if (names.getString(label, null) != pin)
             check(names.edit().putString(label, pin).commit()) { "Не удалось сохранить устройство" }
@@ -159,7 +159,7 @@ internal object TransferMutualConsent {
         val knownPins = names(context).all.values.filterIsInstance<String>().toSet()
         check(senderPin in knownPins || knownPins.size < 64) { "Список устройств заполнен" }
         check(state.contains(recordKey) || state.all.keys.count { it.startsWith("outbound:") } < 64)
-        val label = uniqueName(context, senderPin, name)
+        val label = deviceName(context, senderPin, name)
         val record = Outgoing(reverseKey, label, endpoint)
         val value = JSONObject().put("key", reverseKey).put("name", label)
             .put("endpoint", endpoint ?: JSONObject.NULL).toString()

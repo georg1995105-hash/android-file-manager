@@ -5,7 +5,7 @@ import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.Locale
 
-/** QR metadata is public transport location/identity only, never authorization. */
+/** Native pairing codes travel in the fragment and are redeemed over pinned TLS. */
 internal sealed interface TransferQrTarget {
     data class Browser(val address: String) : TransferQrTarget
     data class Native(
@@ -13,6 +13,7 @@ internal sealed interface TransferQrTarget {
         val appAddress: String,
         val fingerprint: String,
         val deviceName: String,
+        val pairingCode: String? = null,
     ) : TransferQrTarget
 }
 
@@ -54,16 +55,22 @@ private fun localEndpoint(raw: String, scheme: String, allowFragment: Boolean = 
 private fun validName(name: String): Boolean =
     name.isNotBlank() && name.length <= 100 && name.none { Character.isISOControl(it) }
 
-internal fun transferQrPayload(browserAddress: String?, appAddresses: List<String>, fingerprint: String, deviceName: String): String? {
+private val pairingCodePattern = Regex("[a-f0-9]{64}")
+
+internal fun transferQrPayload(
+    browserAddress: String?, appAddresses: List<String>, fingerprint: String, deviceName: String,
+    pairingCode: String? = null,
+): String? {
     val browser = browserAddress ?: return null
     val endpoint = localEndpoint(browser, "http") ?: return browser
     val app = appAddresses.mapNotNull { localEndpoint(it, "https") }.firstOrNull { it.host == endpoint.host } ?: return browser
     val pin = normalizeTransferPin(fingerprint) ?: return browser
     if (!validName(deviceName)) return browser
     val label = Base64.getUrlEncoder().withoutPadding().encodeToString(deviceName.toByteArray(Charsets.UTF_8))
-    // Host is already in the browser origin. Fragment is not sent over HTTP;
-    // legacy browser clients ignore it, current web UI removes it on startup.
-    return browser + "#pfm1=" + app.port + "." + pin.replace(":", "") + "." + label
+    val metadata = app.port.toString() + "." + pin.replace(":", "") + "." + label
+    // The browser strips the fragment on startup and authenticates separately.
+    return if (pairingCode == null) browser + "#pfm1=" + metadata
+    else browser + "#pfm2=" + metadata + "." + pairingCode.also { require(pairingCodePattern.matches(it)) }
 }
 
 internal fun parseTransferQr(raw: String): TransferQrTarget? {
@@ -71,9 +78,13 @@ internal fun parseTransferQr(raw: String): TransferQrTarget? {
     if (text.isEmpty() || text.length > 1024) return null
     val browser = localEndpoint(text, "http", allowFragment = true) ?: return null
     val fragment = browser.rawFragment ?: return TransferQrTarget.Browser(text)
-    if (!fragment.startsWith("pfm1=")) return null
-    val fields = fragment.removePrefix("pfm1=").split(".")
-    if (fields.size != 3 || !fields[1].matches(Regex("[0-9a-fA-F]{64}")) ||
+    val fields = fragment.substringAfter('=').split(".")
+    val pairingCode = when (fragment.substringBefore('=')) {
+        "pfm1" -> if (fields.size == 3) null else return null
+        "pfm2" -> fields.getOrNull(3)?.takeIf { fields.size == 4 && pairingCodePattern.matches(it) } ?: return null
+        else -> return null
+    }
+    if (!fields[1].matches(Regex("[0-9a-fA-F]{64}")) ||
         !fields[2].matches(Regex("[A-Za-z0-9_-]{1,400}"))) return null
     val port = fields[0].toIntOrNull()?.takeIf { it in 1..65535 && it.toString() == fields[0] } ?: return null
     val pin = normalizeTransferPin(fields[1]) ?: return null
@@ -83,5 +94,5 @@ internal fun parseTransferQr(raw: String): TransferQrTarget? {
         ?.takeIf(::validName) ?: return null
     val app = "https://" + browser.host + ":" + port
     if (localEndpoint(app, "https")?.host != browser.host) return null
-    return TransferQrTarget.Native(text.substringBefore('#'), app, pin, name)
+    return TransferQrTarget.Native(text.substringBefore('#'), app, pin, name, pairingCode)
 }

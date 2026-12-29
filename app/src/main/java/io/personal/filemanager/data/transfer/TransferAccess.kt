@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
+internal const val PAIRING_QR_LIFETIME_MS = 120_000L
+
 internal fun randomKey() = ByteArray(32).also { SecureRandom().nextBytes(it) }.hex()
 internal fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 internal fun String.transferHash() = MessageDigest.getInstance("SHA-256").digest(toByteArray()).hex()
@@ -44,6 +46,19 @@ internal class TransferAccess(private val context: Context) {
     private val pairs = mutableMapOf<String, Pending>()
     private val sessions = mutableMapOf<String, Session>()
     private fun now() = android.os.SystemClock.elapsedRealtime()
+    private val qrPairingCode = MutableStateFlow<String?>(null)
+    val displayedPairingCode = qrPairingCode.asStateFlow()
+    private var qrExpiresAt = 0L
+
+    @Synchronized fun showPairingQr() {
+        qrExpiresAt = now() + PAIRING_QR_LIFETIME_MS
+        qrPairingCode.value = randomKey()
+    }
+
+    @Synchronized fun hidePairingQr() {
+        qrExpiresAt = 0L
+        qrPairingCode.value = null
+    }
     private fun refresh() {
         devices.value = sessions.values.filter { it.identity != null && !it.uploadOnly }
             .map { Device(it.id, it.name + " · " + it.code, it.remote?.root?.absolutePath) }
@@ -56,14 +71,24 @@ internal class TransferAccess(private val context: Context) {
         val reciprocalName = identity?.let { TransferMutualConsent.inboundName(context, it) }
         val uploadOnly = !fullKnown && reciprocalName != null
         val trusted = fullKnown || uploadOnly
-        if (!trusted && (trustedOnly || value.optBoolean("automatic"))) throw TransferAuthorizationRequiredException()
+        val automatic = trustedOnly || value.optBoolean("automatic")
+        val suppliedCode = value.optString("pairingCode").takeIf { value.has("pairingCode") }
+        val qrAuthorized = !trusted && suppliedCode != null
+        if (qrAuthorized) {
+            require(tls && identity != null && !automatic && now() < qrExpiresAt &&
+                MessageDigest.isEqual(suppliedCode.orEmpty().toByteArray(), qrPairingCode.value.orEmpty().toByteArray())) { "QR больше не действует. Отсканируйте новый код на устройстве." }
+        } else if (!trusted && automatic) throw TransferAuthorizationRequiredException()
         val name = (if (fullKnown) known.getString(identity, null) else reciprocalName)
             ?: value.optString("name").filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
                 .take(50).ifBlank { "Устройство" }
         val key = randomKey()
         val pending = Pending(Session(name, tls, identity, key.pairCode(), 0, uploadOnly), now() + 120_000)
+        if (trusted || qrAuthorized) grant(pending)
+        // Burn the previous code only after durable approval. A second device
+        // can scan the fresh code immediately while this screen is still open.
+        if (qrAuthorized) showPairingQr()
         pairs[key] = pending
-        if (trusted) grant(pending) else {
+        if (pending.token == null) {
             val mode = when {
                 identity != null -> "Приложение «$name». Сверьте код ${key.pairCode()} на обоих экранах. Разрешить обмен файлами и запомнить устройство?"
                 tls -> "Приложение «$name». Разрешить обмен на этот сеанс?"
@@ -172,6 +197,7 @@ internal class TransferAccess(private val context: Context) {
         sessions.values.forEach { it.revoke() }
         sessions.clear()
         pairs.clear()
+        hidePairingQr()
         var persisted = true
         if (forget) {
             if (!known.edit().clear().commit()) persisted = false

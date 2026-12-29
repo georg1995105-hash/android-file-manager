@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.files81.sender">
+  <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="33"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <application android:label="Fixture source" android:allowBackup="false">
+    <activity android:name=".Emit" android:exported="true"/>
+    <activity android:name=".VpnSetup" android:exported="true"/>
+    <service android:name=".TestVpn" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE"><intent-filter><action android:name="android.net.VpnService"/></intent-filter></service>
+    <provider android:name=".Streams" android:authorities="test.files81.sender.streams" android:exported="false" android:grantUriPermissions="true"/>
+  </application>
+</manifest>

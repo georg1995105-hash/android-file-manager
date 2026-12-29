@@ -1,6 +1,24 @@
 name: transfer acceptance
 on:
   workflow_dispatch:
+    inputs:
+      qa_mode:
+        description: Existing suite (default) or exact signed Files .33 acceptance
+        type: choice
+        options: [standard, signed-01333]
+        default: standard
+      signed_source:
+        description: Exact .33 android.yml commit (40 lowercase hex)
+        type: string
+      signed_run:
+        description: Successful .33 android.yml run ID
+        type: string
+      signed_artifact:
+        description: Exact signed .33 artifact ID in that run
+        type: string
+      apk_sha256:
+        description: Expected .33 universal APK SHA-256
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -8,6 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    if: ${{ inputs.qa_mode != 'signed-01333' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -94,3 +113,77 @@ jobs:
             transfer-instrumentation.log
             transfer-logcat.txt
             transfer-screen.png
+
+  exact-signed-01333:
+    if: ${{ inputs.qa_mode == 'signed-01333' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions: { contents: read, actions: read }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - name: Verify both immutable signed artifacts, package, cert and versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_SOURCE: ${{ inputs.signed_source }}
+          SIGNED_RUN: ${{ inputs.signed_run }}
+          SIGNED_ARTIFACT: ${{ inputs.signed_artifact }}
+          APK_SHA256: ${{ inputs.apk_sha256 }}
+        run: python3 tools/transfer-tests/v81/artifacts.py
+      - name: Set up Android-hosted QA only
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends ffmpeg python3-pil python3-pyzbar
+      - name: Actual .32 -> .33, live QR and native SEND/SEND_MULTIPLE
+        run: bash tools/transfer-tests/v81/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-01333-device-evidence
+          path: files81-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  targeted-instrumentation-01333:
+    if: ${{ inputs.qa_mode == 'signed-01333' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build instrumentable variant only
+        env:
+          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
+        run: |
+          bash tools/restore_debug_keystore.sh
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none
+          script: bash tools/transfer-tests/v81/instrument.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instrumentable-01333-targeted
+          path: files81-instrumented/
+          retention-days: 7

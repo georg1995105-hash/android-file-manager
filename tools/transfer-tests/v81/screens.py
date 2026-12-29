@@ -104,7 +104,7 @@ def saved_names(s,names):
   expected=('Files81|'+n+'\n').encode()*197
   digest=hashlib.sha256(expected).hexdigest()
   version=state()['vc']
-  assert re.fullmatch(r'fa81-(old-tv|phone-one|tv-back|restart-a|restart-b|with-vpn|vpn-back|reconnected)\.bin',n)
+  assert re.fullmatch(r'fa81-(old-tv|phone-one|phone-two|tv-back|restart-a|restart-b|with-vpn|vpn-back|reconnected)\.bin',n)
   # This is read verification after arrival, not a pairing/receive approval.
   # Only the transfer tab and already-received exact synthetic filename may be opened.
   enter()

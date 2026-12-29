@@ -13,6 +13,8 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.security.SecureRandom;
+import java.security.MessageDigest;
 
 // Only a fresh emulator topology companion. No Files install, data, pairing,
 // privileged API, VPN bypass, route mutation or multicast filtering changes.
@@ -23,9 +25,11 @@ public final class TopologyProbe extends Instrumentation {
     private Bundle args;
     private ConnectivityManager cm;
     private NsdManager nsd;
-    private String role, other, nonce, iface;
+    private String role, other, nonce, iface, deviceIdentityHash;
+    private static final SecureRandom RNG=new SecureRandom();
     private InetAddress own, peer;
     private final Set<String> incoming=Collections.synchronizedSet(new HashSet<>());
+    private final Map<String,JSONObject> incomingProof=new ConcurrentHashMap<>();
     private final CountDownLatch inboundDone=new CountDownLatch(2);
     @Override public void onCreate(Bundle b){super.onCreate(b);args=b;start();}
     private static JSONObject put(JSONObject j,String key,Object value){
@@ -83,9 +87,35 @@ public final class TopologyProbe extends Instrumentation {
         }
         return null;
     }
+    private static String hex(byte[] data){
+        StringBuilder s=new StringBuilder(data.length*2);
+        for(byte b:data)s.append(String.format(Locale.ROOT,"%02x",b&0xff));
+        return s.toString();
+    }
+    private static String randomHex(int length){
+        byte[] v=new byte[length];RNG.nextBytes(v);return hex(v);
+    }
+    private static String sha(String v){
+        try{return hex(MessageDigest.getInstance("SHA-256").digest(v.getBytes(StandardCharsets.UTF_8)));}
+        catch(Exception e){throw new IllegalStateException(e);}
+    }
+    private static boolean hash(String s){return s!=null&&s.matches("[0-9a-f]{64}");}
+    private String loadIdentity(){
+        // Independent random identity in this disposable companion installation only.
+        // No MAC/device identifiers, privileged reads or owner's Files state.
+        android.content.SharedPreferences p=getTargetContext().getSharedPreferences("private-topology-id",0);
+        String id=p.getString("hash",null);
+        if(id==null){
+            id=sha(randomHex(32));
+            if(!p.edit().putString("hash",id).commit())throw new IllegalStateException("Companion identity write failed");
+        }
+        if(!hash(id))throw new IllegalStateException("Invalid companion identity");
+        return id;
+    }
     private String label(String who){return "Files81-topo-"+nonce+"-"+who;}
-    private String message(String who,String leg){return nonce+":"+who+":"+leg;}
-    private String ack(String who,String leg){return "ok:"+message(who,leg);}
+    private String message(String leg,String challenge){
+        return nonce+":"+role+":"+leg+":"+deviceIdentityHash+":"+challenge;
+    }
     private void serve(ServerSocket server){
         try{
             server.setSoTimeout(750);
@@ -94,13 +124,27 @@ public final class TopologyProbe extends Instrumentation {
                 try(Socket s=server.accept()){
                     s.setSoTimeout(1500);
                     if(!s.getInetAddress().equals(peer)||!s.getLocalAddress().equals(own)||!noVpn())continue;
-                    String m=new DataInputStream(s.getInputStream()).readUTF();
-                    for(String leg:new String[]{"direct","nsd"}){
-                        if(message(other,leg).equals(m)){
-                            DataOutputStream d=new DataOutputStream(s.getOutputStream());
-                            d.writeUTF(ack(other,leg));d.flush();
-                            if(incoming.add(leg))inboundDone.countDown();
-                        }
+                    String[] m=new DataInputStream(s.getInputStream()).readUTF().split(":",-1);
+                    if(m.length!=5||!nonce.equals(m[0])||!other.equals(m[1])||
+                       !("direct".equals(m[2])||"nsd".equals(m[2]))||!hash(m[3])||
+                       deviceIdentityHash.equals(m[3])||!m[4].matches("[0-9a-f]{32}"))continue;
+                    String leg=m[2],peerHash=m[3],challengeHash=sha(m[4]);
+                    JSONObject known=incomingProof.get(leg);
+                    // An idempotent retry may echo the same challenge, but never
+                    // substitute a new identity or challenge for an accepted leg.
+                    if(known!=null&&(!peerHash.equals(known.optString("peerIdentityHash"))||
+                                      !challengeHash.equals(known.optString("challengeHash"))))continue;
+                    for(JSONObject p:incomingProof.values()){
+                        if(!peerHash.equals(p.optString("peerIdentityHash")))throw new IOException("Unexpected peer identity");
+                    }
+                    DataOutputStream d=new DataOutputStream(s.getOutputStream());
+                    d.writeUTF("ok:"+nonce+":"+role+":"+leg+":"+deviceIdentityHash+":"+m[4]);d.flush();
+                    if(known==null){
+                        JSONObject proof=new JSONObject();
+                        put(proof,"peerIdentityHash",peerHash);put(proof,"challengeHash",challengeHash);
+                        put(proof,"exactSourceAndDestination",true);
+                        incomingProof.put(leg,proof);
+                        if(incoming.add(leg))inboundDone.countDown();
                     }
                 }catch(SocketTimeoutException ignored){}
                 catch(IOException ignored){if(server.isClosed())break;}
@@ -110,21 +154,28 @@ public final class TopologyProbe extends Instrumentation {
     private JSONObject connect(Network n,String leg,InetAddress dest,int port){
         JSONObject out=new JSONObject(); put(out,"sourceMatches",false);put(out,"exactChallengeEcho",false);
         if(n==null||!noVpn()||!peer.equals(dest)||port!=PORT)return put(out,"status","not-run-network-or-endpoint");
+        String challenge=randomHex(16);put(out,"challengeHash",sha(challenge));
         long until=android.os.SystemClock.elapsedRealtime()+13_000L;
         int attempts=0;
         while(android.os.SystemClock.elapsedRealtime()<until && noVpn()){
             attempts++;
-            // Ordinary per-Network socket on explicitly identified local-only Wi-Fi.
+            // Ordinary per-Network socket on explicitly identified local-only Wi-Fi/Ethernet.
             try(Socket s=n.getSocketFactory().createSocket()){
                 s.connect(new InetSocketAddress(dest,port),1200);s.setSoTimeout(1800);
                 boolean source=s.getLocalAddress().equals(own)&&s.getInetAddress().equals(peer);
                 put(out,"sourceMatches",source);
                 if(!source)break;
                 DataOutputStream d=new DataOutputStream(s.getOutputStream());
-                d.writeUTF(message(role,leg));d.flush();
-                boolean echo=ack(role,leg).equals(new DataInputStream(s.getInputStream()).readUTF());
+                d.writeUTF(message(leg,challenge));d.flush();
+                String[] r=new DataInputStream(s.getInputStream()).readUTF().split(":",-1);
+                boolean echo=r.length==6&&"ok".equals(r[0])&&nonce.equals(r[1])&&other.equals(r[2])&&
+                    leg.equals(r[3])&&hash(r[4])&&!deviceIdentityHash.equals(r[4])&&challenge.equals(r[5]);
                 put(out,"exactChallengeEcho",echo);
-                if(echo){put(out,"attempts",attempts);put(out,"peer",peer.getHostAddress());return put(out,"status","peer-confirmed");}
+                if(echo){
+                    put(out,"peerIdentityHash",r[4]);put(out,"attempts",attempts);
+                    put(out,"peer",peer.getHostAddress());
+                    return put(out,"status","peer-confirmed");
+                }
             }catch(Exception e){put(out,"lastException",kind(e));}
             try{Thread.sleep(350);}catch(InterruptedException e){break;}
         }
@@ -218,6 +269,7 @@ public final class TopologyProbe extends Instrumentation {
             nonce=args.getString("nonce");if(nonce==null||!nonce.matches("[0-9a-f]{12}"))throw new IllegalArgumentException();
             own=numeric(args.getString("own"));peer=numeric(args.getString("peer"));if(own.equals(peer))throw new IllegalArgumentException();
             put(out,"role",role);put(out,"model",Build.MODEL);put(out,"api",Build.VERSION.SDK_INT);
+            deviceIdentityHash=loadIdentity();put(out,"deviceIdentityHash",deviceIdentityHash);
             cm=getTargetContext().getSystemService(ConnectivityManager.class);
             nsd=getTargetContext().getSystemService(NsdManager.class);
             Network n=physical(out);if(n==null)throw new IllegalStateException("No permitted exact local physical route");
@@ -235,6 +287,9 @@ public final class TopologyProbe extends Instrumentation {
             else put(out,"nsdSocket",put(new JSONObject(),"status","no-exact-nsd-endpoint"));
             inboundDone.await(12,TimeUnit.SECONDS);
             put(out,"incomingDirect",incoming.contains("direct"));put(out,"incomingNsd",incoming.contains("nsd"));
+            JSONObject inbound=new JSONObject();
+            for(Map.Entry<String,JSONObject> entry:incomingProof.entrySet())put(inbound,entry.getKey(),entry.getValue());
+            put(out,"incomingProof",inbound);
         }catch(Exception e){put(out,"errorClass",kind(e));}
         finally{
             if(registration!=null)registration.close();

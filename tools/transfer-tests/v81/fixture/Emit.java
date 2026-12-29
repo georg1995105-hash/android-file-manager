@@ -30,7 +30,7 @@ public class Emit extends Activity {
       checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),Intent.FLAG_GRANT_READ_URI_PERMISSION)
         !=android.content.pm.PackageManager.PERMISSION_GRANTED)throw new SecurityException();
    String n=uri.getLastPathSegment();
-   if(n==null||!n.matches("fa81-(old-tv|phone-one|tv-back|restart-a|restart-b|with-vpn|vpn-back|reconnected)\\.bin"))throw new SecurityException();
+   if(n==null||!n.matches("fa81-(old-tv|phone-one|phone-two|tv-back|restart-a|restart-b|with-vpn|vpn-back|reconnected)\\.bin"))throw new SecurityException();
    java.security.MessageDigest md=java.security.MessageDigest.getInstance("SHA-256");int total=0;
    try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
     if(in==null)throw new java.io.IOException();

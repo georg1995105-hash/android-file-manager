@@ -5,14 +5,14 @@
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true && test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 MODE="${1:-signed-remaining}"
-test "$MODE" = signed-remaining || test "$MODE" = topology-only
+case "$MODE" in signed-remaining|topology-only|phone-wifi-signed) ;; *) exit 2;; esac
 if test "$MODE" = topology-only;then export F81_TOPOLOGY_ONLY=1;else export F81_TOPOLOGY_ONLY=0;fi
 D="$RUNNER_TEMP/files81"; export ANDROID_AVD_HOME="$D/lan-avds"
 export ANDROID_TMP="$D/netsim-tmp"
 src=tools/transfer-tests/v81
 mkdir -p "$D" "$ANDROID_AVD_HOME" "$ANDROID_TMP" files81-evidence
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-if test "$MODE" = signed-remaining;then
+if test "$MODE" != topology-only;then
  test -r "$D/baseline.apk" && test -r "$D/candidate.apk" && test -r "$D/identity.json"
 fi
 source "$src/lan/host-l2.sh"
@@ -42,9 +42,13 @@ r={'mode':os.environ['F81_MODE'],'exit':int(os.environ['F81_FINAL_RC']),
    'initialBilateralSocketAndNsd':c.get('bilateralProof') is True,
    'cameraHostTopologyVerified':d.get('verified') if d else None,
    'cameraBilateralSocketAndNsd':e.get('bilateralProof') if e else None,
-   'productAcceptanceRun':os.environ['F81_MODE']=='signed-remaining',
+   'productAcceptanceRun':os.environ['F81_MODE'] in ('signed-remaining','phone-wifi-signed'),
    'alternateProfilesNotCanonicalTvWifiProof':fallback,
-   'fallbackPlan':load('lan-topology-fallback-plan.json')}
+   'fallbackPlan':load('lan-topology-fallback-plan.json'),
+   'twoPhoneWifiAddressPreflight':load('lan-topology-phone-wifi.json').get('verified') is True,
+   'twoPhoneWifiBilateralIdentityAndNsdProof':load('lan-topology-phone-wifi-peer-probe.json').get('bilateralProof') is True,
+   'twoPhoneWifiCameraAddressPreflight':load('lan-topology-phone-wifi-camera.json').get('verified'),
+   'twoPhoneWifiSignedStatus':load('phone-wifi-signed-status.json')}
 (out/'lan-topology-summary.json').write_text(json.dumps(r,indent=2))
 PY
  exit "$rc"
@@ -56,7 +60,7 @@ test -r /dev/kvm && test -w /dev/kvm
 # Match the existing signed lane; no tablet or baseline UI/history replay.
 phone='system-images;android-35;google_apis;x86_64'; tv='system-images;android-30;android-tv;x86'
 sdkmanager --install emulator platform-tools "$phone"
-python3 "$src/check_tv_image.py"
+if test "$MODE" != phone-wifi-signed;then python3 "$src/check_tv_image.py";fi
 # All system libraries come from the already exercised GitHub-hosted signed-UI runner setup.
 # Android Emulator keeps private Qt/device libraries in its own SDK; include them for ldd only.
 emu_root="$ANDROID_HOME/emulator"
@@ -79,7 +83,7 @@ OWN_EMULATORS=1
 l2_setup
 # The separate companion carries no Files APK or production signing material.
 bash "$src/lan/build.sh" "$D/lan-fixture.apk"
-if test "$MODE" = signed-remaining;then bash "$src/fixture/build.sh" "$D/fixture.apk";fi
+if test "$MODE" != topology-only;then bash "$src/fixture/build.sh" "$D/fixture.apk";fi
 create(){ echo no | avdmanager create avd --force -n "$1" -k "$2" -d "$3"; printf '\ndisk.dataPartition.size=2600M\n' >> "$ANDROID_AVD_HOME/$1.avd/config.ini"; }
 boot(){
  local name="$1" port="$2" cam="${3:-none}" s="emulator-$2" tap backend="${4:-wifi-tap}"
@@ -93,7 +97,7 @@ boot(){
  esac
  emulator "@$name" -port "$port" "${network[@]}" -accel on -cores 2 -memory 2048 -no-window -gpu swiftshader -noaudio -no-snapshot -no-boot-anim -camera-back "$cam" -camera-front none >"$D/$name.log" 2>&1 &
  local pid=$! duration=330
- test "$MODE" != topology-only || duration=160
+ if test "$MODE" = topology-only || test "$MODE" = phone-wifi-signed;then duration=160;fi
  local end=$((SECONDS+duration))
  printf '%s\n' "$pid" >"$D/owned-emu-$port.pid" 
  while test $SECONDS -lt "$end"; do
@@ -126,6 +130,87 @@ stop(){
  for i in $(seq 1 12);do if ! adb devices | grep -q "^$target[[:space:]]";then sleep 1;return 0;fi;sleep 1;done
  return 1
 }
+# New narrow signed lane: only two actual API35 phone userdata/AVD profiles.
+# Never enter the TV/layout/baseline receive replay below.
+if test "$MODE" = phone-wifi-signed;then
+ export FILES81_EMULATOR_VERSION="$ver"
+ py=/usr/bin/python3
+ # Both APK files have been verified by the existing immutable artifact gate.
+ # Prior signed geometry/same-install/baseline-byte proof must be imported;
+ # this lane will not fabricate or re-run those earlier observations.
+ "$py" - <<'PYPRIOR'
+import json,pathlib
+out=pathlib.Path('files81-evidence')
+a=json.loads((out/'artifacts.json').read_text())
+assert a['schema']==1 and a['prior_device_phase'] and a['current_phase']
+rows=[json.loads(line) for line in (out/'checks.jsonl').read_text().splitlines() if line.strip()]
+assert sum(bool(row.get('origin')) for row in rows)>=13
+PYPRIOR
+ test -f "$src/scenario-phone-pair.py"
+ test ! -e "$D/camera.png" && test ! -e "$D/phone-qr-index.json" && test ! -e "$D/private-rotation.mp4"
+ # Use two separate ordinary phone profiles and retain their actual Android Build.MODEL.
+ profile2=pixel_7
+ avdmanager list device >"$D/phone-devices"
+ if grep -Fq '"pixel_6"' "$D/phone-devices";then profile2=pixel_6;fi
+ create lan-phone "$phone" pixel_7
+ create lan-phone2 "$phone" "$profile2"
+ rc_boot1=0;rc_boot2=0
+ boot lan-phone 5554 none wifi-tap || rc_boot1=$?
+ boot lan-phone2 5556 none wifi-tap || rc_boot2=$?
+ rc_topology=0
+ "$py" "$src/lan_topology.py" phone-wifi || rc_topology=$?
+ if test "$rc_boot1" != 0 || test "$rc_boot2" != 0 || test "$rc_topology" != 0;then
+  echo 'Two phone WLAN address preflight unconfirmed; no Files installed.';exit 2
+ fi
+ # Only the independent companion package is present, in both ordinary guest UIDs.
+ # Its proof independently matches Android Network, distinct addresses, two
+ # private random fixture identity hashes and four cross-observed challenge hashes.
+ for s in emulator-5554 emulator-5556;do
+  adb -s "$s" install "$D/lan-fixture.apk" >/dev/null 2>&1 || :
+ done
+ "$py" "$src/lan_topology_peer.py" phone-wifi || { echo 'Bilateral phone NSD/socket identity proof incomplete; no Files installed.';exit 2; }
+ "$py" - <<'PYGATE'
+import json,pathlib
+p=pathlib.Path('files81-evidence')
+t=json.loads((p/'lan-topology-phone-wifi.json').read_text())
+r=json.loads((p/'lan-topology-phone-wifi-peer-probe.json').read_text())
+assert t['verified'] and t['distinctIPv4'] and t['guestMacAccessAttempted'] is False
+assert set(t['profiles'])=={'phone1','phone2'} and all(x['api']==35 and x['interface']=='wlan0' for x in t['profiles'].values())
+assert r['bilateralProof'] and r['distinctGuestIdentityHashesVerified'] and r['crossPeerIdentityAndNonceEchoVerified'] and r['distinctChallengeHashesVerified']
+PYGATE
+ # No Files APK has been installed by this runner. The product scenario
+ # now performs only exact signed candidate install and native ordinary UI.
+ pre_rc=0;camera_rc=125;pair_rc=125;frames_rc=125
+ "$py" "$src/scenario-phone-pair.py" pre-camera || pre_rc=$?
+ # If an independent nearby leg failed but the real QR frame is ready,
+ # continue independent pair/frames; final status still preserves all failures.
+ if test -s "$D/camera.png" && test -s "$D/phone-qr-index.json";then
+  camera_rc=0
+  stop 5554 || camera_rc=$?
+  if test "$camera_rc" = 0;then boot lan-phone 5554 "imagefile:$D/camera.png" wifi-tap || camera_rc=$?;fi
+  if test "$camera_rc" = 0;then "$py" "$src/lan_topology.py" phone-wifi-camera || camera_rc=$?;fi
+  # The same phone1 userdata must survive; phone2 QR UI is untouched.
+  # The native scenario checks same candidate UID/firstInstall and the exact still-displayed QR.
+  if test "$camera_rc" = 0;then
+   pair_rc=0
+   "$py" "$src/scenario-phone-pair.py" pair || pair_rc=$?
+  fi
+ fi
+ if test -s "$D/private-rotation.mp4" && test -s "$D/phone-qr-index.json";then
+  frames_rc=0
+  "$py" "$src/scenario-phone-pair.py" frames || frames_rc=$?
+ fi
+ printf '{"topology":0,"preCamera":%s,"cameraTopology":%s,"pairTransfer":%s,"frames":%s}\n' \
+  "$pre_rc" "$camera_rc" "$pair_rc" "$frames_rc" > files81-evidence/phone-wifi-signed-status.json
+ cp "$D/identity.json" files81-evidence/identity.json
+ printf 'Current run: two official phone API35 guests on an isolated Wi-Fi TAP LAN, exact signed .33 candidate. Prior run 52605553235 independently supplied signed .32/.33 install, phone/tablet/TV geometry and baseline bytes via verified provenance. Current run did not test a TV transfer, physical devices, commercial VPN or Android lockdown.\n' >> files81-evidence/scope.txt
+ if test "$pre_rc" = 0 && test "$camera_rc" = 0 && test "$pair_rc" = 0 && test "$frames_rc" = 0;then
+  printf 'PASS: signed candidate two-phone Wi-Fi native pairing, Android sharesheet bytes and restarts, bounded VPN and QR frame gates. Not a TV transfer acceptance.\n' >> files81-evidence/scope.txt
+  exit 0
+ fi
+ echo 'One or more current two-phone product gates failed; retain exact separate evidence.'
+ exit 2
+fi
 create lan-phone "$phone" pixel_7
 create lan-tv "$tv" tv_1080p
 # Both guests use distinct SDK virtio-wifi TAP backends on the already prepared bridge.

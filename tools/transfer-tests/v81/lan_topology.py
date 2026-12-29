@@ -5,9 +5,10 @@ assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIR
 D=Path(os.environ['RUNNER_TEMP'])/'files81'; OUT=Path('files81-evidence')
 OUT.mkdir(exist_ok=True)
 phase=sys.argv[1]
-PHASES=('initial','camera','mixed','phone-pair-tap','phone-pair-ethernet','phone-pair-shared-wifi')
+PHASES=('initial','camera','mixed','phone-pair-tap','phone-pair-ethernet','phone-pair-shared-wifi','phone-wifi','phone-wifi-camera')
 assert phase in PHASES
-phonepair=phase.startswith('phone-pair-')
+phone_proof=phase in ('phone-wifi','phone-wifi-camera')
+phonepair=phase.startswith('phone-pair-') or phone_proof
 roles=('phone1','phone2') if phonepair else ('phone','tv')
 S=dict(zip(roles,('emulator-5554','emulator-5556')))
 I={r:'wlan0' for r in roles}
@@ -24,7 +25,9 @@ file=OUT/('lan-topology-'+phase+'.json')
 result={'phase':phase,'profiles':{r:{'api':API[r],'interface':I[r]} for r in roles},
         'sdkBackend':'official WiFiPacketStream' if shared else 'official wifi-tap/net-tap on isolated L2',
         'verified':False,'scope':'host+guest topology preflight only; ordinary Android peer proof separate',
-        'guests':{},'firstGuestObservations':{}}
+        'guests':{},'firstGuestObservations':{},
+        'guestMacAccessAttempted':not phone_proof,
+        'guestMacProofRequired':not phone_proof}
 ALLOWED_SSID=('VirtWifi','AndroidWifi')
 IFACES=('wlan0','eth0')
 def persist():file.write_text(json.dumps(result,ensure_ascii=False,indent=2))
@@ -47,14 +50,18 @@ def command(a,timeout=5):
 def adb(s,*a):return command(['adb','-s',s,*a])
 def shell(s,*a):return adb(s,'shell',*a)
 def observed(s,detail):
-    o={'commands':{},'interfaces':{x:{'present':False,'ipv4':[],'macObserved':False} for x in IFACES}}
+    o={'commands':{},'interfaces':{x:{'present':False,'ipv4':[],'macObserved':None if phone_proof else False} for x in IFACES}}
     macs={x:None for x in IFACES}; text,st=adb(s,'get-state')
     o['commands']['adbState']=st;o['adbState']=text.strip() if text.strip() in ('device','offline','unauthorized') else 'unavailable'
     if o['adbState']!='device':return o,macs
     def q(key,*a):
         raw,st=shell(s,*a);o['commands'][key]=st;return raw if st['code']==0 else ''
-    link=q('ipOneLineLink','ip','-o','link','show')
-    if not link:link=q('ipLinkFallback','ip','link','show')
+    # Android35's ordinary shell denies link/MAC visibility. Phone-only proof
+    # never attempts a guest link/MAC read or a substitute privileged lookup.
+    link=''
+    if not phone_proof:
+        link=q('ipOneLineLink','ip','-o','link','show')
+        if not link:link=q('ipLinkFallback','ip','link','show')
     chunks=re.split(r'(?m)(?=^\s*\d+:\s+[\w@.-]+:)',link)
     for x in chunks:
         m=re.match(r'\s*\d+:\s+(wlan0|eth0)(?:@[^: ]+)?:',x)
@@ -85,7 +92,8 @@ def observed(s,detail):
         feat=q('features','pm','list','features')
         o['leanback']=('feature:android.software.leanback' in feat.splitlines()) if o['commands']['features']['code']==0 else None
         o['bootFlags']={}
-        for prop in ('ro.boot.qemu.virtiowifi','ro.boot.qemu.wifi','vendor.net.wifi_mac_prefix'):
+        props=('ro.boot.qemu.virtiowifi','ro.boot.qemu.wifi') if phone_proof else ('ro.boot.qemu.virtiowifi','ro.boot.qemu.wifi','vendor.net.wifi_mac_prefix')
+        for prop in props:
             v=q(prop,'getprop',prop).strip()
             o['bootFlags'][prop]=v if v.isdigit() and len(v)<=8 else ('unset' if not v else 'non-numeric')
         status=q('wifiStatus','cmd','wifi','status')
@@ -149,7 +157,13 @@ def host_l2(macs):
         if fdb['code']==0:
             try:
                 table=json.loads(raw)
-                for role,iface in T.items():links[role]['guestMacLearnedOnOwnTap']=bool(macs[role] and any(x.get('dev')==iface and x.get('mac','').lower()==macs[role] for x in table))
+                for role,iface in T.items():
+                    if phone_proof:
+                        # Optional host TAP FDB entry count only. No raw address
+                        # and no claim that a guest MAC was independently read.
+                        links[role]['hostFdbEntryCount']=sum(x.get('dev')==iface for x in table)
+                    else:
+                        links[role]['guestMacLearnedOnOwnTap']=bool(macs[role] and any(x.get('dev')==iface and x.get('mac','').lower()==macs[role] for x in table))
             except Exception:pass
         out={'exactOwnBridgePorts':ports==sorted(T.values()),'noBridgeDefaultRoute':noDefault,
              'tapTrafficCounters':links,'hostIsolated':bool(clean and noDefault),'dhcpBackend':os.environ.get('F81_L2_DHCP','unknown')}
@@ -182,8 +196,8 @@ def evaluate(items):
     result['distinctIPv4']=bool(distinct)
     result['sameExpectedDhcpSubnet']=bool(expected and not shared)
     result['sameObservedLocalSubnet']=expected
-    result['distinctActualMac']=bool(all(rawmacs.values()) and len(set(rawmacs.values()))==2)
-    result['actualMacObserved']={r:bool(v) for r,v in rawmacs.items()}
+    result['distinctActualMac']=None if phone_proof else bool(all(rawmacs.values()) and len(set(rawmacs.values()))==2)
+    result['actualMacObserved']={r:None if phone_proof else bool(v) for r,v in rawmacs.items()}
     result['model']={r:items[r][0].get('model') for r in roles}
     result['profileVerified']=all(items[r][0].get('api')==API[r] and items[r][0].get('leanback') is (r=='tv') for r in roles)
     result['host']=host_l2(rawmacs)
@@ -198,9 +212,15 @@ def evaluate(items):
         initial=json.loads((OUT/'lan-topology-initial.json').read_text())
         sameTv=bool(initial.get('verified') and result['wlan0']['tv']==initial['wlan0']['tv'])
         result['sameTVAddressAfterCameraBoot']=sameTv
+    elif phase=='phone-wifi-camera':
+        initial=json.loads((OUT/'lan-topology-phone-wifi.json').read_text())
+        sameTv=bool(initial.get('verified') and result['wlan0']['phone2']==initial['wlan0']['phone2'])
+        result['sameQrReceiverPhone2AddressAfterCameraBoot']=sameTv
     traffic=all(x['rxPackets']>0 and x['txPackets']>0 for x in result['host'].get('tapTrafficCounters',{}).values()) and len(result['host'].get('tapTrafficCounters',{}))==2
     hostokay=shared or (result['host'].get('hostIsolated') is True and traffic)
-    result['verified']=bool(expected and result['distinctActualMac'] and result['profileVerified'] and hostokay and clean and sameTv)
+    result['verified']=bool(expected and (phone_proof or result['distinctActualMac']) and result['profileVerified'] and hostokay and clean and sameTv)
+    if phone_proof:
+        result['scope']='two ordinary phone35 WLAN address/host-TAP preflight only; peer identity, Android NSD and bidirectional socket proof are separate'
     result['emulatorNetworkMarkers']=markers();persist()
 
 # Save first independently observed guest facts even if there is no interface.
@@ -209,21 +229,26 @@ result['firstGuestObservations']={r:first[r][0] for r in roles}
 evaluate(first)
 if not result['verified']:
     # One normal scan/connect only for an expected Wi-Fi guest without a valid lease.
-    needed=[r for r in roles if I[r]=='wlan0' and not candidate(first[r][0],I[r]) and first[r][0].get('adbState')=='device']
+    needed=[r for r in roles if I[r]=='wlan0' and not candidate(first[r][0],I[r]) and first[r][0].get('adbState')=='device' and not (phase=='phone-wifi-camera' and r=='phone2')]
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         work={r:pool.submit(synthetic_connect,S[r]) for r in needed}
         result['normalWifiConnect']={r:f.result() for r,f in work.items()}
     persist()
-    end=time.monotonic()+34
+    end=time.monotonic()+(10 if phase=='phone-wifi-camera' else 34)
     while time.monotonic()<end:
         evaluate(snapshot())
         if result['verified']:break
         time.sleep(3)
 persist()
 if result['verified'] and os.environ.get('F81_TOPOLOGY_ONLY')!='1':
-    assert phase in ('initial','camera')
-    item={'check':'isolated-emulator-wifi-tap-preflight','phase':phase,'distinctIPv4':True,
-          'distinctActualMac':True,'sameExpectedDhcpSubnet':True,'noAdbForwarding':True,'hostOnlyL2':True}
+    if phone_proof:
+        item={'check':'isolated-two-phone-wlan-preflight','phase':phase,'distinctIPv4':True,
+              'guestMacAccessAttempted':False,'sameExpectedDhcpSubnet':True,'noAdbForwarding':True,'hostOnlyL2':True}
+        if phase=='phone-wifi-camera':item['sameQrReceiverPhone2AddressAfterCameraBoot']=True
+    else:
+        assert phase in ('initial','camera')
+        item={'check':'isolated-emulator-wifi-tap-preflight','phase':phase,'distinctIPv4':True,
+              'distinctActualMac':True,'sameExpectedDhcpSubnet':True,'noAdbForwarding':True,'hostOnlyL2':True}
     with (OUT/'checks.jsonl').open('a') as f:f.write(json.dumps(item)+'\n')
 print('Topology '+phase+': '+('confirmed distinct addresses' if result['verified'] else 'unconfirmed; per-guest evidence saved'))
 sys.exit(0 if result['verified'] else 2)

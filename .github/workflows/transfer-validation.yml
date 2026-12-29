@@ -1,26 +1,39 @@
-name: Files isolated LAN topology probe
+name: Files verified phone-to-phone transfer on isolated Wi-Fi
 on:
   workflow_dispatch:
     inputs:
       qa_mode:
-        description: Probe only. No Files install, build, signing or release.
+        description: Use existing signed .32/.33; no build, release key or publishing.
         type: choice
-        options: [topology-only]
-        default: topology-only
+        options: [phone-wifi-signed]
+        default: phone-wifi-signed
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: files-topology-proof-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  verify-lan:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.qa_mode == 'topology-only' && startsWith(github.ref,'refs/tags/files-qa-lan-') }}
+  verify-phone-transfer:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.qa_mode == 'phone-wifi-signed' && startsWith(github.ref,'refs/tags/files-qa-phone-') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify both immutable signed artifacts, package, cert and versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_SOURCE: '205a47520bc687b35100869fcbdc9993e9bc94c2'
+          SIGNED_RUN: '52593297230'
+          SIGNED_ARTIFACT: '18174653892'
+          APK_SHA256: '1c7b4f60dccb1b013f2f1857ee33e9fd3e9efb881965192269497112e229017f'
+        run: python3 tools/transfer-tests/v81/artifacts.py
+      - name: Import verified earlier device checks without replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/transfer-tests/v81/import_device_proof.py
       - name: Preflight the scoped official emulator setup
         run: |
           set -euo pipefail
@@ -35,12 +48,12 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends ffmpeg python3-pil python3-pyzbar
-      - name: Exercise real Wi-Fi sockets and Android discovery on both guests
-        run: bash tools/transfer-tests/v81/run-lan-diag.sh topology-only
+      - name: Gate actual signed two-phone Files scenarios on bilateral Android NSD and exact socket bytes
+        run: bash tools/transfer-tests/v81/run-lan-diag.sh phone-wifi-signed
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: files-tv-phone-topology-only
+          name: files-real-phone-wifi-transfer
           path: files81-evidence/
           if-no-files-found: warn
           retention-days: 7

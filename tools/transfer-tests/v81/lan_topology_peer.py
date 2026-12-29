@@ -4,12 +4,16 @@ from pathlib import Path
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
 D=Path(os.environ['RUNNER_TEMP'])/'files81';OUT=Path('files81-evidence')
 PHASE=sys.argv[1]
-assert PHASE in ('initial','camera','mixed','phone-pair-tap','phone-pair-ethernet','phone-pair-shared-wifi')
-ROLES=('phone1','phone2') if PHASE.startswith('phone-pair-') else ('phone','tv')
+assert PHASE in ('initial','camera','mixed','phone-pair-tap','phone-pair-ethernet','phone-pair-shared-wifi','phone-wifi')
+phone_wifi=PHASE=='phone-wifi'
+ROLES=('phone1','phone2') if PHASE.startswith('phone-pair-') or phone_wifi else ('phone','tv')
 S=dict(zip(ROLES,('emulator-5554','emulator-5556')))
 PKG='test.files81.lan'
 g=json.loads((OUT/('lan-topology-'+PHASE+'.json')).read_text())
-assert g['verified'] and g['noAdbForwarding'] and g['distinctActualMac']
+assert g['verified'] and g['noAdbForwarding']
+if phone_wifi:
+    assert g['distinctIPv4'] and g['guestMacAccessAttempted'] is False
+else:assert g['distinctActualMac']
 addresses={r:str(ipaddress.IPv4Interface(g['selectedIPv4'][r]).ip) for r in ROLES}
 expected={r:g['profiles'][r]['interface'] for r in ROLES}
 api={r:30 if r=='tv' else 35 for r in ROLES}
@@ -54,14 +58,40 @@ def passed(role):
        a.get('registered') is True and a.get('exactName') is True and b.get('started') is True and
        b.get('exactServiceFound') is True and b.get('exactPeerResolved') is True and
        sock('directSocket') and sock('nsdSocket') and r.get('incomingDirect') is True and r.get('incomingNsd') is True)
-out['bilateralProof']=all(passed(r) for r in S)
+def ishash(s):return isinstance(s,str) and re.fullmatch(r'[0-9a-f]{64}',s) is not None
+hashes={r:out['results'][r].get('deviceIdentityHash') for r in ROLES}
+distinct_hashes=all(ishash(v) for v in hashes.values()) and len(set(hashes.values()))==2
+cross=True;challenges=[]
+for role in ROLES:
+    other=ROLES[1] if role==ROLES[0] else ROLES[0]
+    sender=out['results'][role];receiver=out['results'][other]
+    for leg in ('direct','nsd'):
+        sent=sender.get(leg+'Socket',{});observed=receiver.get('incomingProof',{}).get(leg,{})
+        challenge=sent.get('challengeHash')
+        if ishash(challenge):challenges.append(challenge)
+        cross &= bool(distinct_hashes and sent.get('peerIdentityHash')==hashes[other] and
+            observed.get('peerIdentityHash')==hashes[role] and ishash(challenge) and
+            observed.get('challengeHash')==challenge and observed.get('exactSourceAndDestination') is True and
+            sent.get('exactChallengeEcho') is True)
+out['distinctGuestIdentityHashesVerified']=bool(distinct_hashes)
+out['crossPeerIdentityAndNonceEchoVerified']=bool(cross)
+out['distinctChallengeHashesVerified']=len(challenges)==4 and len(set(challenges))==4
+out['guestMacRequired']=not phone_wifi
+out['bilateralProof']=bool(all(passed(r) for r in S) and distinct_hashes and cross and out['distinctChallengeHashesVerified'])
 filename='lan-topology-peer-probe.json' if PHASE=='initial' else 'lan-topology-'+PHASE+'-peer-probe.json'
 (OUT/filename).write_text(json.dumps(out,ensure_ascii=False,indent=2))
 if out['bilateralProof'] and os.environ.get('F81_TOPOLOGY_ONLY')!='1':
-    assert PHASE in ('initial','camera')
-    item={'check':'real-shared-emulator-lan-topology','phase':PHASE,'distinctIPv4':True,
-          'distinctActualMac':True,'exactWifiNetworkRoutes':True,'bilateralNativeNsd':True,
-          'bilateralDirectAndNsdSocket':True,'noAdbForwarding':True}
+    if phone_wifi:
+        item={'check':'real-shared-two-phone-wifi-topology','phase':PHASE,'distinctIPv4':True,
+              'guestMacAccessAttempted':False,'distinctFixtureIdentityHashes':True,
+              'crossPeerIdentityAndNonceEchoVerified':True,'distinctChallengeHashesVerified':True,
+              'exactWifiNetworkRoutes':True,'bilateralNativeNsd':True,
+              'bilateralDirectAndNsdSocket':True,'noAdbForwarding':True}
+    else:
+        assert PHASE in ('initial','camera')
+        item={'check':'real-shared-emulator-lan-topology','phase':PHASE,'distinctIPv4':True,
+              'distinctActualMac':True,'exactWifiNetworkRoutes':True,'bilateralNativeNsd':True,
+              'bilateralDirectAndNsdSocket':True,'noAdbForwarding':True}
     with (OUT/'checks.jsonl').open('a') as f:f.write(json.dumps(item)+'\n')
 print('Bilateral independent Android NSD + exact physical TCP '+PHASE+': '+('confirmed' if out['bilateralProof'] else 'unconfirmed'))
 sys.exit(0 if out['bilateralProof'] else 2)

@@ -1,1 +1,1 @@
-e761f33bcae2f4ededfb869667dbf2ebf7ac926d11414d946df5a4515b6b4b0e  personal-file-manager-0.13.31-release-vc79-universal.apk
+d06006941980904b41029a9f50b0da3167cdd5da2b44dc4f7cc9357f41ae8a46  personal-file-manager-0.13.32-release-vc80-universal.apk

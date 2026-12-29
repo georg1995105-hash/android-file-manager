@@ -21,11 +21,14 @@ try:
   match=re.search(r'Accept\?\s*\(y/N\)\s*:',text)
   if match:
    if accepted:raise RuntimeError('Another terms prompt refused')
-   licenses=re.findall(r'(?m)^License\s+([^:\r\n]+):',text[:match.start()])
-   if licenses!=['android-sdk-preview-license']:raise RuntimeError('Unexpected agreement identity: refused')
-   start=text.index('License android-sdk-preview-license:')
-   normalized=' '.join(text[start:match.start()].split())
-   if hashlib.sha256(normalized.encode()).hexdigest()!='eb76d2ee937d680e8de463dc0283f16538d0661bf2f16a2635fa4586718759e1':raise RuntimeError('Agreement text differs from owner-approved June 2014 text; refused')
+   prompt=text[:match.start()]
+   # sdkmanager writes progress records with CR and can append the license header to a progress line.
+   headers=list(re.finditer(r'\bLicense[ \t]+([a-zA-Z0-9._-]+):', prompt))
+   ids=[h.group(1) for h in headers]
+   if ids!=['android-sdk-preview-license']:raise RuntimeError('Unexpected agreement identity: refused ('+repr(ids)+')')
+   normalized=' '.join(prompt[headers[0].start():].split())
+   digest=hashlib.sha256(normalized.encode()).hexdigest()
+   if digest!='eb76d2ee937d680e8de463dc0283f16538d0661bf2f16a2635fa4586718759e1':raise RuntimeError('Agreement text differs from owner-approved June 2014 text; refused sha256='+digest+' chars='+str(len(normalized)))
    if 'June 2014.' not in normalized:raise RuntimeError('Agreement revision mismatch')
    proc.stdin.write(b'y\n');proc.stdin.flush();proc.stdin.close()
    accepted=True;out.clear()

@@ -120,6 +120,7 @@ class TransferReciprocalV77Test {
         val prefix = "qa77-" + UUID.randomUUID().toString().take(12)
         val senderContext = FixtureContext(context, "$prefix-a")
         val receiverContext = FixtureContext(context, "$prefix-b")
+        val reconnectContext = FixtureContext(context, "$prefix-reconnect")
         val receiver = TransferManager(receiverContext)
         val reverseReceiver = TransferManager(senderContext)
         val independent = independentIdentity()
@@ -142,14 +143,24 @@ class TransferReciprocalV77Test {
             )
             val claim = JSONObject().put("binding", binding.toJson())
                 .put("proof", independent.sign(binding).toJson()).put("reverseKey", reverse)
+            val stale = randomKey()
+            // Establish, then explicitly revoke, a formerly FULL authorization
+            // on the reverse listener before accepting any new scoped grant.
+            val oldPeer = listener(reverseReceiver)
+            assertFalse(pair(oldPeer, reverseReceiver, stale, automatic = false).getBoolean("uploadOnly"))
+            assertTrue(oldPeer.api("/trust", "POST", JSONObject().put("deviceKey", stale)).getBoolean("authorized"))
+            reverseReceiver.forgetDevices()
+            assertFalse(oldPeer.api("/trust", "POST", JSONObject().put("deviceKey", stale)).getBoolean("authorized"))
+            reverseReceiver.stop()
+            val oldFull = receiverContext.getSharedPreferences("transfer-outbound", Context.MODE_PRIVATE)
+            assertTrue(oldFull.edit().putString(independent.pin, stale).commit())
             val ack = client.api("/reciprocal", "POST", claim)
             assertEquals("bound", ack.getString("mode"))
             assertTrue(ReciprocalProtocol.verify(binding, "ack-bound",
                 ReciprocalSignature.parse(ack.getJSONObject("proof")), actualPin))
             assertEquals(ack.toString(), client.api("/reciprocal", "POST", claim).toString())
             assertTrue(TransferMutualConsent.outboundKey(receiverContext, independent.pin) == reverse)
-            assertNull(receiverContext.getSharedPreferences("transfer-outbound", Context.MODE_PRIVATE)
-                .getString(independent.pin, null))
+            assertEquals(stale, oldFull.getString(independent.pin, null))
 
             // Logical sender fixture stores the scoped reverse grant only after
             // verifying the actual receiver's ACK; its separate RSA proof above
@@ -158,11 +169,27 @@ class TransferReciprocalV77Test {
             senderContext.getSharedPreferences("transfer-outbound", Context.MODE_PRIVATE)
                 .edit().putString(actualPin, primary).commit()
             TransferMutualConsent.allow(senderContext, actualPin)
+            TransferMutualConsent.markExisting(senderContext, actualPin, primary)
+            assertFalse(TransferMutualConsent.completed(senderContext, actualPin))
             TransferMutualConsent.rememberInbound(senderContext, actualPin, "QA receiver", primary, reverse)
+            assertTrue(TransferMutualConsent.completed(senderContext, actualPin))
             val reverseClient = listener(reverseReceiver)
-            val reverseResult = pair(reverseClient, reverseReceiver, reverse, automatic = true)
-            assertTrue(reverseResult.getBoolean("uploadOnly"))
-            assertFalse(reverseResult.has("reciprocalChallenge"))
+            // Both logical listeners share the actual Android test TLS cert.
+            // Map the genuinely issued reverse grant into a separate fixture for
+            // that cert; now exercise the production client's normal reconnect.
+            val reversePin = requireNotNull(reverseClient.pin)
+            val clientFull = reconnectContext.getSharedPreferences("transfer-outbound", Context.MODE_PRIVATE)
+            assertTrue(clientFull.edit().putString(reversePin, stale).commit())
+            assertEquals("bound", TransferMutualConsent.acceptOutbound(reconnectContext, reversePin,
+                "QA reverse", reverse, null))
+            assertTrue(runCatching { pair(reverseClient, reverseReceiver, stale, automatic = true) }
+                .exceptionOrNull() is TransferAuthorizationRequiredException)
+            assertEquals(TransferPermissionProof.AUTHORIZED, reverseClient.checkPermission(reconnectContext))
+            reverseClient.pairTrusted(reconnectContext, "QA reverse", automatic = true)
+            assertTrue(reverseReceiver.state.value.approvals.isEmpty())
+            assertTrue(reverseClient.uploadOnly)
+            assertFalse(reverseClient.supportsReciprocal)
+            assertEquals(stale, clientFull.getString(reversePin, null))
             assertTrue(reverseClient.api("/space").getLong("free") > 0L)
             val denied = listOf("GET" to "/files", "POST" to "/ticket/" + "a".repeat(64),
                 "POST" to "/remote/list", "POST" to "/reciprocal")
@@ -184,8 +211,27 @@ class TransferReciprocalV77Test {
             assertArrayEquals(reverseBytes, reverseCopy.readBytes())
             assertEquals(reverseHash, fileHashes(reverseCopy).first)
             reverseCopy.delete()
+            reverseReceiver.stop()
+            val restarted = listener(reverseReceiver)
+            assertEquals(reversePin, restarted.pin)
+            restarted.pairTrusted(reconnectContext, "QA reverse", automatic = true)
+            assertTrue(restarted.uploadOnly)
+            assertTrue(reverseReceiver.state.value.approvals.isEmpty())
+
+            // Only a new explicit QR may turn a limited-only client's new
+            // identity into a separate FULL direction capable of mutual pairing.
+            assertTrue(clientFull.edit().remove(reversePin).commit())
+            reverseReceiver.access.showPairingQr()
+            val qr = requireNotNull(reverseReceiver.access.displayedPairingCode.value)
+            restarted.pairTrusted(reconnectContext, "QA reverse", pairingCode = qr)
+            assertTrue(restarted.trusted && !restarted.uploadOnly && restarted.supportsReciprocal)
+            assertNotEquals(reverse, requireNotNull(clientFull.getString(reversePin, null)))
             reverseReceiver.forgetDevices()
-            assertFalse(reverseClient.api("/trust", "POST", JSONObject().put("deviceKey", reverse)).getBoolean("authorized"))
+            assertEquals(TransferPermissionProof.REVOKED, restarted.checkPermission(reconnectContext))
+            assertTrue(runCatching { restarted.pairTrusted(reconnectContext, "QA reverse", automatic = true) }
+                .exceptionOrNull() is TransferAuthorizationRequiredException)
+            assertTrue(reverseReceiver.state.value.approvals.isEmpty())
+            assertFalse(restarted.api("/trust", "POST", JSONObject().put("deviceKey", reverse)).getBoolean("authorized"))
             reverseReceiver.stop()
 
             val meta = JSONObject().put("name", name).put("size", bytes.size.toLong()).put("sha256", hash)
@@ -241,6 +287,7 @@ class TransferReciprocalV77Test {
             independent.cleanup()
             senderContext.cleanup()
             receiverContext.cleanup()
+            reconnectContext.cleanup()
         }
     }
 }

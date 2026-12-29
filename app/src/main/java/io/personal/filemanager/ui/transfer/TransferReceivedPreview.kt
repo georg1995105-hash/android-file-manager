@@ -33,69 +33,68 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** History publishes real receives only after the completed file is durable. No directory scan/store. */
+/** Journal entries, not a directory scan: outgoing files need no retained URI. */
 @Composable
 internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> Unit) {
     val records by history.entries.collectAsStateWithLifecycle()
     val operationsVersion by appContainer().operations.version.collectAsStateWithLifecycle()
     var revision by remember { mutableIntStateOf(0) }
-    LifecycleResumeEffect(history) {
-        revision++
-        onPauseOrDispose { }
-    }
-    val files by produceState(emptyList<FileEntry>(), records, operationsVersion, revision) {
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LifecycleResumeEffect(history) { revision++; onPauseOrDispose { } }
+    val slice = if (expanded) records else records.take(3)
+    val available by produceState<Map<String, FileEntry>>(emptyMap(), records, operationsVersion, revision) {
         value = withContext(Dispatchers.IO) {
-            records.asSequence().filter { it.received }.distinctBy { it.path }
-                .mapNotNull { record -> readableReceived(record.path) }.toList()
+            records.asSequence().filter { it.received }.map { it.path }.distinct()
+                .mapNotNull { p -> readableReceived(p)?.let { p to it } }.toMap()
         }
     }
-    if (files.isEmpty()) return
     val nav = LocalNavigator.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isTv = isTelevisionUi()
     fun open(entry: FileEntry) {
         scope.launch {
             val actual = withContext(Dispatchers.IO) { readableReceived(entry.path) }
-            // The verification above is IO, while these effects belong to
-            // the main-thread composition and Android navigation controller.
-            withContext(Dispatchers.Main.immediate) {
-                if (actual == null) {
-                    revision++
-                    FileActions.toast(context, "Файл недоступен")
-                } else nav.openFile(actual, files)
-            }
+            if (actual == null) {
+                revision++
+                FileActions.toast(context, "Файл недоступен")
+            } else nav.openFile(actual, available.values.toList())
         }
     }
-    val isTv = isTelevisionUi()
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("Полученные файлы", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        if (files.size > 3) {
-            Box(Modifier.testTag("transfer.received.all").tvRemoteFocus(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button, onClick = onOpenAll)
-                .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center) {
-                Text("Все файлы", style = MaterialTheme.typography.labelLarge, color = AppColors.TextPrimary)
+    Column(Modifier.fillMaxWidth().testTag("transfer.recent"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Недавние файлы", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (records.size > 3) TextButton(onClick = { expanded = !expanded }, modifier = Modifier.tvRemoteFocus()) {
+                Text(if (expanded) "Свернуть" else "Все (${records.size})")
             }
         }
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val preview = files.take(3)
-        val horizontal = maxWidth >= 700.dp
-        if (horizontal) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                preview.forEach { entry ->
-                    key(entry.path) {
-                        ReceivedRow(entry, "transfer.received."+entry.path, Modifier.weight(1f),
-                            isTv = isTv) { open(entry) }
-                    }
-                }
-                repeat(3-preview.size) { Spacer(Modifier.weight(1f)) }
+        if (slice.isEmpty()) Text("Передач пока не было", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        slice.forEach { record ->
+            val entry = if (record.received) available[record.path] else null
+            val shape = RoundedCornerShape(14.dp)
+            val action = if (entry != null) Modifier.tvRemoteFocus(shape)
+                .clickable(role = Role.Button, onClick = { open(entry) }) else Modifier
+            val whenSent = remember(record.time, context.resources.configuration) {
+                val value = java.util.Date(record.time)
+                android.text.format.DateFormat.getDateFormat(context).format(value) + " " +
+                    android.text.format.DateFormat.getTimeFormat(context).format(value)
             }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                preview.forEach { entry ->
-                    key(entry.path) { ReceivedRow(entry, "transfer.received."+entry.path,
-                        Modifier.fillMaxWidth(), isTv = isTv) { open(entry) } }
+            Row(Modifier.fillMaxWidth().nexusMaterial(shape, NexusLayer.Tile).then(action)
+                .testTag(if (entry != null) "transfer.received." + entry.path else "transfer.history.record")
+                .padding(horizontal = 10.dp, vertical = if (isTv) 8.dp else 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (entry != null) ReceivedThumbnail(entry, 40.dp)
+                else Text(if (record.received) "↓" else "↑", style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f)) {
+                    Text(record.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyLarge)
+                    Text(listOf(if (record.received) "Получено" else "Отправлено", record.peer, formatSize(record.size))
+                        .filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(whenSent, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -111,20 +110,4 @@ private fun readableReceived(path: String): FileEntry? = runCatching {
 private fun ReceivedThumbnail(entry: FileEntry, size: androidx.compose.ui.unit.Dp) {
     if (entry.kind == FileKind.IMAGE || entry.kind == FileKind.VIDEO) FileThumbnail(entry, size)
     else KindBadge(entry.kind, size)
-}
-
-@Composable
-private fun ReceivedRow(entry: FileEntry, tag: String, modifier: Modifier, isTv: Boolean, onOpen: () -> Unit) {
-    val shape = RoundedCornerShape(17.dp)
-    Row(modifier.heightIn(min = if (isTv) 88.dp else 76.dp)
-        .nexusMaterial(shape, NexusLayer.Tile).tvRemoteFocus(shape)
-        .testTag(tag).clickable(role = Role.Button, onClick = onOpen).padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        ReceivedThumbnail(entry, if (isTv) 64.dp else 56.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(entry.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(formatSize(entry.size), style = MaterialTheme.typography.labelMedium, color = AppColors.TextSecondary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
 }

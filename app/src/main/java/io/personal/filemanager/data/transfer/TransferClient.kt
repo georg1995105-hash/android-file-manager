@@ -24,11 +24,14 @@ internal class TransferHttpException(val status: Int, message: String) : Illegal
 /** Only a genuine receiver session rejection is safe for automatic renewal.
  * A denied durable authorization is a different condition. */
 internal class TransferSessionExpiredException(cause: Throwable? = null) : IOException("Сеанс истёк", cause)
-internal class TransferAuthorizationRequiredException : IllegalArgumentException("Подключите устройство заново")
+internal class TransferAuthorizationRequiredException(val explicitPairRequired: Boolean = false) : IllegalArgumentException("Подключите устройство заново")
 internal class TransferScopeDeniedException : IllegalArgumentException("Разрешена только отправка файлов")
 
 /** Native Android/TV client of exactly the same API used by the browser. */
-class TransferClient(address: String, internal val pin: String? = null) {
+class TransferClient(address: String, internal val pin: String? = null,
+                     private val context: android.content.Context? = null) {
+    private val peerIp: Inet4Address
+    private fun lanNetwork() = TransferLanPath.network(context, peerIp)
     val base: String
     private val host: String
     private val port: Int
@@ -52,7 +55,8 @@ class TransferClient(address: String, internal val pin: String? = null) {
         val uri = URI(address.trim().trimEnd('/'))
         require(uri.scheme == "https" && uri.host?.matches(Regex("[0-9.]+")) == true && uri.port in 1..65535 && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null && uri.path.isNullOrEmpty()) { "Введите https://локальный-IP:порт" }
         val ip = InetAddress.getByName(uri.host)
-        require(ip.isSiteLocalAddress || ip.isLinkLocalAddress || ip.isLoopbackAddress) { "Нужен локальный адрес" }
+        require(ip is Inet4Address && (ip.isSiteLocalAddress || ip.isLinkLocalAddress || ip.isLoopbackAddress)) { "Нужен локальный адрес" }
+        peerIp = ip
         host = uri.host; port = uri.port; base = uri.toString()
     }
     private fun fingerprint(cert: X509Certificate) = MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(":") { "%02X".format(it) }
@@ -73,14 +77,23 @@ class TransferClient(address: String, internal val pin: String? = null) {
     fun inspect(timeoutMillis: Int = 10_000): String {
         require(timeoutMillis in 250..10_000)
         var actual = ""
-        val socket = ssl { actual = it }.socketFactory.createSocket() as SSLSocket
-        socket.use { it.soTimeout = timeoutMillis; it.connect(InetSocketAddress(host, port), timeoutMillis); it.startHandshake() }
+        val network = lanNetwork()
+        (network?.socketFactory?.createSocket() ?: Socket()).use { raw ->
+            raw.soTimeout = timeoutMillis
+            raw.connect(InetSocketAddress(peerIp, port), timeoutMillis)
+            (ssl { actual = it }.socketFactory.createSocket(raw, host, port, true) as SSLSocket).use {
+                it.soTimeout = timeoutMillis
+                it.startHandshake()
+            }
+        }
         return actual
     }
     fun cancel() { active?.disconnect() }
     private fun connection(path: String, method: String, quickTimeoutMillis: Int? = null): HttpsURLConnection {
         require(pin != null)
-        return (URL(base + path).openConnection() as HttpsURLConnection).apply {
+        val url = URL(base + path)
+        val network = lanNetwork()
+        return ((if (network == null) url.openConnection() else network.openConnection(url)) as HttpsURLConnection).apply {
             sslSocketFactory = pinnedFactory
             // The exact certificate pin, approved by the user, replaces hostname PKI for numeric LAN addresses.
             hostnameVerifier = HostnameVerifier { name, _ -> name == host }
@@ -117,7 +130,8 @@ class TransferClient(address: String, internal val pin: String? = null) {
                 if (status == 401 || code == "SESSION_EXPIRED" ||
                     status == 400 && detail == "Сеанс истёк") throw TransferSessionExpiredException()
                 if (code == "PAIR_REQUIRED" ||
-                    status == 400 && detail == "Подключите устройство заново") throw TransferAuthorizationRequiredException()
+                    status == 400 && detail == "Подключите устройство заново")
+                    throw TransferAuthorizationRequiredException(explicitPairRequired = code == "PAIR_REQUIRED")
                 throw TransferHttpException(status, detail)
             }
             return JSONObject(data.toString(Charsets.UTF_8))
@@ -128,26 +142,35 @@ class TransferClient(address: String, internal val pin: String? = null) {
         val prefs = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
         val fingerprint = requireNotNull(pin)
         val full = prefs.getString(fingerprint, null)
-        val reverse = if (full == null) TransferMutualConsent.outboundKey(context, fingerprint) else null
-        val secret = full ?: reverse ?: run {
+        val reverse = TransferMutualConsent.outboundKey(context, fingerprint)
+        // A fresh QR explicitly approves FULL pairing. Never submit the
+        // upload-only identity for that flow: it cannot negotiate a reverse grant.
+        var usingReverse = full == null && pairingCode == null && reverse != null
+        val secret = full ?: reverse?.takeIf { usingReverse } ?: run {
             if (automatic) throw TransferAuthorizationRequiredException()
             randomKey()
         }
-        val request = JSONObject().put("name", name).put("deviceKey", secret).put("automatic", automatic)
-        if (pairingCode != null) request.put("pairingCode", pairingCode)
+        fun request(key: String) = JSONObject().put("name", name).put("deviceKey", key)
+            .put("automatic", automatic).also { if (pairingCode != null) it.put("pairingCode", pairingCode) }
         try {
-            pairRequest(request, showCode, automatic)
+            pairRequest(request(secret), showCode, automatic)
+        } catch (e: TransferAuthorizationRequiredException) {
+            // The pinned receiver explicitly rejected FULL. Try only an
+            // independently saved limited grant, never a new approval request.
+            if (!automatic || pairingCode != null || !e.explicitPairRequired ||
+                full == null || reverse == null || reverse == full) throw e
+            currentCoroutineContext().ensureActive()
+            usingReverse = true
+            pairRequest(request(reverse), showCode, automatic = true)
         } catch (e: IOException) {
-            // Recover a lost reply using the same identity. The receiver may
-            // already have saved it and consumed the QR.
+            // A lost QR reply can be recovered with the exact same identity.
             if (pairingCode == null) throw e
             currentCoroutineContext().ensureActive()
-            pairRequest(request, showCode, automatic)
+            pairRequest(request(secret), showCode, automatic)
         }
         if (automatic && !trusted) throw TransferAuthorizationRequiredException()
         currentCoroutineContext().ensureActive()
-        // Limited reciprocal keys must not be copied into legacy FULL trust.
-        if (trusted && reverse == null)
+        if (trusted && !uploadOnly && !usingReverse)
             check(prefs.edit().putString(fingerprint, secret).commit()) { "Не удалось сохранить доверенное устройство" }
     }
 
@@ -156,13 +179,17 @@ class TransferClient(address: String, internal val pin: String? = null) {
      * an existing bearer session or turn a network problem into forgotten trust. */
     internal fun checkPermission(context: android.content.Context): TransferPermissionProof {
         val fingerprint = pin ?: return TransferPermissionProof.UNKNOWN
-        val secret = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
-            .getString(fingerprint, null) ?: TransferMutualConsent.outboundKey(context, fingerprint)
-            ?: return TransferPermissionProof.REVOKED
+        val full = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
+            .getString(fingerprint, null)
+        val reverse = TransferMutualConsent.outboundKey(context, fingerprint)
         return try {
-            val result = api("/trust", "POST", JSONObject().put("deviceKey", secret), quickTimeoutMillis = 1800)
-            if (result.optInt("version") != 1 || result.opt("authorized") !is Boolean) TransferPermissionProof.UNKNOWN
-            else if (result.getBoolean("authorized")) TransferPermissionProof.AUTHORIZED else TransferPermissionProof.REVOKED
+            for (key in listOfNotNull(full, reverse).distinct()) {
+                val result = api("/trust", "POST", JSONObject().put("deviceKey", key), quickTimeoutMillis = 1800)
+                if (result.optInt("version") != 1 || result.opt("authorized") !is Boolean)
+                    return TransferPermissionProof.UNKNOWN
+                if (result.getBoolean("authorized")) return TransferPermissionProof.AUTHORIZED
+            }
+            TransferPermissionProof.REVOKED
         } catch (_: Exception) { TransferPermissionProof.UNKNOWN }
     }
 

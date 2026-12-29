@@ -50,7 +50,13 @@ internal object TransferMutualConsent {
             check(prefs(context).edit().putString("decision:$pin", "later").commit())
     }
     @Synchronized fun completed(context: Context, pin: String): Boolean =
-        pinPattern.matches(pin) && prefs(context).getString("completed:$pin", null) in setOf("bound", "existing")
+        pinPattern.matches(pin) && when (prefs(context).getString("completed:$pin", null)) {
+            "bound" -> true
+            // Older peers acknowledged an existing FULL direction without
+            // writing a reverse grant. Retry only with recorded mutual consent.
+            "existing" -> !allowed(context, pin)
+            else -> false
+        }
 
     private data class Inbound(val pin: String, val name: String)
     private fun inboundRecord(value: String?): Inbound? = runCatching {
@@ -148,12 +154,9 @@ internal object TransferMutualConsent {
                                       reverseKey: String, endpoint: String?, legacyIdentity: String? = null): String {
         key(senderPin); require(keyPattern.matches(reverseKey))
         require(legacyIdentity == null || keyPattern.matches(legacyIdentity))
-        val full = fullKeys(context).getString(senderPin, null)
-        if (full != null) {
-            require(keyPattern.matches(full))
-            if (legacyIdentity != null) check(prefs(context).edit().putString("legacy:$legacyIdentity", senderPin).commit())
-            return "existing"
-        }
+        // A local record is not proof that its peer still authorizes it.
+        // Leave FULL untouched; persist this independently verified limited grant.
+        fullKeys(context).getString(senderPin, null)?.let { require(keyPattern.matches(it)) }
         val state = prefs(context)
         val recordKey = "outbound:$senderPin"
         val knownPins = names(context).all.values.filterIsInstance<String>().toSet()

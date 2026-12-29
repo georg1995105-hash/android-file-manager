@@ -79,10 +79,15 @@ internal fun TransferPeerPanel(
     actions: @Composable (Boolean, (suspend () -> List<java.io.File>) -> Unit) -> Unit,
     idleOperation: @Composable () -> Unit,
     wideLayout: Boolean = false,
+    externalUris: List<android.net.Uri> = emptyList(),
+    externalId: Long = 0L,
+    onExternalConsumed: () -> Unit = {},
     extraContent: @Composable ColumnScope.() -> Unit,
 ) {
     val context = LocalContext.current
     val isTv = isTelevisionUi()
+    val currentExternalId by androidx.compose.runtime.rememberUpdatedState(externalId)
+    val currentExternalUris by androidx.compose.runtime.rememberUpdatedState(externalUris)
     val prefs = remember { context.getSharedPreferences("transfer-trusted-certificates", Context.MODE_PRIVATE) }
     val endpointPrefs = remember { context.getSharedPreferences("transfer-peer-endpoints", Context.MODE_PRIVATE) }
     val peers by manager.discovery.peers.collectAsStateWithLifecycle()
@@ -195,7 +200,7 @@ internal fun TransferPeerPanel(
                         expectedPin: String? = null, freshProof: String? = null,
                         mutualIntent: Boolean = false, pairingCode: String? = null): TransferClient {
         message = "Подключение к «$name»…"
-        val probe = TransferClient(rawAddress)
+        val probe = TransferClient(rawAddress, context = context.applicationContext)
         session.connectingClient = probe
         try {
             val fingerprint = freshProof ?: probe.inspect(timeoutMillis = if (expectedPin != null) 2500 else 10_000)
@@ -208,7 +213,7 @@ internal fun TransferPeerPanel(
             if ((known != null && !matchesTransferPin(known, fingerprint)) || (previous != null && !matchesTransferPin(previous.pin, fingerprint))) {
                 error("Сертификат «$name» изменился. Проверьте устройство перед новым подключением.")
             }
-            val peer = TransferClient(probe.base, fingerprint)
+            val peer = TransferClient(probe.base, fingerprint, context = context.applicationContext)
             session.connectingClient = peer
             try {
                 peer.pairTrusted(context.applicationContext, Build.MODEL, automatic, pairingCode) {
@@ -270,10 +275,10 @@ internal fun TransferPeerPanel(
             },
             refresh = manager.discovery::refreshAfterStale,
             inspect = { address -> withContext(identityProbeDispatcher) {
-                TransferClient(address).inspect(timeoutMillis = 1200)
+                TransferClient(address, context = context.applicationContext).inspect(timeoutMillis = 1200)
             } },
         )
-        return found ?: throw IOException("Устройство не в сети")
+        return found ?: throw IOException("Устройство не ответило в локальной сети")
     }
 
     suspend fun connectKnown(name: String, pin: String, hint: String?, previous: TransferQueue? = null): TransferClient {
@@ -453,7 +458,7 @@ internal fun TransferPeerPanel(
             probeTrustedEndpoints<PeerPermissionObservation>(
                 targets = targets, trustedPins = pins, parallelism = 4,
                 inspect = { address -> withContext(identityProbeDispatcher) {
-                    TransferClient(address).inspect(timeoutMillis = 1500)
+                    TransferClient(address, context = context.applicationContext).inspect(timeoutMillis = 1500)
                 } },
                 // Keep TLS identity independently of the non-mutating receive permission proof.
                 // No probe pairs, authorizes, rotates tokens, or changes the active session.
@@ -461,7 +466,7 @@ internal fun TransferPeerPanel(
                     cached[address]?.takeIf { it.fresh(pin, networkEpoch, resumeRevision) }
                         ?: PeerPermissionObservation(pin, try {
                             withContext(identityProbeDispatcher) {
-                                TransferClient(address, pin).checkPermission(context.applicationContext)
+                                TransferClient(address, pin, context = context.applicationContext).checkPermission(context.applicationContext)
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -511,19 +516,76 @@ internal fun TransferPeerPanel(
         resume(prepared, false)
     }
 
+    suspend fun sendExternal(peer: TransferClient, name: String, expectedPin: String,
+                             requestId: Long, external: List<android.net.Uri>) {
+        val pin = peer.pin
+        check(pin != null && matchesTransferPin(expectedPin, pin) && peer.token.isNotEmpty())
+        if (currentExternalId != requestId || currentExternalUris != external) return
+        session.clearSendConsent()
+        val files = io.personal.filemanager.data.transfer.LocalShareFiles.stage(context.applicationContext, external, false)
+        currentCoroutineContext().ensureActive()
+        if (currentExternalId != requestId || currentExternalUris != external) return
+        val task = manager.share(files) ?: error("Не удалось подготовить файлы")
+        try {
+            val items = task.await()
+            currentCoroutineContext().ensureActive()
+            if (items.isNullOrEmpty() || !manager.selectionMatches(items)) error("Выбор файлов изменился")
+            if (currentExternalId != requestId || currentExternalUris != external) {
+                manager.abandonPreparation(task)
+                return
+            }
+            session.armSendConsent(items, pin)
+            val prepared = prepare(peer, name, items) ?: error("Не удалось начать передачу")
+            withContext(Dispatchers.Main.immediate) {
+                if (currentExternalId == requestId && currentExternalUris == external) onExternalConsumed()
+            }
+            resume(prepared, false)
+        } catch (e: CancellationException) {
+            manager.abandonPreparation(task)
+            throw e
+        }
+    }
     fun selectPeer(name: String, endpoint: String?, expectedPin: String? = null, automaticKnown: Boolean = false,
-                   mutualIntent: Boolean = false, explicitMutual: Boolean = false, pairingCode: String? = null) {
+                   mutualIntent: Boolean = false, explicitMutual: Boolean = false, pairingCode: String? = null, externalTap: Boolean = false) {
         if (busy || session.preparingSelection || !session.queueLoaded || queue != null) return
-        val intended = manager.selectedFiles().takeIf { it.isNotEmpty() && session.hasSendConsent(it) }
+        // An external URI batch belongs to this explicit target tap, never to the last connected peer.
+        val external = externalUris.takeIf { externalTap && automaticKnown && expectedPin != null && expectedPin in knownPins.values && it.isNotEmpty() }?.toList()
+        val requestId = externalId
+        val intended = manager.selectedFiles().takeIf { externalUris.isEmpty() && it.isNotEmpty() && session.hasSendConsent(it) }
         runTransfer {
             val peer = if (automaticKnown && expectedPin != null) connectKnown(name, expectedPin, endpoint)
                 else connect(name, requireNotNull(endpoint), expectedPin = expectedPin, mutualIntent = mutualIntent,
                     pairingCode = pairingCode)
-            if (!mutualIntent && !explicitMutual) sendConsented(peer, name, intended)
+            if (external != null && expectedPin != null) sendExternal(peer, name, expectedPin, requestId, external)
+            else if (!mutualIntent && !explicitMutual) sendConsented(peer, name, intended)
             val pin = normalizeTransferPin(peer.pin)
             if (explicitMutual && pin != null && peer.trusted && peer.supportsReciprocal && session.client === peer &&
                 TransferMutualConsent.canRequest(context.applicationContext, pin))
                 legacyOffer = peer to name
+        }
+    }
+    // A discovery label and its IP are only hints. Re-inspect this exact endpoint, then
+    // use an existing identity and its stored credentials, never a new manual grant.
+    fun selectDiscovered(endpoint: String) {
+        if (busy || session.preparingSelection || !session.queueLoaded || queue != null) return
+        val external = externalUris.takeIf { it.isNotEmpty() }?.toList()
+        val requestId = externalId
+        val intended = manager.selectedFiles().takeIf { external == null && it.isNotEmpty() && session.hasSendConsent(it) }
+        runTransfer {
+            val probe = TransferClient(endpoint, context = context.applicationContext)
+            session.connectingClient = probe
+            val fingerprint = try { probe.inspect(timeoutMillis = 2500) }
+                finally { if (session.connectingClient === probe) session.connectingClient = null }
+            currentCoroutineContext().ensureActive()
+            val known = readKnownPins().entries.firstOrNull { matchesTransferPin(it.value, fingerprint) }
+            if (known == null) {
+                message = if (isTv) "Чтобы запомнить новое устройство, отсканируйте QR-код на телевизоре"
+                    else "Для нового устройства нажмите «Сканировать QR»"
+                return@runTransfer
+            }
+            val peer = connect(known.key, endpoint, automatic = true, expectedPin = known.value, freshProof = fingerprint)
+            if (external != null) sendExternal(peer, known.key, known.value, requestId, external)
+            else sendConsented(peer, known.key, intended)
         }
     }
     fun submitFiles(source: suspend () -> List<java.io.File>) {
@@ -602,16 +664,17 @@ internal fun TransferPeerPanel(
     var addOpen by rememberSaveable { mutableStateOf(false) }
     var dismissPending by remember { mutableStateOf<TransferQueue?>(null) }
     val selectedPin = if (connected) normalizeTransferPin(currentPeer?.pin) else null
-    val rows = transferDeviceRows(knownPins, verifiedNearby, observed, selectedPin, connectedName)
-    val choosingRecipient = own.shared > 0 && session.hasSendConsent(manager.selectedFiles())
-    val unknownNearby = visible.filterNot { it.address in verifiedNearby ||
-        (selectedPin != null && it.address == currentPeer?.base) }.distinctBy { it.address }
+    val rows = transferDeviceRows(knownPins, verifiedNearby, observed, selectedPin?.takeIf { it in knownPins.values }, connectedName)
+    val choosingRecipient = externalUris.isNotEmpty() || (own.shared > 0 && session.hasSendConsent(manager.selectedFiles()))
+    val unknownNearby = visible.filterNot { it.address in verifiedNearby }.distinctBy { it.address }
     val devices: @Composable () -> Unit = {
         val rowShape = RoundedCornerShape(12.dp)
         Column(Modifier.fillMaxWidth().testTag("transfer.devices"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Устройства", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                Text("Сохранённые устройства", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
             }
+            if (rows.isEmpty()) Text("Сохранённых устройств пока нет",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (rows.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
                     .padding(horizontal = 6.dp, vertical = 3.dp)) {
@@ -641,14 +704,14 @@ internal fun TransferPeerPanel(
                                 online -> "В сети · проверка"
                                 checking -> "Проверяем…"
                                 unseen -> "Статус неизвестен"
-                                else -> "Не в сети"
+                                else -> "Нет ответа"
                             }
                             Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
                                 .semantics { this.selected = selected }
                                 .testTag("transfer-device-$pin")
                                 .heightIn(min = if (wideLayout) 52.dp else 0.dp)
                                 .clickable(enabled = mayClick, role = Role.Button) {
-                                    selectPeer(name, endpoint, pin, automaticKnown = true)
+                                    selectPeer(name, endpoint, pin, automaticKnown = true, externalTap = true)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -668,9 +731,16 @@ internal fun TransferPeerPanel(
                     }
                 }
             }
-            if (choosingRecipient && scan != null) TextButton(
-                enabled = canConnect, onClick = scan, modifier = Modifier.tvRemoteFocus(),
-            ) { Text("Сканировать QR") }
+            Text("Устройства рядом", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            if (unknownNearby.isEmpty()) Text("Новых устройств рядом не найдено",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else unknownNearby.forEach { candidate ->
+                key(candidate.address) {
+                    val label = candidate.name.removePrefix("Мои файлы ").ifBlank { "Устройство рядом" }
+                    OutlinedButton(enabled = canConnect, onClick = { selectDiscovered(candidate.address) },
+                        modifier = Modifier.fillMaxWidth().tvRemoteFocus()) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+            }
         }
     }
     val operation: @Composable () -> Unit = {
@@ -738,7 +808,7 @@ internal fun TransferPeerPanel(
         // Keep the ActivityResult launcher in one stable composition position across window sizes.
         actions(canConnect, ::submitFiles)
         operation()
-        if (choosingRecipient && pending == null) devices()
+        devices()
     }
     if (addOpen) AlertDialog(
         onDismissRequest = { addOpen = false }, title = { Text("Подключить устройство") },
@@ -750,7 +820,7 @@ internal fun TransferPeerPanel(
             if (unknownNearby.isEmpty()) Text("Новых устройств рядом нет", style = MaterialTheme.typography.bodyMedium)
             unknownNearby.forEach { candidate ->
                 val name = candidate.name.removePrefix("Мои файлы ").ifBlank { candidate.name }
-                OutlinedButton(enabled = canConnect, onClick = { addOpen = false; selectPeer(name, candidate.address) },
+                OutlinedButton(enabled = canConnect, onClick = { addOpen = false; selectDiscovered(candidate.address) },
                     modifier = Modifier.fillMaxWidth().tvRemoteFocus()) { Text(name) }
             }
         } },
@@ -832,7 +902,7 @@ internal fun TransferPeerPanel(
                         Text("Без подтверждения: ${item.name}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if (!choosingRecipient && rows.isNotEmpty()) devices()
+                // The same device roster is always visible on the main screen.
                 if (canConnect) TransferMenuAction("Поиск устройств рядом", isTv,
                     onClick = { onAdditionalClose(); addOpen = true })
                 val currentPin = currentPeer?.pin

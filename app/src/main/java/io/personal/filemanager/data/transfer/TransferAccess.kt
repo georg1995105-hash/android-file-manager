@@ -50,12 +50,30 @@ internal class TransferAccess(private val context: Context) {
     val displayedPairingCode = qrPairingCode.asStateFlow()
     private var qrExpiresAt = 0L
 
+    // Ordinary rotation overlaps only the final four seconds of the old code's
+    // original lifetime. Either successful scan burns the whole displayed generation.
+    private var previousQr: String? = null
+    private var previousQrUntil = 0L
+
+    @Synchronized fun rotatePairingQr() {
+        val current = qrPairingCode.value ?: return
+        val at = now()
+        previousQr = current
+        previousQrUntil = minOf(qrExpiresAt, at + 4_000L)
+        qrExpiresAt = at + PAIRING_QR_LIFETIME_MS
+        qrPairingCode.value = randomKey()
+    }
+
     @Synchronized fun showPairingQr() {
+        previousQr = null
+        previousQrUntil = 0L
         qrExpiresAt = now() + PAIRING_QR_LIFETIME_MS
         qrPairingCode.value = randomKey()
     }
 
     @Synchronized fun hidePairingQr() {
+        previousQr = null
+        previousQrUntil = 0L
         qrExpiresAt = 0L
         qrPairingCode.value = null
     }
@@ -73,10 +91,16 @@ internal class TransferAccess(private val context: Context) {
         val trusted = fullKnown || uploadOnly
         val automatic = trustedOnly || value.optBoolean("automatic")
         val suppliedCode = value.optString("pairingCode").takeIf { value.has("pairingCode") }
+        val at = now()
+        fun matches(value: String?) = suppliedCode != null && value != null &&
+            MessageDigest.isEqual(suppliedCode.toByteArray(), value.toByteArray())
+        val validDisplayed = (at < qrExpiresAt && matches(qrPairingCode.value)) ||
+            (at < previousQrUntil && matches(previousQr))
         val qrAuthorized = !trusted && suppliedCode != null
         if (qrAuthorized) {
-            require(tls && identity != null && !automatic && now() < qrExpiresAt &&
-                MessageDigest.isEqual(suppliedCode.orEmpty().toByteArray(), qrPairingCode.value.orEmpty().toByteArray())) { "QR больше не действует. Отсканируйте новый код на устройстве." }
+            require(tls && identity != null && !automatic && validDisplayed) {
+                "QR больше не действует. Отсканируйте новый код на устройстве."
+            }
         } else if (!trusted && automatic) throw TransferAuthorizationRequiredException()
         val name = (if (fullKnown) known.getString(identity, null) else reciprocalName)
             ?: value.optString("name").filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
@@ -86,7 +110,7 @@ internal class TransferAccess(private val context: Context) {
         if (trusted || qrAuthorized) grant(pending)
         // Burn the previous code only after durable approval. A second device
         // can scan the fresh code immediately while this screen is still open.
-        if (qrAuthorized) showPairingQr()
+        if (validDisplayed && tls && identity != null && !automatic) showPairingQr()
         pairs[key] = pending
         if (pending.token == null) {
             val mode = when {

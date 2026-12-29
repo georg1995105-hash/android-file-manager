@@ -4,8 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
+import android.os.Build
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
@@ -29,6 +28,10 @@ class TransferDiscovery(context: Context) {
     private var generation = 0L
     private val found = linkedMapOf<String, NsdServiceInfo>()
     private val backlog = linkedMapOf<String, NsdServiceInfo>()
+    private val published = linkedMapOf<String, Peer>()
+    private fun serviceKey(info: NsdServiceInfo) =
+        if (Build.VERSION.SDK_INT >= 33) "${info.network?.networkHandle}/${info.serviceName}" else info.serviceName
+
     private val retry = mutableMapOf<String, Int>()
     private var resolving: String? = null
     private var resolveVersion = 0L
@@ -36,6 +39,28 @@ class TransferDiscovery(context: Context) {
     private var lastForegroundRefresh = -5000L
     private var watching = false
     private val links = mutableMapOf<Network, String>()
+    private var defaultWatching = false
+    private var defaultRoute: Pair<Network?, Set<android.net.RouteInfo>>? = null
+
+    // A VPN can change the route to a saved peer without changing the Wi-Fi interface.
+    // Invalidate only live reachability proof; physical discovery, receiver and QR stay put.
+    private fun defaultSignature(): Pair<Network?, Set<android.net.RouteInfo>> {
+        val n = connectivity.activeNetwork
+        val routes = n?.let(connectivity::getLinkProperties)?.routes.orEmpty()
+        return n to routes.filter { it.destination.address is java.net.Inet4Address }.toSet()
+    }
+    private fun defaultChanged() {
+        handler.post {
+            if (!defaultWatching) return@post
+            val now = runCatching { defaultSignature() }.getOrNull()
+            if (defaultRoute != now) { defaultRoute = now; epoch.value++ }
+        }
+    }
+    private val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = defaultChanged()
+        override fun onLost(network: Network) = defaultChanged()
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = defaultChanged()
+    }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
             val signature = linkSignature(properties)
@@ -53,7 +78,8 @@ class TransferDiscovery(context: Context) {
     }
 
     private fun linkSignature(properties: LinkProperties) =
-        properties.linkAddresses.map { it.address.hostAddress.orEmpty() }.sorted().joinToString()
+        properties.linkAddresses.filter { it.address is java.net.Inet4Address }
+            .map { "${it.address.hostAddress}/${it.prefixLength}" }.sorted().joinToString()
 
     private fun watchNetwork() {
         if (watching) return
@@ -63,22 +89,26 @@ class TransferDiscovery(context: Context) {
         runCatching {
             for (network in connectivity.allNetworks) {
                 val caps = connectivity.getNetworkCapabilities(network) ?: continue
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                if (TransferLanPath.physical(caps)) {
                     connectivity.getLinkProperties(network)?.let { links[network] = linkSignature(it) }
                 }
             }
         }
         watching = runCatching {
             connectivity.registerNetworkCallback(
-                NetworkRequest.Builder()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                    .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build(),
+                TransferLanPath.request(),
                 networkCallback,
             )
         }.isSuccess
+        defaultRoute = runCatching { defaultSignature() }.getOrNull()
+        if (watching && !defaultWatching) defaultWatching = runCatching {
+            connectivity.registerDefaultNetworkCallback(defaultCallback)
+        }.isSuccess
     }
     private fun unwatchNetwork() {
+        if (defaultWatching) runCatching { connectivity.unregisterNetworkCallback(defaultCallback) }
+        defaultWatching = false
+        defaultRoute = null
         if (!watching) return
         watching = false
         links.clear()
@@ -165,25 +195,30 @@ class TransferDiscovery(context: Context) {
             override fun onServiceLost(info: NsdServiceInfo) {
                 handler.post {
                     if (discovery !== this) return@post
-                    found.remove(info.serviceName)
-                    backlog.remove(info.serviceName)
-                    retry.remove(info.serviceName)
-                    peers.value = peers.value.filterNot { it.name == info.serviceName }
+                    val name = serviceKey(info)
+                    found.remove(name)
+                    backlog.remove(name)
+                    retry.remove(name)
+                    published.remove(name)
+                    peers.value = published.values.distinctBy { it.address }
                 }
             }
             override fun onServiceFound(info: NsdServiceInfo) {
                 handler.post {
-                    val name = info.serviceName
+                    val name = serviceKey(info)
                     if (discovery !== this || found.size >= 32 && name !in found) return@post
                     found[name] = info
-                    if (resolving != name) backlog[name] = info
+                    backlog[name] = info
                     resolveNext()
                 }
             }
         }
         discovery = listener
-        runCatching { nsd.discoverServices("_pfmtransfer._tcp.", NsdManager.PROTOCOL_DNS_SD, listener) }
-            .onFailure { discovery = null }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) nsd.discoverServices("_pfmtransfer._tcp.",
+                NsdManager.PROTOCOL_DNS_SD, TransferLanPath.request(), { action -> handler.post(action) }, listener)
+            else nsd.discoverServices("_pfmtransfer._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure { discovery = null }
     }
     private fun resolveNext() {
         if (resolving != null || discovery == null || backlog.isEmpty()) return
@@ -196,12 +231,22 @@ class TransferDiscovery(context: Context) {
             handler.post {
                 if (generation != g || resolving != name || resolveVersion != v) return@post
                 resolving = null
-                if (name in found) {
-                    val host = data?.host?.hostAddress
-                    if (data != null && host != null && ':' !in host && data.port in 1..65535) {
+                if (found[name] === info) {
+                    val host = data?.let { service ->
+                        runCatching {
+                            val network = if (Build.VERSION.SDK_INT >= 33) service.network ?: info.network else null
+                            val prefixes = TransferLanPath.prefixes(connectivity).filter { network == null || it.network == network }
+                            val addresses = if (Build.VERSION.SDK_INT >= 34) service.hostAddresses else listOfNotNull(service.host)
+                            TransferLanPath.resolved(addresses, prefixes)
+                        }.getOrNull()
+                    }
+                    if (data != null && host != null && data.port in 1..65535) {
                         retry.remove(name)
-                        peers.value = (peers.value.filterNot { it.name == name } + Peer(name, "https://$host:${data.port}")).take(32)
+                        published[name] = Peer(info.serviceName, "https://$host:${data.port}")
+                        peers.value = published.values.distinctBy { it.address }
                     } else if ((retry[name] ?: 0) < 2) {
+                        if (data != null && published.remove(name) != null)
+                            peers.value = published.values.distinctBy { it.address }
                         retry[name] = (retry[name] ?: 0) + 1
                         handler.postDelayed({
                             if (generation == g && name in found && resolving != name) {
@@ -230,6 +275,7 @@ class TransferDiscovery(context: Context) {
         found.clear()
         backlog.clear()
         retry.clear()
+        published.clear()
         resolving = null
         peers.value = emptyList()
     }

@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.*
-import java.net.NetworkInterface
 import java.nio.file.Files
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -113,10 +112,7 @@ class TransferManager(private val context: Context) {
         }
     }
 
-    private fun localHosts() = runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
-        .sortedBy { if (it.name.startsWith("eth") || it.name.startsWith("wlan")) 0 else 1 }
-        .flatMap { it.inetAddresses.toList() }.filter { it is java.net.Inet4Address && it.isSiteLocalAddress }
-        .mapNotNull { it.hostAddress }.distinct() }.getOrDefault(emptyList())
+    private fun localHosts() = runCatching { TransferLanPath.hosts(context) }.getOrDefault(emptyList())
 
     fun hasExplicitReceiver() = synchronized(lock) { browserServer != null }
     fun foregroundOpened() {
@@ -503,7 +499,10 @@ class TransferManager(private val context: Context) {
                 synchronized(lock) {
                     if (now() - window > 60_000) { window = now(); attempts = 0 }
                     pruneSessions()
-                    require(++attempts <= 12) { "Лимит попыток. Подождите минуту" }
+                    // Reconnecting an already authorized native TLS identity
+                    // does not consume the allowance for new pairing requests.
+                    if (!tls || !access.authorizes(value.optString("deviceKey")))
+                        require(++attempts <= 12) { "Лимит попыток. Подождите минуту" }
                     val key = access.begin(value, tls, trustedOnly = automaticReceiver) { id, description ->
                         update { it.copy(approvals = it.approvals + Approval(id, description)) }
                         scope.launch { delay(121_000); synchronized(lock) { pruneSessions() } }

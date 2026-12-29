@@ -56,6 +56,7 @@ fun TransferScreen(
     incomingShared: List<Uri> = emptyList(),
     onSharedConsumed: () -> Unit = {},
     entryMode: TransferEntryMode? = null,
+    incomingShareId: Long = 0L,
 ) {
     val manager = appContainer().transfer
     val state by manager.state.collectAsStateWithLifecycle()
@@ -66,9 +67,10 @@ fun TransferScreen(
     var localPicker by rememberSaveable { mutableStateOf(false) }
     var additional by rememberSaveable { mutableStateOf(false) }
     var scannerOpen by rememberSaveable { mutableStateOf(false) }
+    var myQr by rememberSaveable { mutableStateOf(false) }
+    var browserOffer by remember { mutableStateOf<String?>(null) }
     var entryHandled by rememberSaveable(entryMode?.name) { mutableStateOf(false) }
     var nativeQr by remember { mutableStateOf<TransferQrTarget.Native?>(null) }
-    var shareChoice by remember(incomingShared) { mutableStateOf(incomingShared.isNotEmpty()) }
     val scope = rememberCoroutineScope()
     fun startListener() {
         if (manager.hasExplicitReceiver()) return
@@ -117,15 +119,24 @@ fun TransferScreen(
                 scannerOpen = false
                 when (val target = parseTransferQr(raw)) {
                     is TransferQrTarget.Native -> nativeQr = target
-                    is TransferQrTarget.Browser -> runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target.address)))
-                    }.onFailure { FileActions.toast(context, "Не удалось открыть страницу получателя") }
+                    is TransferQrTarget.Browser -> browserOffer = target.address
                     null -> FileActions.toast(context, "QR передачи не распознан")
                 }
             }
         },
         onDismiss = { scannerOpen = false },
     )
+    browserOffer?.let { address ->
+        AlertDialog(onDismissRequest = { browserOffer = null },
+            title = { Text("Это ссылка для браузера") },
+            text = { Text("Она не запомнит устройство. Для постоянной пары отсканируйте QR-код из приложения «Файлы».") },
+            confirmButton = { TextButton(onClick = {
+                browserOffer = null
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))) }
+                    .onFailure { FileActions.toast(context, "Не удалось открыть страницу получателя") }
+            }) { Text("Открыть в браузере") } },
+            dismissButton = { TextButton(onClick = { browserOffer = null }) { Text("Отмена") } })
+    }
     val compact = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
     var pickReceiveFolder by rememberSaveable { mutableStateOf(false) }
     val receiveStatus: @Composable () -> Unit = {
@@ -146,8 +157,6 @@ fun TransferScreen(
                 }
                 TextButton(onClick = { manager.cancel(current.id) }, modifier = Modifier.tvRemoteFocus()) { Text("Отменить приём") }
             }
-        } else {
-            TransferPairingPanel(manager, state, isTv, if (hasCamera) ::scanRecipient else null, ::startListener)
         }
     }
     Column(
@@ -161,8 +170,7 @@ fun TransferScreen(
                 .padding(horizontal = 20.dp, vertical = 4.dp)
                 .heightIn(min = 52.dp).testTag("transfer.tv.header"),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("Передача", Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.weight(1f))
                 val ready = state.running && state.addresses.isNotEmpty()
                 val unavailable = state.running && state.addresses.isEmpty() && state.browserAddresses.isEmpty() ||
                     !state.running && state.message.startsWith("Не удалось запустить")
@@ -197,21 +205,32 @@ fun TransferScreen(
                 }
             }
         }
-        Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth()
-            .then(if (isTv) Modifier.weight(1f) else Modifier)
+        Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth().weight(1f)) {
+        Column(Modifier.weight(if (isTv) .52f else 1f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (!isTv) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Передача", Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.headlineSmall)
-                IconButton(onClick = { additional = true }, modifier = Modifier.tvRemoteFocus()
-                    .testTag("transfer.more")) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Дополнительно")
+            if (!isTv) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = ::scanRecipient, enabled = hasCamera,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                        modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("transfer.add.device")) {
+                        Text("Сканировать QR")
+                    }
+                    IconButton(onClick = { additional = true }, modifier = Modifier.tvRemoteFocus()
+                        .testTag("transfer.more")) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Дополнительно")
+                    }
                 }
+                if (!hasCamera) Text("На этом устройстве нет камеры. Для подключения откройте «Мой QR-код» в меню.",
+                    style = MaterialTheme.typography.bodySmall)
             }
+            receiveStatus()
             TransferPeerPanel(
                 manager = manager, additionalOpen = additional, wideLayout = !compact,
+                externalUris = incomingShared, externalId = incomingShareId, onExternalConsumed = onSharedConsumed,
                 onAdditionalClose = { additional = false }, nativeQr = nativeQr,
                 onNativeQrConsumed = { nativeQr = null }, scan = if (hasCamera) ::scanRecipient else null,
                 actions = { canChoose, submit ->
@@ -299,30 +318,27 @@ fun TransferScreen(
                             }
                         }
                     }
-                    if (shareChoice && incomingShared.isNotEmpty()) AlertDialog(
-                        onDismissRequest = { shareChoice = false; onSharedConsumed() },
-                        title = { Text("Как отправить файлы?") },
-                        text = { Text("Файлов: ${incomingShared.size}") },
-                        confirmButton = { TextButton(enabled = canChoose, onClick = {
-                            entryHandled = true; shareChoice = false; capture(incomingShared.toList(), false); onSharedConsumed()
-                        }) { Text("По Wi-Fi") } },
-                        dismissButton = { Row {
-                            if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) TextButton(onClick = {
-                                shareChoice = false; nav.open(Routes.CLOUD)
-                            }) { Text("Google Диск") }
-                            TextButton(onClick = { shareChoice = false; onSharedConsumed() }) { Text("Отмена") }
-                        } },
-                    )
+                    if (incomingShared.isNotEmpty()) {
+                        Column(Modifier.fillMaxWidth().testTag("transfer.external-targets")) {
+                            Text("Выберите устройство · файлов: ${incomingShared.size}",
+                                style = MaterialTheme.typography.titleMedium)
+                            Row {
+                                if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED)
+                                    TextButton(enabled = canChoose, onClick = { nav.open(Routes.CLOUD) }) { Text("Google Диск") }
+                                TextButton(enabled = canChoose, onClick = onSharedConsumed) { Text("Отмена") }
+                            }
+                        }
+                    }
                 },
-                idleOperation = receiveStatus,
+                idleOperation = {},
                 extraContent = {
                     TransferMenuAction("Папка приёма", isTv,
                         onClick = { additional = false; pickReceiveFolder = true })
-                    if (compact) {
-                        TransferMenuAction("Полученные файлы", isTv, onClick = { additional = false; openInbox() })
-                    } else {
-                        TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
-                    }
+                    TransferMenuAction("Полученные файлы", isTv, onClick = { additional = false; openInbox() })
+                    if (!isTv) TransferMenuAction("Мой QR-код", false, onClick = {
+                        additional = false
+                        myQr = true
+                    })
                     if (io.personal.filemanager.BuildConfig.PFM_DRIVE_ENABLED) {
                         TransferMenuAction("Google Диск", isTv, onClick = { additional = false; nav.open(Routes.CLOUD) })
                     }
@@ -345,8 +361,20 @@ fun TransferScreen(
                     if (!isTv) TransferSecurityContent(state.fingerprint)
                 },
             )
+            TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
+        }
+        if (isTv) Column(Modifier.weight(.48f).fillMaxHeight().padding(end = 16.dp, top = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            TransferPairingPanel(manager, state, true, ::startListener)
+        }
         }
     }
+    if (!isTv && myQr) AlertDialog(
+        onDismissRequest = { myQr = false },
+        title = { Text("Мой QR-код") },
+        text = { TransferPairingPanel(manager, state, false, ::startListener) },
+        confirmButton = { TextButton(onClick = { myQr = false }) { Text("Закрыть") } },
+    )
     if (pickReceiveFolder) FolderDialog(manager.history) { pickReceiveFolder = false }
 }
 
@@ -355,17 +383,17 @@ private fun TransferPairingPanel(
     manager: TransferManager,
     state: TransferManager.State,
     isTv: Boolean,
-    scan: (() -> Unit)?,
     retry: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val pairingCode by manager.access.displayedPairingCode.collectAsStateWithLifecycle()
     if (state.addresses.isNotEmpty() && state.browserAddresses.isNotEmpty()) {
-        LifecycleResumeEffect(manager) {
-            val rotation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        LifecycleResumeEffect(manager, state.addresses.firstOrNull(), state.browserAddresses.firstOrNull(), state.fingerprint) {
+            manager.access.showPairingQr()
+            val rotation = scope.launch {
                 while (isActive) {
-                    manager.access.showPairingQr()
-                    delay(PAIRING_QR_LIFETIME_MS)
+                    delay(PAIRING_QR_LIFETIME_MS - 4_000L)
+                    manager.access.rotatePairingQr()
                 }
             }
             onPauseOrDispose {
@@ -382,13 +410,11 @@ private fun TransferPairingPanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (!isTv && scan != null) {
-            FilledTonalButton(onClick = scan, modifier = Modifier.testTag("transfer.add.device")) {
-                Text("Сканировать QR")
-            }
-        }
         when {
-            qrPayload != null && (state.addresses.isEmpty() || pairingCode != null) -> TransferQr(qrPayload, isTv)
+            qrPayload != null && (state.addresses.isEmpty() || pairingCode != null) ->
+                key(state.browserAddresses.firstOrNull(), state.addresses.firstOrNull(), state.fingerprint) {
+                    TransferQr(qrPayload, isTv)
+                }
             state.message.startsWith("Не удалось запустить") || state.message == "Передача выключена" ->
                 TextButton(onClick = retry, modifier = Modifier.tvRemoteFocus()) { Text("Показать QR") }
             state.running && state.browserAddresses.isEmpty() && manager.hasExplicitReceiver() ->
@@ -471,9 +497,9 @@ private fun TransferSecurityContent(fingerprint: String) {
  
 @Composable
 private fun TransferQr(address: String, isTv: Boolean) {
-    // The address and image always refer to the same live receiver. Do not retain the old
-    // QR for even a frame after the interface or port changes.
-    key(address) {
+    // The parent keys the receiver's actual endpoints and certificate. Keep the last complete
+    // image only during rotation on that same receiver. A cancelled encode cannot publish.
+    run {
         val bitmap by produceState<Result<androidx.compose.ui.graphics.ImageBitmap>?>(null, address) {
             value = withContext(Dispatchers.Default) {
                 runCatching {
@@ -490,7 +516,7 @@ private fun TransferQr(address: String, isTv: Boolean) {
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val height = LocalConfiguration.current.screenHeightDp.dp
-            val qrLimit = if (isTv) minOf(420.dp, height * .64f) else minOf(360.dp, height * .54f)
+            val qrLimit = if (isTv) minOf(392.dp, height * .60f) else minOf(320.dp, height * .48f)
             val qrSize = minOf(qrLimit, maxWidth * .94f)
             val code: @Composable () -> Unit = {
                 Box(Modifier.size(qrSize), contentAlignment = Alignment.Center) {

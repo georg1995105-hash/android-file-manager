@@ -132,7 +132,7 @@ import io.personal.filemanager.ui.viewer.PdfViewerScreen
 import io.personal.filemanager.ui.viewer.findActivity
 
 @Composable
-fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, incomingShared: List<Uri> = emptyList(), onSharedConsumed: () -> Unit = {}) {
+fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, incomingShared: List<Uri> = emptyList(), onSharedConsumed: () -> Unit = {}, incomingShareId: Long = 0L) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val tvUi = isTelevisionUi()
@@ -269,7 +269,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
         }
     }
 
-    LaunchedEffect(incomingShared) {
+    LaunchedEffect(incomingShared, incomingShareId) {
         if (incomingShared.isNotEmpty()) nav.navigate(Routes.section(SectionId.TRANSFER)) { launchSingleTop = true }
     }
     LaunchedEffect(incomingPath) {
@@ -367,7 +367,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                                 "send" -> io.personal.filemanager.ui.transfer.TransferEntryMode.SEND
                                 else -> null
                             }
-                            io.personal.filemanager.ui.transfer.TransferScreen(incomingShared, onSharedConsumed, mode)
+                            io.personal.filemanager.ui.transfer.TransferScreen(incomingShared, onSharedConsumed, mode, incomingShareId)
                         }
                         else SectionScreen(id, showBack = id != SectionId.LINKS || nav.previousBackStackEntry?.destination?.route != Routes.HOME)
                     }

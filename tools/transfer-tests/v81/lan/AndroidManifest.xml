@@ -4,4 +4,5 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <application android:label="Ephemeral LAN observation fixture" android:allowBackup="false"/>
     <instrumentation android:name=".Probe" android:targetPackage="test.files81.lan"/>
+    <instrumentation android:name=".TopologyProbe" android:targetPackage="test.files81.lan"/>
 </manifest>

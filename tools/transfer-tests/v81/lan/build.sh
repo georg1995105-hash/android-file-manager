@@ -7,7 +7,7 @@ mkdir -p "$d/classes" "$d/dex"
 sdk="$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)"
 bt="$(dirname "$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)")"
 "$bt/aapt2" link -I "$sdk" --manifest "$src/AndroidManifest.xml" -o "$d/empty.apk"
-javac -source 8 -target 8 -classpath "$sdk" -d "$d/classes" "$src/Probe.java"
+javac -source 8 -target 8 -classpath "$sdk" -d "$d/classes" "$src/Probe.java" "$src/TopologyProbe.java"
 jar cf "$d/classes.jar" -C "$d/classes" .
 "$bt/d8" --lib "$sdk" --min-api 30 --output "$d/dex" "$d/classes.jar"
 (cd "$d/dex" && zip -q "$d/empty.apk" classes.dex)

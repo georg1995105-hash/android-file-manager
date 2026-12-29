@@ -117,10 +117,10 @@ public final class Probe extends Instrumentation {
         JSONObject out=new JSONObject();
         if(port<1||port>65535) return put(out,"status","no-peer-qr-endpoint");
         if(local==null || !stillOffVpn())return put(out,"status","not-run-network-policy");
-        // Default Android routing only. The optional TLS check uses the exact
+        // Ordinary per-Network socket on the exact off-VPN local Wi-Fi. The optional TLS check uses the exact
         // ephemeral peer QR certificate SHA-256, never trust-all or enrollment.
         byte[] expected=pinBytes(args.getString("peerPin"));
-        try(Socket s=new Socket()){
+        try(Socket s=local.getSocketFactory().createSocket()){
             s.connect(new InetSocketAddress(peer,port),2500);
             InetAddress source=s.getLocalAddress();
             put(out,"status","connected"); put(out,"sourceIsPhysicalFixture",

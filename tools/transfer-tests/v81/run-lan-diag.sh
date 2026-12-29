@@ -1,16 +1,51 @@
 #!/usr/bin/env bash
-# Exact signed-APK remaining acceptance; invoked after prior evidence import/artifacts.py/setup.
+# Topology-only mode proves actual WiFi TAP behavior without a Files APK.
+# Full mode remains the previous signed acceptance, gated on that same topology.
 # Canonical official phone35 and TV30 profiles, ADB identity before guest boot.
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true && test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+MODE="${1:-signed-remaining}"
+test "$MODE" = signed-remaining || test "$MODE" = topology-only
+if test "$MODE" = topology-only;then export F81_TOPOLOGY_ONLY=1;else export F81_TOPOLOGY_ONLY=0;fi
 D="$RUNNER_TEMP/files81"; export ANDROID_AVD_HOME="$D/lan-avds"
-# The standard emulator launches its own netsimd. All boots share its ordinary
-# temporary namespace; do not start a daemon or create a substitute network.
 export ANDROID_TMP="$D/netsim-tmp"
 src=tools/transfer-tests/v81
 mkdir -p "$D" "$ANDROID_AVD_HOME" "$ANDROID_TMP" files81-evidence
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-test -r "$D/baseline.apk" && test -r "$D/candidate.apk" && test -r "$D/identity.json"
+if test "$MODE" = signed-remaining;then
+ test -r "$D/baseline.apk" && test -r "$D/candidate.apk" && test -r "$D/identity.json"
+fi
+source "$src/lan/host-l2.sh"
+OWN_EMULATORS=0
+cleanup(){
+ local rc=$?
+ trap - EXIT
+ if test "$OWN_EMULATORS" = 1;then
+  for s in emulator-5554 emulator-5556; do adb -s "$s" emu kill >/dev/null 2>&1 || :; done
+ fi
+ l2_cleanup
+ F81_FINAL_RC="$rc" F81_MODE="$MODE" python3 - <<'PY'
+import os,json,pathlib
+out=pathlib.Path('files81-evidence')
+def load(name):
+ p=out/name
+ try:return json.loads(p.read_text())
+ except Exception:return {}
+a=load('lan-topology-preflight.json');b=load('lan-topology-initial.json');c=load('lan-topology-peer-probe.json')
+d=load('lan-topology-camera.json');e=load('lan-topology-camera-peer-probe.json')
+r={'mode':os.environ['F81_MODE'],'exit':int(os.environ['F81_FINAL_RC']),
+   'hostReady':a.get('ready') is True,'initialDistinctRealWlan':b.get('verified') is True,
+   'initialBilateralSocketAndNsd':c.get('bilateralProof') is True,
+   'cameraHostTopologyVerified':d.get('verified') if d else None,
+   'cameraBilateralSocketAndNsd':e.get('bilateralProof') if e else None,
+   'productAcceptanceRun':os.environ['F81_MODE']=='signed-remaining'}
+(out/'lan-topology-summary.json').write_text(json.dumps(r,indent=2))
+PY
+ exit "$rc"
+}
+trap cleanup EXIT
+# Host capability and installed DHCP implementation must exist before SDK image work.
+l2_preflight
 test -r /dev/kvm && test -w /dev/kvm
 # Match the existing signed lane; no tablet or baseline UI/history replay.
 phone='system-images;android-35;google_apis;x86_64'; tv='system-images;android-30;android-tv;x86'
@@ -23,15 +58,17 @@ test -s "$HOME/.android/adbkey.pub"
 # Never target another already-running guest.
 ! adb devices | grep -Eq '^emulator-(5554|5556)[[:space:]]'
 ! adb devices | grep -Eq '^[^[:space:]]+[[:space:]]+(device|unauthorized|offline)$'
-cleanup(){ for s in emulator-5554 emulator-5556; do adb -s "$s" emu kill >/dev/null 2>&1 || :; done; }
-trap cleanup EXIT
-# The separate fixture carries no Files signing material or product permission changes.
+OWN_EMULATORS=1
+# Exactly one owned local L2 backend, with no external link.
+l2_setup
+# The separate companion carries no Files APK or production signing material.
 bash "$src/lan/build.sh" "$D/lan-fixture.apk"
-bash "$src/fixture/build.sh" "$D/fixture.apk"
+if test "$MODE" = signed-remaining;then bash "$src/fixture/build.sh" "$D/fixture.apk";fi
 create(){ echo no | avdmanager create avd --force -n "$1" -k "$2" -d "$3"; printf '\ndisk.dataPartition.size=2600M\n' >> "$ANDROID_AVD_HOME/$1.avd/config.ini"; }
 boot(){
- local name="$1" port="$2" cam="${3:-none}" s="emulator-$2"
- emulator "@$name" -port "$port" -feature WiFiPacketStream -accel on -cores 2 -memory 2048 -no-window -gpu swiftshader -noaudio -no-snapshot -no-boot-anim -camera-back "$cam" -camera-front none >"$D/$name.log" 2>&1 &
+ local name="$1" port="$2" cam="${3:-none}" s="emulator-$2" tap
+ if test "$port" = 5554;then tap="$TAP_P";elif test "$port" = 5556;then tap="$TAP_T";else return 1;fi
+ emulator "@$name" -port "$port" -feature VirtioWifi,-WiFiPacketStream -wifi-tap "$tap" -accel on -cores 2 -memory 2048 -no-window -gpu swiftshader -noaudio -no-snapshot -no-boot-anim -camera-back "$cam" -camera-front none >"$D/$name.log" 2>&1 &
  local pid=$! end=$((SECONDS+330))
  while test $SECONDS -lt "$end"; do
   kill -0 "$pid" || return 1
@@ -54,19 +91,38 @@ stop(){
 }
 create lan-phone "$phone" pixel_7
 create lan-tv "$tv" tv_1080p
-# First complete boot establishes the single shared SDK-started netsimd.
+# Both guests use distinct SDK virtio-wifi TAP backends on the already prepared bridge.
 boot lan-phone 5554 none
-for i in $(seq 1 15);do
- ps -eo pid=,comm= | awk '$2=="netsimd" || $2=="netsim"{print $1}' >"$D/first-netsim.pid"
- if test "$(wc -l <"$D/first-netsim.pid")" = 1;then break;fi
- sleep 1
-done
-# Second guest joins the same namespace after the first guest and daemon settle.
 boot lan-tv 5556 none
 adb -s emulator-5556 shell pm list features | grep -F 'android.software.leanback' >/dev/null
 export FILES81_EMULATOR_VERSION="$ver"
 py=/usr/bin/python3
 "$py" "$src/lan_topology.py" initial || { echo 'Shared topology is not established; stop before app installs.';exit 2; }
+# Only independent companion installations, no Files APK, in topology-only mode.
+for s in emulator-5554 emulator-5556; do adb -s "$s" install "$D/lan-fixture.apk" | grep -F Success >/dev/null;done
+"$py" "$src/lan_topology_peer.py" initial || { echo 'Guest socket or Android NSD is unconfirmed; stop before Files.';exit 2; }
+if test "$MODE" = topology-only;then
+ # Optional bounded camera-backend reboot proof, not a QR/Files acceptance.
+ if test "${FILES81_TOPOLOGY_CAMERA_REBOOT:-false}" = true;then
+  "$py" - <<'PYIMG'
+# Private neutral test frame solely to exercise official imagefile-camera boot.
+import struct,zlib,os,pathlib
+w,h=640,480
+def chunk(t,b):return struct.pack('>I',len(b))+t+b+struct.pack('>I',zlib.crc32(t+b)&0xffffffff)
+raw=(b'\0'+b'\x80'*w*3)*h
+p=pathlib.Path(os.environ['RUNNER_TEMP'])/'files81'/'topology-neutral.png'
+p.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b''))
+PYIMG
+  stop 5554
+  boot lan-phone 5554 "imagefile:$D/topology-neutral.png"
+  "$py" "$src/lan_topology.py" camera
+  "$py" "$src/lan_topology_peer.py" camera
+ fi
+ echo 'Only the two disposable independent Wi-Fi guests were tested; no Files APK or release evidence.'
+ exit 0
+fi
+# Full lane's existing install routine requires pristine app/fixture package names.
+for s in emulator-5554 emulator-5556;do adb -s "$s" uninstall test.files81.lan | grep -F Success >/dev/null;done
 # The two normal APKs are installed and updated in these same guests.
 diag_rc=0
 "$py" "$src/lan_diag.py" || diag_rc=$?
@@ -93,7 +149,7 @@ done
 near_rc=0;rotation_rc=0;camera_rc=0;pair_rc=0;frames_rc=0
 "$py" "$src/scenario.py" nearby || near_rc=$?
 # Preserve the two installed candidates; reboot only the phone's emulator,
-# with the official imagefile camera and exactly the same WiFiPacketStream.
+# with the official imagefile camera and exactly the same owned WiFi TAP.
 stop 5554
 "$py" "$src/scenario.py" rotation || rotation_rc=$?
 if test "$rotation_rc" = 0 && test -s "$D/camera.png";then

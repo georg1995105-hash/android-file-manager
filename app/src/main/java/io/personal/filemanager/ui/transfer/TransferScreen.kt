@@ -140,7 +140,7 @@ fun TransferScreen(
     val compact = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
     val window = LocalConfiguration.current
     val stackTablet = !isTv && !compact && (window.screenWidthDp < 840 || window.screenWidthDp <= window.screenHeightDp)
-    var requestPhonePicker by rememberSaveable { mutableStateOf(false) }
+    var requestPhonePicker by remember { mutableStateOf(false) }
     var allowPhonePicker by remember { mutableStateOf(false) }
     var pickReceiveFolder by rememberSaveable { mutableStateOf(false) }
     val receiveStatus: @Composable () -> Unit = {
@@ -210,18 +210,24 @@ fun TransferScreen(
             }
         }
         Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth().weight(1f)) {
-        Column(Modifier.weight(if (isTv || !compact) .52f else 1f)
+        Column(Modifier.weight(if (isTv) .52f else if (!compact && !stackTablet) .37f else 1f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!isTv) {
                 Row(Modifier.fillMaxWidth().testTag("transfer.phone.header"),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("Передача", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.weight(1f))
+                    if (state.running && state.addresses.isNotEmpty())
+                        Text("● В сети", style = MaterialTheme.typography.labelLarge, color = Color(0xFF80D6A4))
                     IconButton(onClick = { additional = true }, modifier = Modifier.tvRemoteFocus()
                         .testTag("transfer.more")) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "Дополнительно")
                     }
+                }
+                if (!compact) Button(enabled = allowPhonePicker, onClick = { requestPhonePicker = true },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("transfer.send.files")) {
+                    Text("Отправить файлы")
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -283,18 +289,12 @@ fun TransferScreen(
                     }
                     if (!isTv) {
                         val available = canChoose && incomingShared.isEmpty() && !(state.shared > 0 && manager.peerSession.hasSendConsent(manager.selectedFiles()))
-                        if (compact) {
-                            SideEffect { allowPhonePicker = available }
-                            LaunchedEffect(requestPhonePicker) {
-                                if (requestPhonePicker) {
-                                    requestPhonePicker = false
-                                    if (available) chooseFiles()
-                                }
+                        SideEffect { allowPhonePicker = available }
+                        LaunchedEffect(requestPhonePicker) {
+                            if (requestPhonePicker) {
+                                requestPhonePicker = false
+                                if (available) chooseFiles()
                             }
-                        } else {
-                            Button(enabled = available, onClick = ::chooseFiles,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                    .testTag("transfer.send.files")) { Text("Отправить файлы") }
                         }
                     }
                     fun chooseProvider(source: TransferSource?) {
@@ -389,7 +389,7 @@ fun TransferScreen(
             horizontalAlignment = Alignment.CenterHorizontally) {
             TransferPairingPanel(manager, state, true, ::startListener)
         } else if (!compact && !stackTablet) {
-            Column(Modifier.weight(.48f).fillMaxHeight().verticalScroll(rememberScrollState())
+            Column(Modifier.weight(.63f).fillMaxHeight().verticalScroll(rememberScrollState())
                 .padding(start = 4.dp, end = 20.dp, top = 10.dp, bottom = 10.dp)) {
                 TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
             }

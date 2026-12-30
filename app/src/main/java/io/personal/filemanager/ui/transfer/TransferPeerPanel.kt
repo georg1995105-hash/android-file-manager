@@ -725,7 +725,12 @@ internal fun TransferPeerPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp), tint = statusTint)
-                                Column(Modifier.weight(1f)) {
+                                if (!isTv) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyMedium)
+                                    Text(stateLabel, maxLines = 1, color = statusTint, style = MaterialTheme.typography.labelMedium)
+                                } else Column(Modifier.weight(1f)) {
                                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyLarge)
                                     Text(if (selected) "Выбрано · $stateLabel" else stateLabel,

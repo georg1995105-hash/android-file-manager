@@ -368,6 +368,7 @@ private fun TabletReceivedDashboard(
     resolved: Boolean, selected: Set<String>, open: (TransferHistory.Entry) -> Unit,
     toggle: (TransferHistory.Entry) -> Unit, clear: () -> Unit, delete: () -> Unit,
 ) {
+    val context = LocalContext.current
     var grid by rememberSaveable { mutableStateOf(false) }
     var selecting by rememberSaveable { mutableStateOf(false) }
     var limit by rememberSaveable { mutableIntStateOf(8) }
@@ -415,7 +416,10 @@ private fun TabletReceivedDashboard(
                                             Text((if (marked) "✓ " else "") + entry.name,
                                                 style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis)
-                                            Text(if (resolved && source == null) "Файл недоступен" else formatSize(entry.size),
+                                            val date = remember(entry.time, context.resources.configuration) {
+                                                android.text.format.DateFormat.getDateFormat(context).format(java.util.Date(entry.time))
+                                            }
+                                            Text(if (resolved && source == null) "Файл недоступен" else formatSize(entry.size) + " · " + date,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }

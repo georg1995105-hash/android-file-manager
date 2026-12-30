@@ -76,6 +76,13 @@ internal enum class HubTab(val label: String, val icon: ImageVector, val route: 
     SETTINGS("Настройки", Icons.Outlined.Settings, Routes.HUB_SETTINGS),
 }
 
+/** Only TV changes visual order. Keep the existing Home/back stack and the TV Links preference. */
+internal fun hubTabsForDevice(tv: Boolean, showLinks: Boolean): List<HubTab> {
+    if (!tv) return HubTab.entries
+    return listOf(HubTab.TRANSFER, HubTab.STORAGE) +
+        HubTab.entries.filter { it != HubTab.STORAGE && it != HubTab.TRANSFER && (showLinks || it != HubTab.LINKS) }
+}
+
 /** One dock. TV can hide Links; touch devices retain four equally available destinations. */
 @Composable
 internal fun HubNavigation(

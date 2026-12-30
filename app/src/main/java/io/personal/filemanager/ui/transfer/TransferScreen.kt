@@ -51,7 +51,7 @@ import io.personal.filemanager.data.transfer.TransferManager
 import io.personal.filemanager.data.transfer.TransferService
 import io.personal.filemanager.ui.*
 
-enum class TransferEntryMode { RECEIVE, SEND }
+enum class TransferEntryMode { RECEIVE, SEND, OPTIONS }
 
 @Composable
 fun TransferScreen(
@@ -67,7 +67,7 @@ fun TransferScreen(
     val nav = LocalNavigator.current
     val isTv = isTelevisionUi()
     var localPicker by rememberSaveable { mutableStateOf(false) }
-    var additional by rememberSaveable { mutableStateOf(false) }
+    var additional by rememberSaveable(entryMode?.name) { mutableStateOf(entryMode == TransferEntryMode.OPTIONS) }
     var scannerOpen by rememberSaveable { mutableStateOf(false) }
     var myQr by rememberSaveable { mutableStateOf(false) }
     var browserOffer by remember { mutableStateOf<String?>(null) }
@@ -198,8 +198,8 @@ fun TransferScreen(
                 .then(if (tablet && stackTablet) Modifier.transferPlate().testTag("transfer.tablet.left") else Modifier)
                 .then(if (tablet) Modifier.padding(14.dp) else Modifier),
                 verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp)) {
-            if (!isTv) {
-                if (tablet) TransferMatteAction("Отправить файлы", Icons.Outlined.SwapHoriz,
+            if (tablet) {
+                TransferMatteAction("Отправить файлы", Icons.Outlined.SwapHoriz,
                     Modifier.fillMaxWidth(), "transfer.send.files", allowPhonePicker, primary = true) { requestPhonePicker = true }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -207,16 +207,20 @@ fun TransferScreen(
                         "transfer.add.device", available = hasCamera, onClick = ::scanRecipient)
                     TransferMatteAction("Мой QR", Icons.Outlined.QrCode2, Modifier.weight(1f),
                         "transfer.my.qr") { myQr = true }
-                    if (compact) TransferMatteAction("Дополнительно", Icons.Filled.MoreVert, Modifier.width(44.dp),
-                        "transfer.more", onlyIcon = true) { additional = true }
                 }
-                Spacer(Modifier.height(if (compact) 3.dp else 1.dp))
+                Spacer(Modifier.height(1.dp))
             }
             receiveStatus()
             TransferPeerPanel(
                 manager = manager, additionalOpen = additional, wideLayout = !compact,
                 externalUris = incomingShared, externalId = incomingShareId, onExternalConsumed = onSharedConsumed,
-                onAdditionalClose = { additional = false }, nativeQr = nativeQr,
+                onAdditionalClose = { additional = false },
+                onAdditionalDismiss = {
+                    additional = false
+                    if (entryMode == TransferEntryMode.OPTIONS) nav.back()
+                },
+                additionalTitle = if (entryMode == TransferEntryMode.OPTIONS) "Параметры передачи" else "Дополнительно",
+                nativeQr = nativeQr,
                 onNativeQrConsumed = { nativeQr = null }, scan = if (hasCamera) ::scanRecipient else null,
                 actions = { canChoose, submit ->
                     val capture: (List<Uri>, Boolean) -> Unit = { uris, fromPicker ->
@@ -305,7 +309,7 @@ fun TransferScreen(
                         close = { localPicker = false }, openProvider = { chooseProvider(null) })
                     LaunchedEffect(entryMode, canChoose) {
                         if (!entryHandled && entryMode != null) {
-                            if (entryMode == TransferEntryMode.RECEIVE) {
+                            if (entryMode != TransferEntryMode.SEND) {
                                 entryHandled = true
                             } else if (canChoose && incomingShared.isEmpty()) {
                                 entryHandled = true
@@ -379,9 +383,10 @@ fun TransferScreen(
                 TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
             }
         }
-        if (compact) TransferMatteAction("Отправить файлы", Icons.Outlined.SwapHoriz,
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            "transfer.send.files", allowPhonePicker, primary = true) { requestPhonePicker = true }
+        if (compact) TransferPhoneActionDock(
+            canScan = hasCamera, canSend = allowPhonePicker,
+            scan = ::scanRecipient, myQr = { myQr = true }, send = { requestPhonePicker = true },
+        )
     }
     if (!isTv && myQr) AlertDialog(
         onDismissRequest = { myQr = false },

@@ -1,4 +1,8 @@
 package io.personal.filemanager.ui.transfer
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import io.personal.filemanager.data.transfer.probeTrustedEndpoints
 import io.personal.filemanager.data.transfer.deviceStatusProbeTargets
 import io.personal.filemanager.data.transfer.findTrustedEndpoint
@@ -666,7 +670,7 @@ internal fun TransferPeerPanel(
     var dismissPending by remember { mutableStateOf<TransferQueue?>(null) }
     val selectedPin = if (connected) normalizeTransferPin(currentPeer?.pin) else null
     val rows = transferDeviceRows(knownPins, verifiedNearby, observed, selectedPin?.takeIf { it in knownPins.values }, connectedName)
-    var offlineExpanded by rememberSaveable { mutableStateOf(false) }
+    var offlineExpanded by rememberSaveable { mutableStateOf(isTv) }
     val offlineRows = rows.filter { it.endpoint == null && !it.selected }
     val displayedRows = transferVisibleRows(rows, offlineExpanded)
     val choosingRecipient = externalUris.isNotEmpty() || (own.shared > 0 && session.hasSendConsent(manager.selectedFiles()))
@@ -677,7 +681,7 @@ internal fun TransferPeerPanel(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (isTv) Arrangement.spacedBy(12.dp) else Arrangement.Start) {
                 Text("Устройства", (if (isTv) Modifier else Modifier.weight(1f)).semantics { heading() },
-                    style = MaterialTheme.typography.titleMedium)
+                    style = if (isTv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
                 Text("${if (isTv) rows.size else rows.size + unknownNearby.size}", style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -686,8 +690,10 @@ internal fun TransferPeerPanel(
             else if (displayedRows.isEmpty() && (isTv || unknownNearby.isEmpty())) Text("Нет доступных устройств",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (displayedRows.isNotEmpty()) {
-                Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
-                    .padding(horizontal = 6.dp, vertical = 3.dp)) {
+                Column(Modifier.fillMaxWidth().then(if (isTv) Modifier else
+                    Modifier.nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)),
+                    verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 0.dp)) {
                     displayedRows.forEachIndexed { index, row ->
                         val (pin, name, endpoint, selected) = row
                         key(pin) {
@@ -716,39 +722,49 @@ internal fun TransferPeerPanel(
                                 unseen -> "Статус неизвестен"
                                 else -> "Не в сети"
                             }
-                            Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
+                            Row(Modifier.fillMaxWidth().then(if (isTv)
+                                    Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .86f), rowShape)
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .52f), rowShape)
+                                    else Modifier)
+                                .tvRemoteFocus(rowShape)
+                                .then(if (isTv) Modifier.clip(rowShape) else Modifier)
                                 .semantics { this.selected = selected }
                                 .testTag("transfer-device-$pin")
-                                .heightIn(min = if (wideLayout) 52.dp else 48.dp)
+                                .heightIn(min = if (isTv) 46.dp else if (wideLayout) 52.dp else 48.dp)
                                 .clickable(enabled = mayClick, role = Role.Button) {
                                     selectPeer(name, endpoint, pin, automaticKnown = true, externalTap = true)
                                 }
-                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                                .padding(horizontal = 8.dp, vertical = if (isTv) 5.dp else 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp), tint = statusTint)
+                                Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp),
+                                    tint = if (isTv) MaterialTheme.colorScheme.onSurfaceVariant else statusTint)
                                 if (!isTv) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyMedium)
                                     Text(stateLabel, maxLines = 1, color = statusTint, style = MaterialTheme.typography.labelMedium)
-                                } else Column(Modifier.weight(1f)) {
-                                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                } else Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyLarge)
+                                    Box(Modifier.size(7.dp).background(statusTint, CircleShape))
                                     Text(if (selected) "Выбрано · $stateLabel" else stateLabel,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.labelMedium, color = statusTint)
                                 }
                                 if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = "Выбранное устройство",
                                     tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
                             }
-                            if (index < displayedRows.size - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
+                            if (!isTv && index < displayedRows.size - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
                         }
                     }
                 }
             }
             if (offlineRows.isNotEmpty()) {
                 TextButton(onClick = { offlineExpanded = !offlineExpanded },
-                    modifier = Modifier.fillMaxWidth().tvRemoteFocus().testTag("transfer.devices.offline")) {
+                    modifier = Modifier.fillMaxWidth().then(if (isTv) Modifier.height(38.dp) else Modifier)
+                        .tvRemoteFocus().testTag("transfer.devices.offline")) {
                     Text(if (offlineExpanded) "Свернуть недоступные" else "Недоступные (${offlineRows.size})",
                         Modifier.weight(1f))
                     Icon(if (offlineExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,

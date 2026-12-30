@@ -1,5 +1,8 @@
 package io.personal.filemanager.ui.transfer
 
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.border
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -306,7 +309,8 @@ private fun HistorySection(
     Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth().then(if (isTv) Modifier.height(38.dp) else Modifier),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text(label, Modifier.weight(1f),
+                style = if (isTv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
             headerActions()
             if (select == null && count > 3) TextButton(onClick = toggle, modifier = Modifier.tvRemoteFocus().testTag(tag + ".all")) {
                 Text(if (expanded) "Свернуть" else "Все ($count)")
@@ -370,7 +374,7 @@ private fun TvReceivedHistoryRail(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = if (maxWidth >= 850.dp) 5 else if (maxWidth >= 650.dp) 4 else 3
         val cardWidth = (maxWidth - 8.dp - 12.dp * (columns - 1)) / columns
-        val previewHeight = minOf(84.dp, LocalConfiguration.current.screenHeightDp.dp * .125f)
+        val previewHeight = minOf(92.dp, LocalConfiguration.current.screenHeightDp.dp * .156f)
         LazyRow(
             modifier = Modifier.fillMaxWidth().focusGroup().testTag("$tag.rail"),
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
@@ -387,7 +391,8 @@ private fun TvReceivedHistoryRail(
                     Modifier.width(cardWidth)
                         .background(
                             if (marked) MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .46f), shape)
+                            else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .84f), shape)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .60f), shape)
                         .onFocusChanged { focused = it.isFocused }
                         .tvRemoteFocus(shape)
                         // Keep the custom rounded D-pad outline, but clip the default interaction fill.
@@ -396,7 +401,7 @@ private fun TvReceivedHistoryRail(
                         .combinedClickable(role = Role.Button, onClick = { open(record) }, onLongClick = onLong)
                          .semantics { this.selected = marked }
                         .testTag("transfer.history.received.$id")
-                        .padding(4.dp),
+                        .padding(5.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     val oldTag = source?.file?.let { "transfer.received." + it.path }
@@ -439,7 +444,8 @@ private fun TvReceivedHistoryList(
             val onLong = select?.let { action -> { action(record) } }
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .background(if (marked) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .46f), shape)
+                    else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .76f), shape)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f), shape)
                 .onFocusChanged { focused = it.isFocused }
                 .tvRemoteFocus(shape)
                 .clip(shape)
@@ -502,6 +508,10 @@ private fun HistoryThumbnail(record: TransferHistory.Entry, source: HistorySourc
             AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.Crop,
                 onSuccess = { loaded = true }, onError = { loaded = false },
                 modifier = Modifier.fillMaxSize().then(if(loaded) Modifier.testTag(tag) else Modifier))
+            if (wide && kind == FileKind.VIDEO && loaded) {
+                Icon(Icons.Filled.PlayCircle, contentDescription = null,
+                    tint = androidx.compose.ui.graphics.Color.White.copy(alpha = .94f), modifier = Modifier.size(32.dp))
+            }
         } else if (source.uri != null) {
             val bitmap by produceState<ImageBitmap?>(null, source.uri, record.time) {
                 value = withContext(Dispatchers.IO) {
@@ -520,6 +530,10 @@ private fun HistoryThumbnail(record: TransferHistory.Entry, source: HistorySourc
                 }
             }
             bitmap?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().testTag(tag)) }
+            if (wide && kind == FileKind.VIDEO && bitmap != null) {
+                Icon(Icons.Filled.PlayCircle, contentDescription = null,
+                    tint = androidx.compose.ui.graphics.Color.White.copy(alpha = .94f), modifier = Modifier.size(32.dp))
+            }
         }
     }
 }

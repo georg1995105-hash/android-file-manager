@@ -1,4 +1,5 @@
 package io.personal.filemanager.ui.transfer
+import androidx.compose.foundation.border
 import android.os.Build
 
 import io.personal.filemanager.ui.components.tvRemoteFocus
@@ -138,7 +139,7 @@ fun TransferScreen(
             dismissButton = { TextButton(onClick = { browserOffer = null }) { Text("Отмена") } })
     }
     val compact = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
-    val tvFooterHeight = minOf(216.dp, LocalConfiguration.current.screenHeightDp.dp / 3)
+    val tvFooterHeight = minOf(240.dp, LocalConfiguration.current.screenHeightDp.dp * .355f)
     val window = LocalConfiguration.current
     val stackTablet = !isTv && !compact && (window.screenWidthDp < 840 || window.screenWidthDp <= window.screenHeightDp)
     var requestPhonePicker by remember { mutableStateOf(false) }
@@ -168,56 +169,16 @@ fun TransferScreen(
         Modifier.fillMaxSize().statusBarsPadding().testTag("transfer.screen"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (isTv) {
-            // Fixed header never scrolls behind the TV dock. A real listener
-            // status is separate from the verified remote-device count.
-            Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp)
-                .heightIn(min = 44.dp).testTag("transfer.tv.header"),
-                verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.weight(1f))
-                val ready = state.running && state.addresses.isNotEmpty()
-                val unavailable = state.running && state.addresses.isEmpty() && state.browserAddresses.isEmpty() ||
-                    !state.running && state.message.startsWith("Не удалось запустить")
-                val status = when {
-                    ready -> "В сети"
-                    unavailable -> "Не в сети"
-                    state.running && state.browserAddresses.isNotEmpty() -> "Приём по QR"
-                    else -> "Ожидание подключения"
-                }
-                val statusTint = when {
-                    ready -> Color(0xFF80D6A4)
-                    unavailable -> Color(0xFFF19A98)
-                    else -> AppColors.TextSecondary
-                }
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("transfer.own.availability")) {
-                    Box(Modifier.size(8.dp).background(statusTint, CircleShape))
-                    Text(status, style = MaterialTheme.typography.labelLarge, color = statusTint,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.width(10.dp))
-                // No M3 focused fill or rectangular outline around the round
-                // control. Padding gives a full closed focus stroke.
-                Box(Modifier.padding(2.dp).size(42.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
-                    .tvRemoteFocus(CircleShape).testTag("transfer.more")
-                    .clickable(role = Role.Button) { additional = true },
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Дополнительно",
-                        tint = AppColors.TextPrimary)
-                }
-            }
-        }
         // A wide tablet should use the room available in this tab, not a narrow centered strip.
         val transferMaxWidth = if (!isTv && !compact && !stackTablet && window.screenWidthDp >= 1280)
             (window.screenWidthDp.dp - 64.dp).coerceAtMost(1920.dp) else 1020.dp
         Row(Modifier.widthIn(max = transferMaxWidth).fillMaxWidth().weight(1f)
-            .then(if (isTv) Modifier.testTag("transfer.tv.connections") else Modifier)) {
+            .then(if (isTv) Modifier.testTag("transfer.tv.connections").padding(horizontal = 22.dp, vertical = 8.dp) else Modifier),
+            horizontalArrangement = if (isTv) Arrangement.spacedBy(12.dp) else Arrangement.Start) {
         Column(Modifier.weight(if (isTv) .45f else if (!compact && !stackTablet) .37f else 1f)
+            .then(if (isTv) Modifier.fillMaxHeight().transferTvPanelSurface().testTag("transfer.tv.devices.panel") else Modifier)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (isTv) 8.dp else 10.dp),
+            .padding(horizontal = if (isTv || compact) 14.dp else 20.dp, vertical = if (isTv) 12.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!isTv) {
                 Row(Modifier.fillMaxWidth().testTag("transfer.phone.header"),
@@ -389,10 +350,12 @@ fun TransferScreen(
             if (stackTablet) TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
             // Phone is for sending/receiving, not duplicating the file browser.
         }
-        if (isTv) Column(Modifier.weight(.55f).fillMaxHeight().padding(end = 20.dp, top = 2.dp, bottom = 2.dp)
-            .testTag("transfer.tv.qr.panel"),
+        if (isTv) Column(Modifier.weight(.55f).fillMaxHeight().transferTvPanelSurface()
+            .testTag("transfer.tv.qr.panel").padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            TransferPairingPanel(manager, state, true, ::startListener)
+            TransferPairingPanel(manager, state, true, ::startListener) {
+                TransferTvAvailability(state, onMore = { additional = true })
+            }
         } else if (!compact && !stackTablet) {
             Column(Modifier.weight(.63f).fillMaxHeight().verticalScroll(rememberScrollState())
                 .padding(start = 4.dp, end = 20.dp, top = 10.dp, bottom = 10.dp)) {
@@ -403,10 +366,8 @@ fun TransferScreen(
         if (isTv) {
             // Fixed-height, full-width history rail: receipt count never moves or resizes the QR.
             Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth().height(tvFooterHeight)
-                .padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
+                .padding(start = 22.dp, end = 22.dp, bottom = 8.dp)
                 .testTag("transfer.tv.received")) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .58f))
-                Spacer(Modifier.height(5.dp))
                 TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
             }
         }
@@ -423,12 +384,59 @@ fun TransferScreen(
     if (pickReceiveFolder) FolderDialog(manager.history) { pickReceiveFolder = false }
 }
 
+/** TV-only matte panels match the approved layout; no additional wrapping of the handheld screen. */
+@Composable
+private fun Modifier.transferTvPanelSurface(): Modifier {
+    val shape = RoundedCornerShape(14.dp)
+    return this.background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .72f), shape)
+        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .60f), shape)
+        .clip(shape)
+}
+
+/** The receiver's actual availability, now inside the QR panel rather than consuming a separate strip. */
+@Composable
+private fun TransferTvAvailability(state: TransferManager.State, onMore: () -> Unit) {
+    val ready = state.running && state.addresses.isNotEmpty()
+    val unavailable = state.running && state.addresses.isEmpty() && state.browserAddresses.isEmpty() ||
+        !state.running && state.message.startsWith("Не удалось запустить")
+    val status = when {
+        ready -> "В сети"
+        unavailable -> "Не в сети"
+        state.running && state.browserAddresses.isNotEmpty() -> "Приём по QR"
+        else -> "Ожидание подключения"
+    }
+    val tint = when {
+        ready -> Color(0xFF80D6A4)
+        unavailable -> Color(0xFFF19A98)
+        else -> AppColors.TextSecondary
+    }
+    Row(Modifier.fillMaxWidth().testTag("transfer.tv.header"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.weight(1f).testTag("transfer.own.availability"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(8.dp).background(tint, CircleShape))
+            Text(status, style = MaterialTheme.typography.labelLarge, color = tint,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.size(38.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
+            .tvRemoteFocus(CircleShape).clip(CircleShape).testTag("transfer.more")
+            .clickable(role = Role.Button, onClick = onMore),
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "Дополнительно", tint = AppColors.TextPrimary)
+        }
+    }
+}
+
 @Composable
 private fun TransferPairingPanel(
     manager: TransferManager,
     state: TransferManager.State,
     isTv: Boolean,
     retry: () -> Unit,
+    tvControls: (@Composable () -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val pairingCode by manager.access.displayedPairingCode.collectAsStateWithLifecycle()
@@ -455,10 +463,13 @@ private fun TransferPairingPanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (isTv && !(qrPayload != null && (state.addresses.isEmpty() || pairingCode != null))) {
+            tvControls?.invoke()
+        }
         when {
             qrPayload != null && (state.addresses.isEmpty() || pairingCode != null) ->
                 key(state.browserAddresses.firstOrNull(), state.addresses.firstOrNull(), state.fingerprint) {
-                    TransferQr(qrPayload, isTv)
+                    TransferQr(qrPayload, isTv, tvControls)
                 }
             state.message.startsWith("Не удалось запустить") || state.message == "Передача выключена" ->
                 TextButton(onClick = retry, modifier = Modifier.tvRemoteFocus()) { Text("Показать QR") }
@@ -541,7 +552,7 @@ private fun TransferSecurityContent(fingerprint: String) {
 }
  
 @Composable
-private fun TransferQr(address: String, isTv: Boolean) {
+private fun TransferQr(address: String, isTv: Boolean, tvControls: (@Composable () -> Unit)? = null) {
     // The parent keys the receiver's actual endpoints and certificate. Keep the last complete
     // image only during rotation on that same receiver. A cancelled encode cannot publish.
     run {
@@ -561,7 +572,7 @@ private fun TransferQr(address: String, isTv: Boolean) {
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val height = LocalConfiguration.current.screenHeightDp.dp
-            val qrLimit = if (isTv) minOf(280.dp, height * .43f) else minOf(320.dp, height * .48f)
+            val qrLimit = if (isTv) minOf(250.dp, height * .46f) else minOf(320.dp, height * .48f)
             val qrSize = if (isTv) minOf(qrLimit, maxWidth * .72f, maxHeight)
                 else minOf(qrLimit, maxWidth * .94f)
             val code: @Composable () -> Unit = {
@@ -594,7 +605,11 @@ private fun TransferQr(address: String, isTv: Boolean) {
             if (isTv) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.weight(1f).align(Alignment.Top).padding(end = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tvControls?.invoke()
+                        Spacer(Modifier.height(5.dp))
+                        Text("Подключение", style = MaterialTheme.typography.titleLarge)
                         caption()
                         qrFailure()
                     }

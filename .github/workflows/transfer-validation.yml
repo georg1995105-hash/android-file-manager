@@ -1,114 +1,61 @@
-name: transfer acceptance
+name: Files .38 residual same-install admission
 on:
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: transfer-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
-  build:
+  signed-upgrade:
+    name: Official .37 to .38 same-install and retained data
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Restore original test identity
-        env:
-          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
-        run: bash tools/restore_debug_keystore.sh
-      - name: Compile tests, unit checks, installable debug artifacts
-        run: |
-          bash tools/transfer-tests/run.sh
-          node tools/transfer-tests/hash-check.js
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
-          bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: Build with original release identity
-        env:
-          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
-          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
-          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
-          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
-        run: bash tools/build_signed_release.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: transfer-apks
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            dist/
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: transfer-unit-reports
-          path: app/build/reports/tests/
-  devices:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: phone
-            api: 35
-            target: google_apis
-            arch: x86_64
-            profile: pixel_7
-          - name: tablet
-            api: 35
-            target: google_apis
-            arch: x86_64
-            profile: pixel_7
-          - name: tv
-            api: 30
-            target: android-tv
-            arch: x86
-            profile: tv_1080p
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: transfer-apks
-          path: artifacts
-      - name: Fetch verified synthetic test video
+          ref: 345dee73ce8d253e088d5746dd9b49a02f67ce11
+          persist-credentials: false
+      - name: Verify completed product/UI gates and both immutable owner APKs
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           set -euo pipefail
-          gh api repos/${GITHUB_REPOSITORY}/actions/artifacts/18191529550/zip > "$RUNNER_TEMP/files-video.zip"
-          printf '%s  %s\n' 96419224cf72b49a9bba3b0b55d29138ff03ccb9d83a27ee9f17be204b043bfb "$RUNNER_TEMP/files-video.zip" | sha256sum --strict -c -
-          unzip -p "$RUNNER_TEMP/files-video.zip" history-green.mp4 > "$RUNNER_TEMP/history-green.mp4"
-          printf '%s  %s\n' edc549bb8711b65fd4ed349a18d3c2c97bedd557611fdec63cd5504cca6f0f15 "$RUNNER_TEMP/history-green.mp4" | sha256sum --strict -c -
+          for j in 163261938780 163263465730 163263465742 163265047502; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$j" | jq -e '.run_id==52749303322 and .head_sha=="0ccbb7f2a09236997dbedb35eabe96407b6a8cbc" and .conclusion=="success"'
+          done
+          mkdir -p dist signed-proof
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18228486687" | jq -e '.expired==false and .workflow_run.id==52719236309 and .workflow_run.head_sha=="404b2ac7a494037e095ccdc85efc29aba66e6e65" and .digest=="sha256:a40ee755219044fc3a1169fd6d0e16985170bdb9d9d486f36d33e22f88a266c8"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18228486687/zip" > "$RUNNER_TEMP/prev.zip"
+          printf '%s  %s\n' a40ee755219044fc3a1169fd6d0e16985170bdb9d9d486f36d33e22f88a266c8 "$RUNNER_TEMP/prev.zip" | sha256sum --strict -c -
+          unzip -p "$RUNNER_TEMP/prev.zip" dist/RELEASE_IDENTITY.json > "$RUNNER_TEMP/prev-id.json"
+          jq -e 'length==1 and .[0].version_code==85 and .[0].package=="io.personal.filemanager" and .[0].certificate_sha256=="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7" and .[0].sha256=="f94c5bb3da04dc4b16343a48871329f7ae62c1822cd1af2f4bf12b3c1a24c0e7" and .[0].signature_verified==true' "$RUNNER_TEMP/prev-id.json"
+          old_file="$(jq -er '.[0].file' "$RUNNER_TEMP/prev-id.json")"
+          unzip -p "$RUNNER_TEMP/prev.zip" "dist/$old_file" > "$RUNNER_TEMP/Files-v85.apk"
+          printf '%s  %s\n' f94c5bb3da04dc4b16343a48871329f7ae62c1822cd1af2f4bf12b3c1a24c0e7 "$RUNNER_TEMP/Files-v85.apk" | sha256sum --strict -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18238994652" | jq -e '.expired==false and .workflow_run.id==52747639897 and .workflow_run.head_sha=="345dee73ce8d253e088d5746dd9b49a02f67ce11" and .digest=="sha256:e516416d928ad5d9aa964d263a904f8bd3c1d615c123fd930e1ddc6a64d1ceb0"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18238994652/zip" > "$RUNNER_TEMP/next.zip"
+          printf '%s  %s\n' e516416d928ad5d9aa964d263a904f8bd3c1d615c123fd930e1ddc6a64d1ceb0 "$RUNNER_TEMP/next.zip" | sha256sum --strict -c -
+          unzip -q "$RUNNER_TEMP/next.zip" -d dist
+          jq -e 'length==1 and .[0].version_code==86 and .[0].package=="io.personal.filemanager" and .[0].certificate_sha256=="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7" and .[0].signature_verified==true and .[0].debuggable==false' dist/RELEASE_IDENTITY.json
+          (cd dist && printf '%s  %s\n' "$(jq -er '.[0].sha256' RELEASE_IDENTITY.json)" "$(jq -er '.[0].file' RELEASE_IDENTITY.json)" | sha256sum --strict -c -)
+          jq '.[0] | {package,version_name,version_code,sha256,certificate_sha256,debuggable}' dist/RELEASE_IDENTITY.json
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
-        env:
-          TRANSFER_LAYOUT: ${{ matrix.name }}
         with:
-          api-level: ${{ matrix.api }}
-          target: ${{ matrix.target }}
-          arch: ${{ matrix.arch }}
-          profile: ${{ matrix.profile }}
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          emulator-boot-timeout: 850
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: bash tools/transfer-tests/device.sh
+          script: python3 tools/release_upgrade.py --previous "$RUNNER_TEMP/Files-v85.apk" --next "dist/$(jq -er '.[0].file' dist/RELEASE_IDENTITY.json)" --certificate-file tools/release-signing.sha256 --report signed-proof/RELEASE_UPGRADE.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transfer-${{ matrix.name }}-evidence
-          path: |
-            transfer-instrumentation.log
-            transfer-logcat.txt
-            transfer-screen.png
+          name: Files-v86-official-upgrade-proof
+          path: signed-proof/
+          retention-days: 7

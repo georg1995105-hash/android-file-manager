@@ -22,10 +22,19 @@ class TransferUiTest {
         rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("hub-tab-TRANSFER").performSemanticsAction(SemanticsActions.RequestFocus)
         rule.onNodeWithTag("hub-tab-TRANSFER").performKeyInput { pressKey(Key.DirectionCenter) }
+        val isTv = rule.activity.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        if (!isTv) {
+            rule.onNodeWithContentDescription("QR подключения").assertDoesNotExist()
+            rule.onNodeWithTag("transfer.more").performSemanticsAction(SemanticsActions.RequestFocus)
+            rule.onNodeWithTag("transfer.more").performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.waitUntil(15_000) { rule.onAllNodesWithText("Мой QR-код").fetchSemanticsNodes().isNotEmpty() }
+            rule.remoteCenter("Мой QR-код")
+        }
         rule.waitUntil(15_000) {
             rule.onAllNodesWithContentDescription("QR подключения").fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithContentDescription("QR подключения").assertIsDisplayed()
+        if (!isTv) rule.remoteCenter("Закрыть")
         rule.onNodeWithTag("transfer.mode.receive").assertDoesNotExist()
         rule.onNodeWithTag("transfer.mode.send").assertDoesNotExist()
     }
@@ -50,8 +59,11 @@ class TransferUiTest {
         rule.waitUntil(20000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("hub-tab-TRANSFER").performSemanticsAction(SemanticsActions.RequestFocus)
         rule.onNodeWithTag("hub-tab-TRANSFER").performKeyInput { pressKey(Key.DirectionCenter) }
-        rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("QR подключения").fetchSemanticsNodes().isNotEmpty() }
+        val isTv = rule.activity.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        if (isTv) rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("QR подключения").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(15000) { manager.state.value.browserAddresses.isNotEmpty() }
         val address = java.net.URI(manager.state.value.browserAddresses.first())
+        val receivedPaths = mutableMapOf<String, java.io.File>()
         fun request(method: String, path: String, body: ByteArray = byteArrayOf(),
                     headers: Map<String,String> = emptyMap()): String {
             return java.net.Socket().use { socket ->
@@ -82,37 +94,65 @@ class TransferUiTest {
                 val uploaded=org.json.JSONObject(request("PUT","/upload/$id",data,auth+("X-Offset" to "0")))
                 assertEquals(data.size.toLong(),uploaded.getLong("offset"))
                 request("POST","/upload/$id",headers=auth)
-                val output=java.io.File(manager.receivedDirectory,name)
+                rule.waitUntil(15_000) { manager.history.entries.value.any { it.received && it.name == name } }
+                val entry = manager.history.entries.value.first { it.received && it.name == name }
+                val output = java.io.File(entry.path)
+                assertTrue(output.canonicalFile.toPath().startsWith(manager.receivedDirectory.canonicalFile.toPath()))
                 assertArrayEquals(data,output.readBytes())
+                receivedPaths[name] = output
             }
             fun recordTag(path: String): String {
                 val entry = manager.history.entries.value.first { it.received && it.path == path }
                 return "transfer.history.received." + entry.time + "." + entry.path
             }
-            val first = java.io.File(manager.receivedDirectory,payloads.first().first)
-            rule.onNodeWithTag(recordTag(first.canonicalPath)).assertDoesNotExist()
-            payloads.drop(1).forEach { (name,_) ->
-                rule.onNodeWithTag(recordTag(java.io.File(manager.receivedDirectory,name).canonicalPath)).assertExists()
+            // All four real received files must have visible, scrollable rows without an expand action.
+            for ((name, _) in payloads) {
+                val row = rule.onNodeWithTag(recordTag(requireNotNull(receivedPaths[name]).path))
+                row.assertExists()
+                row.performScrollTo().assertIsDisplayed()
             }
-            val more=rule.onNodeWithTag("transfer.received.all")
-            more.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
-            more.performKeyInput { pressKey(Key.DirectionCenter) }
-            val older=rule.onNodeWithTag(recordTag(first.canonicalPath))
-            if (!older.isDisplayed()) older.performScrollTo()
-            older.assertIsDisplayed()
-            more.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
-            more.performKeyInput { pressKey(Key.DirectionCenter) }
-            val last=java.io.File(manager.receivedDirectory,payloads.last().first)
-            val card=rule.onNodeWithTag(recordTag(last.canonicalPath))
+            rule.onNodeWithTag("transfer.received.all").assertDoesNotExist()
+            val last=requireNotNull(receivedPaths[payloads.last().first])
+            val card=rule.onNodeWithTag(recordTag(last.path))
             card.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
             card.performKeyInput { pressKey(Key.DirectionCenter) }
             rule.onNodeWithTag("tv-media-surface").assertExists()
             rule.back()
-            rule.onNodeWithTag(recordTag(last.canonicalPath)).assertExists()
+            rule.onNodeWithTag(recordTag(last.path)).assertExists()
+
+            // Exercise the new selection and deletion using a verified receive fixture.
+            val safe = java.io.File(rule.activity.cacheDir.canonicalFile, "$prefix-delete.bin")
+            val safeBytes = byteArrayOf(21, 22, 23)
+            safe.writeBytes(safeBytes)
+            val safeHash = java.security.MessageDigest.getInstance("SHA-256").digest(safeBytes)
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            receivedPaths[safe.name] = safe
+            manager.history.received(safe, safe.length(), safeHash, "Delete fixture")
+            val safeTag = recordTag(safe.path)
+            rule.waitUntil(15_000) { rule.onAllNodesWithTag(safeTag).fetchSemanticsNodes().isNotEmpty() }
+            val safeRow = rule.onNodeWithTag(safeTag).performScrollTo()
+            if (isTv) {
+                safeRow.performSemanticsAction(SemanticsActions.RequestFocus)
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+                    .executeShellCommand("input keyevent --longpress 23").use { fd ->
+                        java.io.FileInputStream(fd.fileDescriptor).readBytes()
+                    }
+            } else {
+                safeRow.performTouchInput { longClick() }
+            }
+            rule.waitUntil(10_000) { rule.onAllNodesWithTag("transfer.received.delete").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithText("Выбрано: 1").assertExists()
+            rule.onNodeWithTag("transfer.received.delete").performScrollTo()
+                .performSemanticsAction(SemanticsActions.RequestFocus)
+            rule.onNodeWithTag("transfer.received.delete").performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.onNodeWithTag("transfer.received.delete.confirm").performSemanticsAction(SemanticsActions.RequestFocus)
+            rule.onNodeWithTag("transfer.received.delete.confirm").performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.waitUntil(15_000) { !safe.exists() && manager.history.entries.value.none { it.path == safe.path } }
+            rule.onNodeWithTag(safeTag).assertDoesNotExist()
         } finally {
             app.stopService(Intent(app, io.personal.filemanager.data.transfer.TransferService::class.java))
             manager.stop()
-            payloads.forEach { java.io.File(manager.receivedDirectory,it.first).delete() }
+            receivedPaths.values.forEach { it.delete() }
         }
     }
 

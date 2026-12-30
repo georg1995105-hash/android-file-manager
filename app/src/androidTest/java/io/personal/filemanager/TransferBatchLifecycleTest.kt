@@ -130,7 +130,7 @@ class TransferBatchLifecycleTest {
             val source = File(root, "fixture.bin").apply { writeBytes(ByteArray(65537) { (it % 251).toByte() }) }
             val hash = fileHashes(source).first
             val target = File(root, "destination").apply { mkdirs() }
-            val destination = File(target, source.name)
+            val committedFile = java.util.concurrent.atomic.AtomicReference<File?>()
             val receiver = IncomingTransfer(File(root, ".staging").toPath(), target.toPath(), source.name,
                 source.length(), hash, source.length())
             val key = "a".repeat(64)
@@ -175,7 +175,7 @@ class TransferBatchLifecycleTest {
                                 // the marker was actually readable before commit.
                                 val restored = TransferQueue.load(context, session)
                                 marker.set(restored?.uncertain?.singleOrNull()?.hash == hash && restored?.pending?.isEmpty() == true)
-                                receiver.finish()
+                                committedFile.set(receiver.finish().toFile())
                                 commits.incrementAndGet()
                             }
                         }
@@ -210,14 +210,18 @@ class TransferBatchLifecycleTest {
                     assertEquals(0, commits.get())
                     assertEquals(1, queue.pending.size)
                     assertTrue(queue.uncertain.isEmpty())
-                    assertFalse(destination.exists())
+                    assertNull(committedFile.get())
+                    assertTrue(target.walkTopDown().none { it.isFile })
                 } else {
                     withTimeout(90000) { queue.send(manager, client) }
                     assertEquals(1, commits.get())
                     assertTrue(marker.get())
                     assertTrue(queue.pending.isEmpty())
                     assertEquals(0, manager.state.value.shared)
-                    assertArrayEquals(source.readBytes(), destination.readBytes())
+                    val committed = requireNotNull(committedFile.get())
+                    assertTrue(committed.canonicalFile.toPath().startsWith(target.canonicalFile.toPath()))
+                    assertEquals(source.name, committed.name)
+                    assertArrayEquals(source.readBytes(), committed.readBytes())
                     assertEquals(0, deletes.get())
                     if (mode == "reconciled") {
                         assertEquals(1, queue.confirmedCount)

@@ -219,7 +219,7 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
                 scope.launch {
                     val failed = withContext(Dispatchers.IO) { history.deleteReceived(doomed) }
                     revision++
-                    if (failed > 0) FileActions.toast(context, "Не удалось удалить: $failed")
+                    if (failed > 0) FileActions.toast(context, "Не удалось безопасно удалить: $failed. Проверьте файлы в Хранилище.")
                 }
             }, modifier = Modifier.tvRemoteFocus().testTag("transfer.received.delete.confirm")) { Text("Удалить") }
         },

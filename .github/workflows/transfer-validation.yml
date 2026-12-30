@@ -1,11 +1,11 @@
-name: transfer acceptance
+name: Files .38 final tablet and TV plus gated manual signing
 on:
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: transfer-${{ github.ref }}
+  group: files-v86-integrated-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:
@@ -18,36 +18,34 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Admit canonical unit and debug build from exact product
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52747639897" > "$RUNNER_TEMP/upstream-run.json"
+          jq -e '.head_sha=="345dee73ce8d253e088d5746dd9b49a02f67ce11" and .head_branch=="fix/files-v86-transfer-final-layout-20261230" and .event=="push" and .path==".github/workflows/android.yml" and .conclusion=="success"' "$RUNNER_TEMP/upstream-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/163256311921" > "$RUNNER_TEMP/upstream-job.json"
+          jq -e '.run_id==52747639897 and .head_sha=="345dee73ce8d253e088d5746dd9b49a02f67ce11" and .conclusion=="success" and any(.steps[]; .name=="Unit tests and debug APK" and .conclusion=="success") and any(.steps[]; .name=="Upload signed APK artifact" and .conclusion=="success")' "$RUNNER_TEMP/upstream-job.json"
       - name: Restore original test identity
         env:
           PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
         run: bash tools/restore_debug_keystore.sh
-      - name: Compile tests, unit checks, installable debug artifacts
+      - name: Build only missing native test APK pair; canonical unit gate already passed
         run: |
-          bash tools/transfer-tests/run.sh
-          node tools/transfer-tests/hash-check.js
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
           bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: Build with original release identity
-        env:
-          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
-          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
-          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
-          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
-        run: bash tools/build_signed_release.sh
+          mkdir -p v86-debug
+          cp app/build/outputs/apk/debug/app-universal-debug.apk v86-debug/app.apk
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk v86-debug/test.apk
+          sha256sum v86-debug/*.apk > v86-debug/sha256.txt
+          git cat-file -p HEAD | sed -n 's/^parent //p' > v86-debug/product.sha
+          grep -Fxq '345dee73ce8d253e088d5746dd9b49a02f67ce11' v86-debug/product.sha
       - uses: actions/upload-artifact@v4
         with:
-          name: transfer-apks
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            dist/
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: transfer-unit-reports
-          path: app/build/reports/tests/
+          name: v86-integration-debug
+          path: v86-debug/
+          retention-days: 3
   devices:
     needs: build
     runs-on: ubuntu-latest
@@ -56,11 +54,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: phone
-            api: 35
-            target: google_apis
-            arch: x86_64
-            profile: pixel_7
           - name: tablet
             api: 35
             target: google_apis
@@ -75,9 +68,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: transfer-apks
-          path: artifacts
-      - name: Fetch verified synthetic test video
+          name: v86-integration-debug
+          path: v86-debug
+
+      - name: Restore and verify identical debug APKs for all device jobs
+        shell: bash
+        run: |
+          sha256sum -c v86-debug/sha256.txt
+          mkdir -p app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug
+          cp v86-debug/app.apk app/build/outputs/apk/debug/app-universal-debug.apk
+          cp v86-debug/test.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: Fetch already verified synthetic video fixture
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -101,14 +102,92 @@ jobs:
           arch: ${{ matrix.arch }}
           profile: ${{ matrix.profile }}
           emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back ${{ matrix.name == 'tv' && 'none' || 'emulated' }}
           disable-animations: true
-          script: bash tools/transfer-tests/device.sh
+          script: bash tools/transfer-tests/v86-integrated-device.sh
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transfer-${{ matrix.name }}-evidence
+          name: v86-foreground-${{ matrix.name }}
           path: |
-            transfer-instrumentation.log
-            transfer-logcat.txt
-            transfer-screen.png
+            handheld-proof/
+            tv-layout-proof/*.png
+            tv-layout-proof/instrumentation.txt
+          retention-days: 3
+  signed-manual:
+    name: Official manual APK (no release, tag or OTA)
+    needs: devices
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 345dee73ce8d253e088d5746dd9b49a02f67ce11
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "345dee73ce8d253e088d5746dd9b49a02f67ce11"
+      - name: Admit exact previously signed output without a second signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18238994652" > "$RUNNER_TEMP/meta.json"
+          jq -e '.expired==false and .name=="personal-file-manager-0.13.38-vc86-345dee7" and .workflow_run.id==52747639897 and .workflow_run.head_sha=="345dee73ce8d253e088d5746dd9b49a02f67ce11" and .digest=="sha256:e516416d928ad5d9aa964d263a904f8bd3c1d615c123fd930e1ddc6a64d1ceb0"' "$RUNNER_TEMP/meta.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18238994652/zip" > "$RUNNER_TEMP/upstream-signed.zip"
+          printf '%s  %s\n' e516416d928ad5d9aa964d263a904f8bd3c1d615c123fd930e1ddc6a64d1ceb0 "$RUNNER_TEMP/upstream-signed.zip" | sha256sum --strict -c -
+          mkdir -p dist
+          unzip -q "$RUNNER_TEMP/upstream-signed.zip" -d dist
+      - name: Validate release identity and produce checksum
+        run: |
+          set -euo pipefail
+          jq -e 'length==1 and .[0].package=="io.personal.filemanager" and .[0].version_name=="0.13.38" and .[0].version_code==86 and .[0].signature_verified==true and .[0].debuggable==false and .[0].certificate_sha256=="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7"' dist/RELEASE_IDENTITY.json
+          apk="$(jq -er '.[0].file' dist/RELEASE_IDENTITY.json)"
+          (cd dist && printf '%s  %s\n' "$(jq -er '.[0].sha256' RELEASE_IDENTITY.json)" "$apk" | sha256sum -c -)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Files-v86-official-candidate
+          path: dist/
+          retention-days: 7
+  signed-upgrade:
+    name: Official .37 to .38 same-install and retained data
+    needs: signed-manual
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 345dee73ce8d253e088d5746dd9b49a02f67ce11
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Files-v86-official-candidate
+          path: dist
+      - name: Reuse the exact previous owner-signed .37 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/970714463" > "$RUNNER_TEMP/Files-v85.apk"
+          printf '%s  %s\n' f94c5bb3da04dc4b16343a48871329f7ae62c1822cd1af2f4bf12b3c1a24c0e7 "$RUNNER_TEMP/Files-v85.apk" | sha256sum -c -
+          mkdir -p signed-proof
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          emulator-boot-timeout: 850
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: python3 tools/release_upgrade.py --previous "$RUNNER_TEMP/Files-v85.apk" --next "dist/$(jq -er '.[0].file' dist/RELEASE_IDENTITY.json)" --certificate-file tools/release-signing.sha256 --report signed-proof/RELEASE_UPGRADE.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Files-v86-official-upgrade-proof
+          path: signed-proof/
+          retention-days: 7

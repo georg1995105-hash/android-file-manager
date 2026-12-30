@@ -1,14 +1,14 @@
-name: transfer acceptance
+name: Files TV layout v86 capture and D-pad proof
 on:
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: transfer-${{ github.ref }}
+  group: files-v86-tv-proof-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  build:
+  tv:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -18,66 +18,19 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Restore original test identity
+      - name: Restore original debug identity
         env:
           PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
         run: bash tools/restore_debug_keystore.sh
-      - name: Compile tests, unit checks, installable debug artifacts
+      - name: Compile exact product candidate and scoped TV instrumentation
         run: |
-          bash tools/transfer-tests/run.sh
-          node tools/transfer-tests/hash-check.js
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+          set -euo pipefail
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
           bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: Build with original release identity
-        env:
-          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
-          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
-          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
-          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
-        run: bash tools/build_signed_release.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: transfer-apks
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            dist/
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: transfer-unit-reports
-          path: app/build/reports/tests/
-  devices:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: phone
-            api: 35
-            target: google_apis
-            arch: x86_64
-            profile: pixel_7
-          - name: tablet
-            api: 35
-            target: google_apis
-            arch: x86_64
-            profile: pixel_7
-          - name: tv
-            api: 30
-            target: android-tv
-            arch: x86
-            profile: tv_1080p
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: transfer-apks
-          path: artifacts
-      - name: Fetch verified synthetic test video
+          mkdir -p tv-layout-proof
+          sha256sum app/build/outputs/apk/debug/app-universal-debug.apk > tv-layout-proof/debug-apk.sha256
+          git rev-parse HEAD^ > tv-layout-proof/product-source.sha
+      - name: Fetch already verified synthetic video fixture
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -93,22 +46,18 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
-        env:
-          TRANSFER_LAYOUT: ${{ matrix.name }}
         with:
-          api-level: ${{ matrix.api }}
-          target: ${{ matrix.target }}
-          arch: ${{ matrix.arch }}
-          profile: ${{ matrix.profile }}
+          api-level: 30
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash tools/transfer-tests/device.sh
+          script: bash tools/transfer-tests/v86-tv-layout-proof.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transfer-${{ matrix.name }}-evidence
-          path: |
-            transfer-instrumentation.log
-            transfer-logcat.txt
-            transfer-screen.png
+          name: tv-layout-v86-foreground-proof
+          path: tv-layout-proof/
+          retention-days: 7

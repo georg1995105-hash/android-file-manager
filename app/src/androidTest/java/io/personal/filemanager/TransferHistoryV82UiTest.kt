@@ -127,6 +127,126 @@ class TransferHistoryV82UiTest {
         }
     }
 
+    @Test fun tvCompactReceivedLayoutsAndRemoteFocus() {
+        assertTrue("This scope requires Android TV", tv)
+        val history = app.container.transfer.history
+        assertTrue("Use pristine disposable install", history.entries.value.isEmpty())
+        fun screenshot(name: String) {
+            assertTrue("Transfer host is no longer resumed", hostResumed())
+            rule.onNodeWithTag("transfer.screen").assertIsDisplayed()
+            val bm = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                assertEquals(1920, bm.width); assertEquals(1080, bm.height)
+                val dir = File(app.cacheDir, "tv-layout-proof")
+                check(dir.isDirectory || dir.mkdirs())
+                File(dir, "$name.png").outputStream().use { assertTrue(bm.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bm.recycle() }
+        }
+        enterTransfer()
+        val qr = rule.onNodeWithContentDescription("QR подключения", useUnmergedTree = true)
+        val footer = rule.onNodeWithTag("transfer.tv.received", useUnmergedTree = true)
+        val upper = rule.onNodeWithTag("transfer.tv.connections", useUnmergedTree = true)
+        rule.waitUntil(20_000) { qr.isDisplayed() }
+        rule.onNodeWithText("Пока нет файлов", substring = false).assertIsDisplayed()
+        val emptyQr = qr.fetchSemanticsNode().boundsInRoot
+        val upperRect = upper.fetchSemanticsNode().boundsInRoot
+        val footerRect = footer.fetchSemanticsNode().boundsInRoot
+        assertTrue("QR must be moderately sized: $emptyQr", emptyQr.width in 420f..500f)
+        assertTrue("QR must sit in right upper panel", emptyQr.left >= upperRect.center.x)
+        assertTrue("Full-width history must sit below QR", footerRect.top >= emptyQr.bottom - 2f)
+        assertTrue("Full-width history must align with upper row", footerRect.width >= upperRect.width - 4f)
+        screenshot("Peredacha-TV-empty")
+        val dir = File(app.filesDir.canonicalFile, "received")
+        check(dir.isDirectory || dir.mkdirs())
+        val first = File(dir, "Фото.jpg")
+        val second = File(dir, "Видео.mp4")
+        val third = File(dir, "Документ.pdf")
+        val fourth = File(dir, "Пейзаж.jpg")
+        val fifth = File(dir, "Архив.zip")
+        val sixth = File(dir, "Фото-2.jpg")
+        createPhoto(first)
+        createVideo(second)
+        third.writeBytes("%PDF-1.4\n%%EOF".toByteArray())
+        val landscape = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = android.graphics.Canvas(landscape)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            paint.shader = android.graphics.LinearGradient(0f,0f,0f,360f,
+                intArrayOf(Color.rgb(38,88,149),Color.rgb(249,183,120),Color.rgb(24,56,48)), null, android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawRect(0f,0f,640f,360f,paint)
+            paint.shader=null
+            paint.color=Color.rgb(255,215,132); canvas.drawCircle(480f,104f,48f,paint)
+            paint.color=Color.rgb(51,84,108)
+            val mountains=android.graphics.Path().apply { moveTo(0f,290f);lineTo(120f,115f);lineTo(220f,280f);lineTo(342f,74f);lineTo(550f,290f);lineTo(640f,180f);lineTo(640f,360f);lineTo(0f,360f);close() }
+            canvas.drawPath(mountains, paint)
+            paint.color=Color.rgb(25,69,55);canvas.drawOval(-40f,276f,700f,500f,paint)
+            fourth.outputStream().use { assertTrue(landscape.compress(Bitmap.CompressFormat.JPEG,93,it)) }
+        } finally { landscape.recycle() }
+        fifth.writeBytes(byteArrayOf(80,75,5,6,0,0,0,0))
+        fourth.copyTo(sixth)
+        val files = listOf(first, second, third, fourth, fifth, sixth)
+        for (f in files.asReversed()) {
+            history.received(f, f.length(), sha(f), "QA fixture")
+            Thread.sleep(12)
+        }
+        val entries = files.map { record(history, it, true) }
+        rule.waitUntil(20_000) { entries.take(5).all { row(it).isDisplayed() } }
+        assertSections()
+        awaitColor(entries[0], photoColor=true)
+        awaitColor(entries[1], photoColor=false)
+        rule.waitUntil(15_000) { preview(entries[3]).isDisplayed() }
+        val qrAfter = qr.fetchSemanticsNode().boundsInRoot
+        assertEquals("QR geometry must not jump with file count", emptyQr, qrAfter)
+        val rail = rule.onNodeWithTag("transfer.received.rail", useUnmergedTree = true)
+        rail.assertIsDisplayed()
+        val bounds = entries.take(5).map { row(it).fetchSemanticsNode().boundsInRoot }
+        assertTrue("Five compact cards must be horizontal and below the upper panel",
+            bounds.zipWithNext().all { (a,b) -> a.right < b.left && kotlin.math.abs(a.top-b.top)<2f } &&
+                bounds.all { it.top >= footerRect.top && it.width > 200f && it.height > 150f })
+        instrumentation.setInTouchMode(false)
+        row(entries[0]).performSemanticsAction(SemanticsActions.RequestFocus)
+        row(entries[0]).assertIsFocused().assertHasClickAction()
+        screenshot("Peredacha-TV-cards")
+        // Actual remote focus movement, including scroll to cards initially beyond the viewport.
+        for (i in 0 until entries.lastIndex) {
+            row(entries[i]).performKeyInput { pressKey(Key.DirectionRight) }
+            rule.waitUntil(8_000) {
+                runCatching { row(entries[i+1]).assertIsFocused(); true }.getOrDefault(false)
+            }
+        }
+        row(entries.last()).assertIsDisplayed()
+        screenshot("Peredacha-TV-scrolled")
+        rail.performScrollToIndex(0)
+        row(entries[0]).performSemanticsAction(SemanticsActions.RequestFocus)
+        row(entries[0]).assertIsFocused()
+        row(entries[0]).performKeyInput { pressKey(Key.DirectionCenter) }
+        waitViewerReady(entries[0], first, "v86-tv-photo")
+        returnFromViewer(entries[0], "v86-tv-photo")
+        assertEquals(6, history.entries.value.size)
+        activate(rule.onNodeWithTag("transfer.received.layout"))
+        val list = rule.onNodeWithTag("transfer.received.list", useUnmergedTree = true)
+        list.assertIsDisplayed()
+        row(entries[0]).assertIsDisplayed()
+        row(entries[1]).assertIsDisplayed()
+        val a = row(entries[0]).fetchSemanticsNode().boundsInRoot
+        val b = row(entries[1]).fetchSemanticsNode().boundsInRoot
+        assertTrue("List must be vertical and wide", a.bottom < b.top && a.width >= footerRect.width * .9f)
+        assertEquals(emptyQr, qr.fetchSemanticsNode().boundsInRoot)
+        screenshot("Peredacha-TV-list")
+        activate(rule.onNodeWithTag("transfer.received.selection"))
+        activate(row(entries[0])); row(entries[0]).assertIsSelected()
+        activate(row(entries[1])); row(entries[1]).assertIsSelected()
+        rule.onNodeWithText("Выбрано: 2", substring=false).assertIsDisplayed()
+        screenshot("Peredacha-TV-selected")
+        activate(rule.onNodeWithTag("transfer.received.delete"))
+        rule.onNodeWithText("Удалить файлы: 2?", substring=false).assertIsDisplayed()
+        activate(rule.onNodeWithTag("transfer.received.delete.confirm"))
+        rule.waitUntil(20_000) { history.entries.value.size == 4 }
+        assertFalse(first.exists()); assertFalse(second.exists())
+        assertTrue(files.drop(2).all { it.exists() })
+        stage("v86-TV-layout-QR-stable-five-compact-real-cards-list-DPAD-open-select-delete-PASS")
+    }
+
     @Test fun separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset() {
         val manager = app.container.transfer
         val history = manager.history

@@ -88,6 +88,8 @@ internal fun TransferPeerPanel(
     externalUris: List<android.net.Uri> = emptyList(),
     externalId: Long = 0L,
     onExternalConsumed: () -> Unit = {},
+    onAdditionalDismiss: () -> Unit = onAdditionalClose,
+    additionalTitle: String = "Дополнительно",
     extraContent: @Composable ColumnScope.() -> Unit,
 ) {
     val context = LocalContext.current
@@ -733,7 +735,7 @@ internal fun TransferPeerPanel(
     val choosingRecipient = externalUris.isNotEmpty() || (own.shared > 0 && session.hasSendConsent(manager.selectedFiles()))
     val unknownNearby = visible.filterNot { it.address in verifiedNearby }.distinctBy { it.address }
     val devicesUi = remember(context) { context.getSharedPreferences("transfer-ui", Context.MODE_PRIVATE) }
-    var devicesExpanded by remember(devicesUi) { mutableStateOf(devicesUi.getBoolean("devicesExpanded", true)) }
+    var devicesExpanded by remember(devicesUi, choosingRecipient) { mutableStateOf(choosingRecipient || devicesUi.getBoolean("devicesExpanded", true)) }
     var forgetTarget by remember { mutableStateOf<TransferDeviceRow?>(null) }
     var forgetError by remember { mutableStateOf<String?>(null) }
     forgetTarget?.let { target ->
@@ -766,7 +768,7 @@ internal fun TransferPeerPanel(
                 Icon(if (devicesExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                     if (devicesExpanded) "Свернуть устройства" else "Развернуть устройства")
             }
-            if (devicesExpanded || choosingRecipient) Column(Modifier.fillMaxWidth().then(if (isTv) Modifier else Modifier.transferPlate(tile = true, radius = 16)
+            if (devicesExpanded) Column(Modifier.fillMaxWidth().then(if (isTv) Modifier else Modifier.transferPlate(tile = true, radius = 16)
                 .padding(horizontal = 10.dp, vertical = 4.dp))) {
             if (rows.isEmpty() && (isTv || unknownNearby.isEmpty())) Text(if (isTv) "Подключите устройство по QR-коду." else "Нет устройств",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1009,8 +1011,8 @@ internal fun TransferPeerPanel(
     )
 
     if (additionalOpen) AlertDialog(
-        onDismissRequest = onAdditionalClose,
-        title = { Text("Дополнительно") },
+        onDismissRequest = onAdditionalDismiss,
+        title = { Text(additionalTitle) },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1114,8 +1116,8 @@ internal fun TransferPeerPanel(
             }
         },
         confirmButton = {
-            if (isTv) TransferMenuAction("Закрыть", true, onAdditionalClose, fullWidth = false)
-            else TextButton(onClick = onAdditionalClose, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") }
+            if (isTv) TransferMenuAction("Закрыть", true, onAdditionalDismiss, fullWidth = false)
+            else TextButton(onClick = onAdditionalDismiss, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") }
         },
     )
 

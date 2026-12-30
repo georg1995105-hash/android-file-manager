@@ -123,6 +123,12 @@ fun AppSettingsScreen(showBack: Boolean = true) {
                         SettingsRow("Резервные копии", Icons.Outlined.Save) { navigator.open(Routes.BACKUP) }
                     }
                     NexusSettingsCategory.STORAGE -> {
+                        if (phone) {
+                            SettingsRow("Параметры передачи", Icons.Outlined.Settings, "Устройства, подключение и папка приёма") {
+                                navigator.open(Routes.transferOptions())
+                            }
+                            SettingsDivider()
+                        }
                         SettingsRow("Личное облако", Icons.Outlined.Cloud, "Google Диск") { navigator.open(Routes.CLOUD) }
                         SettingsDivider()
                         SettingsRow(

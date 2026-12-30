@@ -35,6 +35,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import io.personal.filemanager.ui.components.DateShown
+import io.personal.filemanager.ui.components.FileRow
+import io.personal.filemanager.ui.components.GridCell
+import io.personal.filemanager.ui.components.SelectionState
+import io.personal.filemanager.ui.components.FileActionsSheet
+import io.personal.filemanager.ui.components.FileDetailsSheet
+import io.personal.filemanager.ui.components.rememberFileView
+import io.personal.filemanager.ui.components.StorageRecentLayoutSwitch
+import io.personal.filemanager.data.settings.FileViewMode
+import androidx.activity.compose.BackHandler
 import io.personal.filemanager.ui.components.MediaThumb
 import io.personal.filemanager.ui.components.KindBadge
 import androidx.compose.ui.layout.ContentScale
@@ -74,6 +84,13 @@ internal enum class HubTab(val label: String, val icon: ImageVector, val route: 
     TRANSFER("Передача", Icons.Outlined.SwapHoriz, Routes.section(SectionId.TRANSFER)),
     LINKS("Ссылки", Icons.Outlined.Link, Routes.section(SectionId.LINKS)),
     SETTINGS("Настройки", Icons.Outlined.Settings, Routes.HUB_SETTINGS),
+}
+
+/** Only TV changes visual order. Keep the existing Home/back stack and the TV Links preference. */
+internal fun hubTabsForDevice(tv: Boolean, showLinks: Boolean): List<HubTab> {
+    if (!tv) return HubTab.entries
+    return listOf(HubTab.TRANSFER, HubTab.STORAGE) +
+        HubTab.entries.filter { it != HubTab.STORAGE && it != HubTab.TRANSFER && (showLinks || it != HubTab.LINKS) }
 }
 
 /** One dock. TV can hide Links; touch devices retain four equally available destinations. */
@@ -233,6 +250,7 @@ internal fun HubHome() {
               catch (_: Exception) { HubRecentFeed(message = "Не удалось прочитать список файлов") }
         }
     }
+    val recentView = rememberFileView(MediaCategory.RECENT.name)
     StorageDashboard(
         television = television, storage = storageStats, receivedLabel = receivedLabel,
         onFiles = { nav.open(Routes.LOCAL_FILES) },
@@ -242,10 +260,12 @@ internal fun HubHome() {
         onCloud = { nav.open(Routes.CLOUD) },
         onSearch = { nav.openSearch() },
         onRecent = { nav.openSection(SectionId.RECENT) },
+        recentControls = { StorageRecentLayoutSwitch(recentView, "home-recent-layout") },
         recent = { compactPreview ->
             HubRecentItems(entries = recentFeed.entries, emptyLabel = recentFeed.message, tv = television, compactPreview = compactPreview,
                 onOpen = { e -> if (e.isDirectory) nav.open(Routes.browser(e.path)) else nav.openFile(e, recentFeed.entries) },
-                onShowAll = { nav.openSection(SectionId.RECENT) }, onDelete = { e -> fileOps.delete(listOf(e)) })
+                onShowAll = { nav.openSection(SectionId.RECENT) }, onDelete = fileOps::delete,
+                grid = recentView.mode == FileViewMode.GRID, columns = recentView.columns)
         },
 
     )
@@ -254,51 +274,56 @@ internal fun HubHome() {
 private data class HubRecentFeed(val entries: List<FileEntry> = emptyList(), val message: String = "Читаем список…")
 
 @Composable
-private fun HubRecentItems(
+internal fun HubRecentItems(
     entries: List<FileEntry>,
     emptyLabel: String,
     tv: Boolean,
     compactPreview: Boolean,
     onOpen: (FileEntry) -> Unit,
     onShowAll: () -> Unit,
-    onDelete: (FileEntry) -> Unit,
+    onDelete: (List<FileEntry>) -> Unit,
+    grid: Boolean,
+    columns: Int,
 ) {
-    val colors = MaterialTheme.colorScheme
-    if (entries.isEmpty()) {
-        Text(emptyLabel, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+    // Home is inside a scrolling dashboard: lay out its small preview directly,
+    // using the same real row/grid, selection policy and file operations as full RECENT.
+    val visible = remember(entries, compactPreview) { entries.distinctBy { it.path }.take(if (compactPreview) 3 else 4) }
+    val paths = remember(visible) { visible.map { it.path } }
+    val selection = remember { SelectionState() }
+    var menu by remember { mutableStateOf<FileEntry?>(null) }
+    var details by remember { mutableStateOf<FileEntry?>(null) }
+    LaunchedEffect(paths) { selection.reconcile(paths) }
+    BackHandler(enabled = selection.active) { selection.clear() }
+    if (selection.active) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Выбрано: ${selection.paths.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            TextButton(onClick = { onDelete(visible.filter { it.path in selection.paths }) }) { Text("Удалить") }
+            TextButton(onClick = selection::clear) { Text("Отмена") }
+        }
     }
-    entries.take(if (compactPreview) 3 else 4).forEach { entry ->
-        key(entry.path) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val shape = RoundedCornerShape(12.dp)
-                var focused by remember { mutableStateOf(false) }
-                Row(Modifier.weight(1f).onFocusChanged { focused = it.isFocused }
-                    .clip(shape).tvFocusOutline(focused, shape, colors.primary)
-                    .clickable(role = Role.Button) { onOpen(entry) }.heightIn(min = 48.dp)
-                    .padding(horizontal = 4.dp, vertical = if (compactPreview) 2.dp else 4.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(if (compactPreview) 30.dp else 36.dp).clip(RoundedCornerShape(8.dp)).background(colors.surface),
-                        contentAlignment = Alignment.Center) {
-                        KindBadge(entry.kind, if (compactPreview) 24.dp else 30.dp)
-                        if (entry.kind == FileKind.IMAGE || entry.kind == FileKind.VIDEO)
-                            AsyncImage(model = MediaThumb.of(entry), contentDescription = null, contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize())
-                        if (entry.kind == FileKind.VIDEO)
-                            Icon(Icons.Filled.PlayCircle, null, tint = Color.White, modifier = Modifier.size(19.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        // Pass the full original name to Text/semantics; only its drawing is ellipsized.
-                        Text(entry.name, style = MaterialTheme.typography.bodyMedium, maxLines = if (compactPreview) 1 else 2,
-                            overflow = TextOverflow.Ellipsis, color = colors.onSurface)
-                        Text(if (entry.isDirectory) "Папка" else formatSize(entry.size),
-                            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                    }
+    if (visible.isEmpty()) Text(emptyLabel, style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val span = if (grid) columns.coerceAtLeast(1) else 1
+    visible.chunked(span).forEach { group ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            group.forEach { entry ->
+                key(entry.path) {
+                    val open: () -> Unit = { if (!selection.tap(entry.path, paths)) onOpen(entry) }
+                    val hold: () -> Unit = { selection.begin(entry.path, paths) }
+                    val cell = Modifier.weight(1f).testTag("home-recent-file-${entry.path}")
+                    if (grid) GridCell(entry, entry.path in selection.paths, selection.active,
+                        DateShown.RECENT, open, hold, cell)
+                    else FileRow(entry, DateShown.RECENT, entry.path in selection.paths, selection.active,
+                        open, hold, { menu = entry }, modifier = cell, largeTvRow = tv)
                 }
-                if (tv) HubDeleteButton(entry.name) { onDelete(entry) }
             }
+            repeat(span - group.size) { Spacer(Modifier.weight(1f)) }
         }
     }
     TextButton(onClick = onShowAll, modifier = Modifier.tvRemoteFocus()) { Text("Все недавние файлы") }
+    menu?.let { e -> FileActionsSheet(e, { menu = null }, { onOpen(e) },
+        { selection.begin(e.path, paths) }, { details = e }) }
+    details?.let { FileDetailsSheet(it) { details = null } }
 }
 
 @Composable

@@ -37,6 +37,7 @@ object Routes {
     const val PDF = "pdf?path={path}"
 
     fun section(id: SectionId) = "section/${id.name}"
+    fun transferOptions() = section(SectionId.TRANSFER) + "?transferMode=options"
     fun transfer(receive: Boolean) = section(SectionId.TRANSFER) + "?transferMode=" + (if (receive) "receive" else "send")
     fun image(path: String) = "image?path=${Uri.encode(path)}"
     fun text(path: String) = "text?path=${Uri.encode(path)}"

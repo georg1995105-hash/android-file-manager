@@ -289,6 +289,19 @@ class TransferManager(private val context: Context) {
         update { it.copy(approvals = it.approvals.filterNot { a -> a.id == id }) }
     }
 
+    /** Revoke precisely the selected certificate; unrelated sessions, queues,
+     * receipt history and files are intentionally outside this operation. */
+    internal fun forgetDevice(pin: String) {
+        check(!peerSession.busy && peerSession.queue?.pin != pin) {
+            "Сначала завершите или отмените отправку"
+        }
+        synchronized(lock) {
+            access.forget(pin)
+            pruneSessions()
+        }
+        if (peerSession.client?.pin == pin) peerSession.cancel()
+    }
+
     fun forgetDevices() {
         peerSession.discardQueue()
         peerSession.cancel()

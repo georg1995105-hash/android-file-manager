@@ -169,8 +169,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
         value
     } else true
     val hubTabs = remember(tvUi, tvLinksPreference) {
-        if (tvUi && tvLinksPreference != true) HubTab.entries.filterNot { it == HubTab.LINKS }
-        else HubTab.entries
+        io.personal.filemanager.ui.hub.hubTabsForDevice(tvUi, tvLinksPreference == true)
     }
     val hiddenLinksRoute = tvUi && tvLinksPreference == false && currentTab == HubTab.LINKS
     val visibleCurrentTab = if (hiddenLinksRoute) HubTab.STORAGE else currentTab?.takeIf { it in hubTabs }
@@ -385,6 +384,7 @@ fun AppRoot(incomingPath: String? = null, onIncomingConsumed: () -> Unit = {}, i
                         val id = entry.arguments?.getString("id")?.let(SectionId::fromKey) ?: SectionId.FILES
                         if (id == SectionId.TRANSFER) {
                             val mode = when (entry.arguments?.getString("transferMode")) {
+                                "options" -> io.personal.filemanager.ui.transfer.TransferEntryMode.OPTIONS
                                 "receive" -> io.personal.filemanager.ui.transfer.TransferEntryMode.RECEIVE
                                 "send" -> io.personal.filemanager.ui.transfer.TransferEntryMode.SEND
                                 else -> null

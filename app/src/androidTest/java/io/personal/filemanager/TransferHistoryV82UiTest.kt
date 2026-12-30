@@ -261,6 +261,215 @@ class TransferHistoryV82UiTest {
         }
     }
 
+    /** Exact .40 received layout on physical-like emulators: real pixels, focus, selection and safe deletion. */
+    @Test fun v88HistoryRealPreviewListRemoteLongPressAndSafeDelete() {
+        val history = app.container.transfer.history
+        assertTrue("Use only a pristine disposable device", history.entries.value.isEmpty())
+        val prefix = "history-v88-" + UUID.randomUUID().toString()
+        val dir = File(app.filesDir.canonicalFile, "received")
+        check(dir.isDirectory || dir.mkdirs())
+        val photo = File(dir, "$prefix-photo.jpg")
+        val binary = File(dir, "$prefix-binary.bin")
+        val absent = File(dir, "$prefix-missing.bin")
+        val sent = File(dir, "$prefix-original.bin")
+        val fixture = listOf(photo, binary, absent, sent)
+        val proof = File(app.cacheDir,"history-v88-proof")
+        check(proof.isDirectory || proof.mkdirs())
+        fun screenshot(name: String) {
+            val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try { File(proof, "$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+            finally { bitmap.recycle() }
+        }
+        fun completeTag(tag: String) {
+            val node = rule.onNodeWithTag(tag, useUnmergedTree = true)
+            node.assertIsDisplayed()
+            val semantics = node.fetchSemanticsNode()
+            assertTrue("Clipped text: $tag", semantics.boundsInRoot.height >= semantics.size.height - 1f)
+        }
+        fun chooseLayout(grid: Boolean) {
+            activate(rule.onNodeWithTag(if (grid) "transfer.received.layout.grid" else "transfer.received.layout.list"))
+            rule.waitForIdle()
+        }
+        fun longPress(entry: TransferHistory.Entry) {
+            val node = row(entry)
+            show(node)
+            if (tv) {
+                instrumentation.setInTouchMode(false)
+                node.performSemanticsAction(SemanticsActions.RequestFocus)
+                val down = android.os.SystemClock.uptimeMillis()
+                instrumentation.sendKeySync(android.view.KeyEvent(down,down,android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_DPAD_CENTER,0))
+                android.os.SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout().toLong()+180L)
+                instrumentation.sendKeySync(android.view.KeyEvent(down,android.os.SystemClock.uptimeMillis(),android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_DPAD_CENTER,0))
+            } else node.performTouchInput { longClick() }
+            rule.waitForIdle()
+        }
+        fun awaitOpenHistory(entry: TransferHistory.Entry) {
+            rule.waitUntil(20_000) {
+                rule.onAllNodesWithTag(rowTag(entry)).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        try {
+            createPhoto(photo)
+            binary.writeBytes(byteArrayOf(7,3,9))
+            absent.writeBytes(byteArrayOf(1,2))
+            sent.writeBytes(byteArrayOf(6,4,8))
+            val sentHash = sha(sent)
+            addSent(app.container.transfer,listOf(sent))
+            listOf(absent,binary,photo).forEach { history.received(it,it.length(),sha(it),"QA fixture") }
+            assertTrue(absent.delete())
+            val image = record(history,photo,true)
+            val second = record(history,binary,true)
+            val missing = record(history,absent,true)
+            val original = record(history,sent,false)
+            rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
+            val transferTab = rule.onNodeWithTag("hub-tab-TRANSFER").fetchSemanticsNode().boundsInRoot
+            val storageTab = rule.onNodeWithTag("hub-tab-STORAGE").fetchSemanticsNode().boundsInRoot
+            assertEquals("Only TV places Transfer before Storage",tv,transferTab.left < storageTab.left)
+            if (showReceived()) enterTransfer()
+            else {
+                enterTransfer()
+                val scan = rule.onNodeWithTag("transfer.add.device")
+                val qr = rule.onNodeWithTag("transfer.my.qr")
+                val send = rule.onNodeWithTag("transfer.send.files")
+                scan.assertIsDisplayed(); qr.assertIsDisplayed(); send.assertIsDisplayed()
+                val scanBounds=scan.fetchSemanticsNode().boundsInRoot
+                val qrBounds=qr.fetchSemanticsNode().boundsInRoot
+                val sendBounds=send.fetchSemanticsNode().boundsInRoot
+                assertTrue(scanBounds.left < qrBounds.left && kotlin.math.abs(scanBounds.width-qrBounds.width)<3 &&
+                    kotlin.math.abs(scanBounds.top-qrBounds.top)<3 && scanBounds.bottom <= sendBounds.top+1)
+                rule.onNodeWithTag("transfer.more").assertDoesNotExist()
+                screenshot("phone-transfer")
+                // Actual camera preview in an emulator with its synthetic rear camera.
+                activate(scan)
+                val cameraTag = "transfer.qr.camera"
+                rule.waitUntil(12_000) { rule.onAllNodesWithTag(cameraTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+                val ratioTag = "transfer.qr.zoom.ratio"
+                val hasZoom = runCatching {
+                    rule.waitUntil(6_000) { rule.onAllNodesWithTag(ratioTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+                    true
+                }.getOrDefault(false)
+                if (hasZoom) {
+                    fun ratio(): String = rule.onNodeWithTag(ratioTag,useUnmergedTree=true).fetchSemanticsNode()
+                        .config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString { it.text }
+                    val before = ratio()
+                    val increase=rule.onNodeWithTag("transfer.qr.zoom.in")
+                    increase.assertIsEnabled().performClick()
+                    rule.waitUntil(7_000) { runCatching { ratio()!=before }.getOrDefault(false) }
+                    stage("qr-camera-native-zoom-readback-pass")
+                    screenshot("scanner-zoom")
+                } else stage("qr-camera-native-preview-only-zoom-not-exposed-by-avd")
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                rule.waitUntil(8_000) { rule.onAllNodesWithTag(cameraTag,useUnmergedTree=true).fetchSemanticsNodes().isEmpty() }
+                rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-SETTINGS").fetchSemanticsNodes().isNotEmpty() }
+                activate(rule.onNodeWithTag("hub-tab-SETTINGS"))
+                val storage = rule.onNode(hasText("Хранилище") and hasClickAction() and !hasTestTag("hub-tab-STORAGE"))
+                show(storage); storage.performClick()
+                val journal = rule.onNodeWithText("История передач",substring=false)
+                show(journal); journal.performClick()
+            }
+            awaitOpenHistory(image)
+            chooseLayout(true); show(row(image))
+            val id = "${image.time}.${image.path}"
+            awaitColor(image,photoColor=true)
+            completeTag("transfer.history.title.$id"); completeTag("transfer.history.metadata.$id")
+            rule.onNodeWithTag("transfer.received.selection").assertDoesNotExist()
+            screenshot("grid")
+            chooseLayout(false); show(row(image)); awaitColor(image,photoColor=true)
+            completeTag("transfer.history.title.$id"); completeTag("transfer.history.metadata.$id")
+            val trash = rule.onNodeWithTag("transfer.history.trash.$id")
+            show(trash); trash.assertHasClickAction()
+            screenshot("list")
+            activate(row(image));waitViewerReady(image,photo,"v88-photo")
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitOpenHistory(image)
+            longPress(image)
+            rule.onNodeWithText("Выбрано: 1",substring=false).assertIsDisplayed()
+            activate(row(second))
+            rule.onNodeWithText("Выбрано: 2",substring=false).assertIsDisplayed()
+            assertTrue(photo.isFile && binary.isFile)
+            screenshot("selection")
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            rule.onNodeWithTag("transfer.received.delete").assertDoesNotExist()
+            activate(trash)
+            rule.onNodeWithTag("transfer.received.delete.confirm").assertIsDisplayed()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            assertTrue(photo.isFile)
+            longPress(image); activate(row(second))
+            activate(rule.onNodeWithTag("transfer.received.delete"))
+            activate(rule.onNodeWithTag("transfer.received.delete.confirm"))
+            rule.waitUntil(15_000) { !photo.exists() && !binary.exists() &&
+                history.entries.value.none { it == image || it == second } }
+            awaitOpenHistory(missing)
+            longPress(missing)
+            activate(rule.onNodeWithTag("transfer.received.delete"))
+            rule.onNodeWithText("Недоступные записи будут удалены из истории. Файлы не затрагиваются.",substring=false).assertIsDisplayed()
+            activate(rule.onNodeWithTag("transfer.received.delete.confirm"))
+            rule.waitUntil(10_000) { history.entries.value == listOf(original) }
+            assertTrue(sent.isFile);assertEquals(sentHash,sha(sent))
+            assertEquals(listOf(original),TransferHistory(app).entries.value)
+            stage("v88-photo-open-metadata-unclipped-short-vs-long-selection-actual-delete-record-only-sent-original-pass")
+        } finally {
+            app.container.transfer.clearShared()
+            if (history.entries.value.all { it.name.startsWith(prefix) }) history.clear()
+            fixture.forEach { if (it.exists()) assertTrue(it.delete()) }
+        }
+    }
+
+    /** Operate on two synthetic remembered peers from the real screen; do not touch any owner state. */
+    @Test fun v88DeviceCollapsePersistsAndExactForgetIsReachable() {
+        val ctx = app
+        val names = ctx.getSharedPreferences("transfer-trusted-certificates",Context.MODE_PRIVATE)
+        val ui = ctx.getSharedPreferences("transfer-ui",Context.MODE_PRIVATE)
+        assertTrue("Pristine QA pairing store required",names.all.isEmpty())
+        fun randChar() = UUID.randomUUID().toString().replace("-","")
+        fun pin() = randChar().plus(randChar()).chunked(2).joinToString(":").uppercase(java.util.Locale.ROOT)
+        fun secret() = randChar()+randChar()
+        val a = pin(); val b = pin()
+        val stored = ui.getBoolean("devicesExpanded",true);val priorPref=ui.contains("devicesExpanded")
+        val dir=File(app.cacheDir,"devices-v88-proof");check(dir.isDirectory || dir.mkdirs())
+        fun capture(name:String) {
+            val bmp=requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try { File(dir,"$name.png").outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) } }
+            finally { bmp.recycle() }
+        }
+        fun button(p:String)=rule.onNodeWithTag("transfer.forget.$p")
+        fun present(p:String)=rule.onAllNodesWithTag("transfer.forget.$p").fetchSemanticsNodes().isNotEmpty()
+        try {
+            assertTrue(ui.edit().putBoolean("devicesExpanded",true).commit())
+            val prefs=ctx.getSharedPreferences("transfer-outbound",Context.MODE_PRIVATE)
+            val aKey=secret();val bKey=secret()
+            assertTrue(prefs.edit().putString(a,aKey).putString(b,bKey).commit())
+            io.personal.filemanager.data.transfer.TransferMutualConsent.acceptOutbound(ctx,a,"QA телевизор",secret(),null,secret(),fromQr=true)
+            io.personal.filemanager.data.transfer.TransferMutualConsent.acceptOutbound(ctx,b,"QA телевизор",secret(),null,secret(),fromQr=true)
+            enterTransfer()
+            rule.waitUntil(12_000) { present(a) && present(b) }
+            val collapse=rule.onNodeWithTag("transfer.devices.expand")
+            activate(collapse);rule.waitUntil(6_000){!present(a)&&!present(b)}
+            assertFalse(ui.getBoolean("devicesExpanded",true))
+            assertTrue(a in names.all.values && b in names.all.values)
+            capture("collapsed")
+            rule.activityRule.scenario.recreate();enterTransfer()
+            assertFalse(ui.getBoolean("devicesExpanded",true));button(a).assertDoesNotExist()
+            activate(rule.onNodeWithTag("transfer.devices.expand"))
+            rule.waitUntil(12_000) { present(a)&&present(b) }
+            capture("expanded")
+            activate(button(a));rule.onNodeWithTag("transfer.forget.confirm").assertIsDisplayed()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            assertTrue(a in names.all.values && b in names.all.values)
+            activate(button(a));activate(rule.onNodeWithTag("transfer.forget.confirm"))
+            rule.waitUntil(12_000){!present(a) && present(b) && a !in names.all.values}
+            assertTrue(b in names.all.values)
+            assertTrue(io.personal.filemanager.data.transfer.TransferMutualConsent.requiresScan(ctx,a))
+            capture("one-forgotten")
+            stage("v88-device-collapse-recreated-exact-forget-one-other-preserved-pass")
+        } finally {
+            // Only our two randomly allocated identities; no broad profile reset.
+            runCatching { app.container.transfer.forgetDevice(a) }
+            runCatching { app.container.transfer.forgetDevice(b) }
+            ui.edit().apply { if (priorPref) putBoolean("devicesExpanded",stored) else remove("devicesExpanded") }.commit()
+        }
+    }
+
     private fun addSent(manager: TransferManager, files: List<File>) {
         val selection = checkNotNull(runBlocking {
             withTimeout(20_000) { checkNotNull(manager.share(files)).await() }

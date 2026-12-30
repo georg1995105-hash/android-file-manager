@@ -55,6 +55,7 @@ internal fun StorageDashboard(
     onCloud: () -> Unit,
     onSearch: () -> Unit,
     onRecent: () -> Unit,
+    recentControls: @Composable () -> Unit = {},
     recent: @Composable ColumnScope.(Boolean) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().then(if (television) Modifier else Modifier.statusBarsPadding()),
@@ -146,11 +147,11 @@ internal fun StorageDashboard(
                             } else {
                                 shortcuts(Modifier.weight(1.63f))
                             }
-                            RecentPanel(Modifier.weight(1f), recent, true, compactPreview)
+                            RecentPanel(Modifier.weight(1f), recent, true, compactPreview, recentControls)
                         }
                     } else {
                         shortcuts(Modifier.fillMaxWidth())
-                        RecentPanel(Modifier.fillMaxWidth(), recent, true, compactPreview)
+                        RecentPanel(Modifier.fillMaxWidth(), recent, true, compactPreview, recentControls)
                     }
                 }
             } else {
@@ -178,7 +179,7 @@ internal fun StorageDashboard(
                         Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, false, compactRow = true)
                 }
                 if (largeDevice) TransferActionPanel(onRecent, receiving = null, Modifier.fillMaxWidth(), 56.dp)
-                else RecentPanel(Modifier.fillMaxWidth(), recent, false, compactPreview)
+                else RecentPanel(Modifier.fillMaxWidth(), recent, false, compactPreview, recentControls)
             }
         }
     }
@@ -293,6 +294,23 @@ private fun TransferActionPanel(
 @Composable
 private fun ActionPanel(title:String, subtitle:String, icon:ImageVector, modifier:Modifier, open:()->Unit,
                         wide:Boolean, compactRow:Boolean=false, dense:Boolean=false) {
+    // Match the receive/send pair on phones. Natural row height lets the feed move up;
+    // use a minimum only, so large text and the real received count can still wrap.
+    if (!io.personal.filemanager.ui.isTelevisionUi() &&
+        androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600) {
+        Row(modifier.homeAction(NexusLayer.Ice, open).heightIn(min = 56.dp)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = AppColors.Background, style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold)
+                if (subtitle.isNotBlank()) Text(subtitle, color = AppColors.Background,
+                    style = MaterialTheme.typography.labelSmall)
+            }
+            Icon(icon, null, tint = AppColors.Background, modifier = Modifier.size(24.dp))
+        }
+        return
+    }
     val area = modifier.homeAction(NexusLayer.Tile, open)
     val label: @Composable ()->Unit = {
         Text(title, color=AppColors.TextPrimary, style=if (wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
@@ -317,14 +335,15 @@ private fun ActionPanel(title:String, subtitle:String, icon:ImageVector, modifie
 }
 
 @Composable
-private fun RecentPanel(modifier: Modifier, content:@Composable ColumnScope.(Boolean)->Unit, wide:Boolean, compactPreview:Boolean) {
+private fun RecentPanel(modifier: Modifier, content:@Composable ColumnScope.(Boolean)->Unit, wide:Boolean, compactPreview:Boolean, controls:@Composable ()->Unit) {
     val area = if (wide) modifier.nexusMaterial(tileShape,NexusLayer.Recess).padding(if (compactPreview) 12.dp else 15.dp)
         else modifier.padding(horizontal=3.dp,vertical=4.dp)
     Column(area,verticalArrangement=Arrangement.spacedBy(if (compactPreview) 4.dp else 6.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             if (wide) Icon(Icons.Outlined.Schedule,null,tint=AppColors.Accent,modifier=Modifier.size(22.dp))
-            Text("Недавние файлы", color=AppColors.TextPrimary, style=MaterialTheme.typography.titleMedium,
+            Text("Недавние файлы", modifier=Modifier.weight(1f), color=AppColors.TextPrimary, style=MaterialTheme.typography.titleMedium,
                 fontWeight=FontWeight.SemiBold)
+            controls()
         }
         content(compactPreview)
     }

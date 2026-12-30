@@ -61,6 +61,50 @@ internal val transferAccentInk: Color @Composable get() = if (MaterialTheme.colo
     }
 }
 
+/** Sibling of the weighted, scrolling device column; never overlays the last row or system bars. */
+@Composable
+internal fun TransferPhoneActionDock(
+    canScan: Boolean, canSend: Boolean, scan: () -> Unit, myQr: () -> Unit, send: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+        .testTag("transfer.phone.actions")) {
+        val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        // At large type, stack each glyph above its label instead of squashing the label.
+        val stackIcons = (maxWidth - 8.dp) / 2 < 134.dp * scale
+        val minimumHeight = if (stackIcons) 36.dp + 22.dp * scale else 52.dp
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PhoneDockAction("Сканировать", Icons.Outlined.QrCodeScanner, "transfer.add.device", canScan,
+                    Modifier.weight(1f).fillMaxHeight(), minimumHeight, stackIcons, scan)
+                PhoneDockAction("Мой QR", Icons.Outlined.QrCode2, "transfer.my.qr", true,
+                    Modifier.weight(1f).fillMaxHeight(), minimumHeight, stackIcons, myQr)
+            }
+            PhoneDockAction("Отправить файлы", Icons.Outlined.SwapHoriz, "transfer.send.files", canSend,
+                Modifier.fillMaxWidth(), minimumHeight, false, send)
+        }
+    }
+}
+
+@Composable
+private fun PhoneDockAction(
+    label: String, icon: ImageVector, tag: String, enabled: Boolean, modifier: Modifier,
+    minHeight: androidx.compose.ui.unit.Dp, stacked: Boolean, action: () -> Unit,
+) {
+    val ink = transferAccentInk.copy(alpha = if (enabled) 1f else .55f)
+    val frame = modifier.heightIn(min = minHeight).clip(RoundedCornerShape(18.dp))
+        .background(transferAccent).testTag(tag).clickable(enabled = enabled, role = Role.Button, onClick = action)
+        .padding(horizontal = 6.dp, vertical = 4.dp)
+    val glyph: @Composable () -> Unit = { Icon(icon, null, Modifier.size(21.dp), tint = ink) }
+    val caption: @Composable () -> Unit = {
+        Text(label, color = ink, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+    if (stacked) Column(frame, horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) { glyph(); caption() }
+    else Row(frame, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically) { glyph(); caption() }
+}
+
 @Composable internal fun ReferenceLocalStatus(ready: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         val tint = if (ready) Color(0xFF84D5AE) else MaterialTheme.colorScheme.onSurfaceVariant

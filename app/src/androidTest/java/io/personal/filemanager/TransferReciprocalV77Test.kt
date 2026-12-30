@@ -76,6 +76,59 @@ class TransferReciprocalV77Test {
         return TestIdentity(alias, store.getKey(alias, null) as PrivateKey, store.getCertificate(alias).encoded)
     }
 
+    @Test fun forgettingOneExactPinRequiresFreshQrAndPreservesOtherPeer() {
+        val ctx = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext, "qa-forget-" + UUID.randomUUID())
+        val a = List(32) { "A1" }.joinToString(":")
+        val b = List(32) { "B2" }.joinToString(":")
+        val ka = "a".repeat(64)
+        val kb = "b".repeat(64)
+        val ra = "c".repeat(64)
+        val rb = "d".repeat(64)
+        val access = TransferAccess(ctx)
+        try {
+            val names = ctx.getSharedPreferences("transfer-trusted-certificates", Context.MODE_PRIVATE)
+            val keys = ctx.getSharedPreferences("transfer-outbound", Context.MODE_PRIVATE)
+            val inbound = ctx.getSharedPreferences("transfer-inbound", Context.MODE_PRIVATE)
+            val endpoints = ctx.getSharedPreferences("transfer-peer-endpoints", Context.MODE_PRIVATE)
+            assertTrue(keys.edit().putString(a, ka).putString(b, kb).commit())
+            assertTrue(inbound.edit().putString(ka.transferHash(), "Телевизор").putString(kb.transferHash(), "Телевизор").commit())
+            TransferMutualConsent.acceptOutbound(ctx, a, "Телевизор", ra, "https://192.0.2.1:1111", ka.transferHash())
+            TransferMutualConsent.acceptOutbound(ctx, b, "Телевизор", rb, "https://192.0.2.2:1111", kb.transferHash())
+            TransferMutualConsent.allow(ctx, a)
+            TransferMutualConsent.rememberInbound(ctx, a, "Телевизор", ka, ra)
+            fun hello(key: String) = JSONObject().put("deviceKey", key).put("name", "Телевизор")
+            fun connect(key: String): String {
+                val id = access.begin(hello(key), true, trustedOnly = true) { _, _ -> error("unexpected approval") }
+                return access.poll(id, true).getString("token")
+            }
+            val ta = connect(ka); val tb = connect(kb)
+            assertTrue(access.live(ta)); assertTrue(access.live(tb))
+            assertTrue(access.authorizes(ra))
+            access.forget(a)
+            TransferMutualConsent.repairMirrors(ctx)
+            assertTrue(TransferMutualConsent.requiresScan(ctx, a))
+            assertFalse(access.live(ta)); assertTrue(access.live(tb))
+            assertFalse(access.authorizes(ka)); assertFalse(access.authorizes(ra)); assertTrue(access.authorizes(kb))
+            assertFalse(a in names.all.values); assertTrue(b in names.all.values)
+            assertNull(keys.getString(a, null)); assertEquals(kb, keys.getString(b, null))
+            assertFalse(endpoints.contains(a)); assertTrue(endpoints.contains(b))
+            assertNull(TransferMutualConsent.outboundKey(ctx, a)); assertEquals(rb, TransferMutualConsent.outboundKey(ctx, b))
+            val restarted = TransferAccess(ctx)
+            assertFalse(restarted.authorizes(ka)); assertTrue(restarted.authorizes(kb))
+            assertTrue(runCatching { restarted.begin(hello(ka), true, true) { _, _ -> } }.isFailure)
+            assertTrue(runCatching { restarted.begin(hello(ka), true, false) { _, _ -> } }.isFailure)
+            restarted.showPairingQr()
+            val id = restarted.begin(hello(ka).put("pairingCode", restarted.displayedPairingCode.value), true) { _, _ -> error("unexpected approval") }
+            assertTrue(restarted.poll(id, true).getBoolean("trusted"))
+            assertTrue(restarted.authorizes(ka)); assertTrue(restarted.authorizes(kb))
+            // A plain reciprocal claim may not reintroduce a forgotten pin;
+            // the new signed claim on the QR-authorized session can.
+            assertTrue(runCatching { TransferMutualConsent.acceptOutbound(ctx, a, "Телевизор", ra, null, ka.transferHash()) }.isFailure)
+            TransferMutualConsent.acceptOutbound(ctx, a, "Телевизор", ra, null, ka.transferHash(), fromQr = true)
+            assertFalse(TransferMutualConsent.requiresScan(ctx, a)); assertTrue(a in names.all.values)
+        } finally { ctx.cleanup() }
+    }
+
     private suspend fun listener(manager: TransferManager): TransferClient {
         manager.start()
         withTimeout(20_000) {

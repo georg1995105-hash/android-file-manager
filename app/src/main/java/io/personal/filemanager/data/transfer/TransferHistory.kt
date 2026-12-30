@@ -133,6 +133,15 @@ internal class TransferHistory(private val context: Context) {
         return entries.size - gone.size
     }
 
+    /** Explicitly remove old unavailable received records only: never touch any filesystem object. */
+    @Synchronized
+    fun removeReceivedHistoryRows(entries: Collection<Entry>): Int {
+        val current = records.value
+        val gone = entries.distinct().filter { it.received && it in current }.toSet()
+        if (gone.isNotEmpty()) persist(current.filterNot { it in gone })
+        return entries.size - gone.size
+    }
+
     private fun add(entry: Entry) {
         persist(listOf(entry) + records.value.take(49))
     }

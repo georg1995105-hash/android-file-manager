@@ -1,5 +1,7 @@
 package io.personal.filemanager.ui.transfer
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
@@ -137,36 +139,9 @@ fun TransferHistoryScreen() {
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val dates = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
         if (entries.isEmpty()) Text("Здесь появятся последние 50 переданных файлов.")
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(entries) { entry ->
-                val direction = if (entry.received) "Получено" else "Отправлено"
-                val peer = if (entry.peer.isBlank()) "" else " · ${entry.peer}"
-                val hash = if (entry.verified) " · SHA-256 подтверждён" else ""
-                OutlinedButton(onClick = {
-                    if (entry.received) {
-                        scope.launch {
-                            val parent = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    File(entry.path).parentFile?.takeIf { it.isDirectory && it.canonicalFile == it }
-                                }.getOrNull()
-                            }
-                            if (parent != null) {
-                                nav.open(Routes.browser(parent.path))
-                            } else FileActions.toast(context, "Папка недоступна")
-                        }
-                    } else FileActions.toast(context, entry.path)
-                }, modifier = actionSize(), shape = MaterialTheme.shapes.medium) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text("$direction$peer · ${dates.format(Date(entry.time))}")
-                        Text(entry.path, style = MaterialTheme.typography.bodyLarge)
-                        Text(formatSize(entry.size) + hash)
-                        if (entry.received) Text("Открыть папку")
-                    }
-                }
-                if (entry.installable) Button(onClick = { inspect(entry) }, enabled = !checking, modifier = actionSize()) {
-                    Text(if (checking) "Проверяем APK…" else "Проверить и установить APK")
-                }
-            }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            TransferReceivedPreview(history, onOpenAll = {}, standalone = true, onVerifyApk = ::inspect)
         }
             TextButton(onClick = { clearing = true }, enabled = entries.isNotEmpty() && !checking,
                 modifier = Modifier.fillMaxWidth().tvRemoteFocus()) { Text("Очистить историю") }

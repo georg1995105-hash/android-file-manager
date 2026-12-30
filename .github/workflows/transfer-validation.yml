@@ -1,4 +1,4 @@
-name: transfer acceptance (device-only exact v84)
+name: transfer acceptance (one phone residual exact v84)
 on:
   workflow_dispatch:
 permissions:
@@ -17,11 +17,6 @@ jobs:
             target: google_apis
             arch: x86_64
             profile: pixel_7
-          - name: tv
-            api: 30
-            target: android-tv
-            arch: x86
-            profile: tv_1080p
     steps:
       - uses: actions/checkout@v4
       - name: Fetch and verify exact existing APKs and synthetic video
@@ -39,6 +34,23 @@ jobs:
           printf '%s  %s\n' 96419224cf72b49a9bba3b0b55d29138ff03ccb9d83a27ee9f17be204b043bfb "$RUNNER_TEMP/files-video.zip" | sha256sum --strict -c -
           unzip -p "$RUNNER_TEMP/files-video.zip" history-green.mp4 > "$RUNNER_TEMP/history-green.mp4"
           printf '%s  %s\n' edc549bb8711b65fd4ed349a18d3c2c97bedd557611fdec63cd5504cca6f0f15 "$RUNNER_TEMP/history-green.mp4" | sha256sum --strict -c -
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Restore original test identity
+        env:
+          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
+        run: bash tools/restore_debug_keystore.sh
+      - name: Compile replacement test companion only
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:assembleDebugAndroidTest
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk artifacts/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          printf '%s  %s\n' 23439ba0aa976e677453bb00fe457487c422cbce92b5226f12e1e8ec4f74b2c3 artifacts/app/build/outputs/apk/debug/app-universal-debug.apk | sha256sum --strict -c -
+          bash tools/check_debug_signatures.sh artifacts/app/build/outputs/apk/debug/app-universal-debug.apk artifacts/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -115,8 +115,33 @@ class TransferUiTest {
             val last=requireNotNull(receivedPaths[payloads.last().first])
             val card=rule.onNodeWithTag(recordTag(last.path))
             card.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
-            card.performKeyInput { pressKey(Key.DirectionCenter) }
-            rule.onNodeWithTag("tv-media-surface").assertExists()
+            if (isTv) card.performKeyInput { pressKey(Key.DirectionCenter) }
+            else card.performTouchInput { click() }
+            rule.waitUntil(15_000) {
+                rule.onAllNodesWithTag("transfer.history.viewer.resumed", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty() &&
+                    rule.onAllNodesWithText(last.name, substring = false).fetchSemanticsNodes().isNotEmpty()
+            }
+            if (isTv) rule.onNodeWithTag("tv-media-surface").assertExists()
+            // Verify actual cyan JPEG pixels on the phone compositor, not a TV-only tag.
+            if (!isTv) rule.waitUntil(20_000) {
+                runCatching {
+                    val bm = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+                        .uiAutomation.takeScreenshot() ?: return@runCatching false
+                    try {
+                        var total = 0
+                        var cyan = 0
+                        val step = maxOf(4, minOf(bm.width, bm.height) / 80)
+                        for (y in bm.height / 5 until bm.height * 4 / 5 step step)
+                            for (x in bm.width / 5 until bm.width * 4 / 5 step step) {
+                                val c = bm.getPixel(x, y); total++
+                                if (android.graphics.Color.red(c) < 80 && android.graphics.Color.green(c) > 180 &&
+                                    android.graphics.Color.blue(c) > 180) cyan++
+                            }
+                        cyan >= 30 && cyan * 20 >= total
+                    } finally { bm.recycle() }
+                }.getOrDefault(false)
+            }
             rule.back()
             rule.onNodeWithTag(recordTag(last.path)).assertExists()
 
@@ -142,11 +167,16 @@ class TransferUiTest {
             }
             rule.waitUntil(10_000) { rule.onAllNodesWithTag("transfer.received.delete").fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithText("Выбрано: 1").assertExists()
-            rule.onNodeWithTag("transfer.received.delete").performScrollTo()
-                .performSemanticsAction(SemanticsActions.RequestFocus)
-            rule.onNodeWithTag("transfer.received.delete").performKeyInput { pressKey(Key.DirectionCenter) }
-            rule.onNodeWithTag("transfer.received.delete.confirm").performSemanticsAction(SemanticsActions.RequestFocus)
-            rule.onNodeWithTag("transfer.received.delete.confirm").performKeyInput { pressKey(Key.DirectionCenter) }
+            val delete = rule.onNodeWithTag("transfer.received.delete").performScrollTo()
+            if (isTv) {
+                delete.performSemanticsAction(SemanticsActions.RequestFocus)
+                delete.performKeyInput { pressKey(Key.DirectionCenter) }
+            } else delete.performTouchInput { click() }
+            val confirm = rule.onNodeWithTag("transfer.received.delete.confirm")
+            if (isTv) {
+                confirm.performSemanticsAction(SemanticsActions.RequestFocus)
+                confirm.performKeyInput { pressKey(Key.DirectionCenter) }
+            } else confirm.performTouchInput { click() }
             rule.waitUntil(15_000) { !safe.exists() && manager.history.entries.value.none { it.path == safe.path } }
             rule.onNodeWithTag(safeTag).assertDoesNotExist()
         } finally {

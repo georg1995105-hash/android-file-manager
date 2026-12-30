@@ -1,5 +1,12 @@
 package io.personal.filemanager.ui.transfer
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.foundation.border
+import androidx.compose.ui.text.font.FontWeight
+
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -9,7 +16,6 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -541,14 +547,31 @@ private fun TabletReceivedDashboard(
     Column(Modifier.fillMaxWidth().testTag("transfer.recent")) {
         Column(Modifier.fillMaxWidth().testTag("transfer.received"),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Полученные файлы", style = MaterialTheme.typography.titleMedium)
-            if (rows.isEmpty()) Text("Пока нет файлов", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { grid = !grid }, modifier = Modifier.testTag("transfer.received.layout")) {
-                        Text(if (grid) "Список" else "Сетка")
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Полученные файлы", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold)
+                val toggleDescription = if (grid) "Список" else "Сетка"
+                Row(Modifier.clip(RoundedCornerShape(15.dp)).background(transferTileFill)
+                    .testTag("transfer.received.layout")
+                    .clickable(onClickLabel = toggleDescription, role = Role.Button) { grid = !grid }
+                    .padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf(true, false).forEach { isGrid ->
+                        Box(Modifier.size(width = 37.dp, height = 32.dp)
+                            .background(if (grid == isGrid) transferAccent else Color.Transparent, RoundedCornerShape(13.dp)),
+                            contentAlignment = Alignment.Center) {
+                            Icon(if (isGrid) Icons.Outlined.GridView else Icons.Outlined.FormatListBulleted,
+                                if (isGrid) "Сетка" else "Список", Modifier.size(19.dp),
+                                tint = if (grid == isGrid) transferAccentInk else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val n = rows.size
+                val form = if (n % 100 in 11..14) "файлов" else when(n % 10) {1 -> "файл"; in 2..4 -> "файла"; else -> "файлов"}
+                Text(if (n == 0) "Пока нет файлов" else "$n $form", Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                if (rows.isNotEmpty()) {
                     if (inSelection) {
                         TextButton(enabled = selected.isNotEmpty(), onClick = { selecting = false; delete() },
                             modifier = Modifier.testTag("transfer.received.delete")) { Text("Удалить (${selected.size})") }
@@ -557,6 +580,8 @@ private fun TabletReceivedDashboard(
                         Text("Выбрать")
                     }
                 }
+            }
+            if (rows.isNotEmpty()) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val cols = if (grid) (maxWidth / 188.dp).toInt().coerceIn(3, 4) else 1
                     val cellWidth = (maxWidth - 6.dp * (cols - 1)) / cols
@@ -571,7 +596,8 @@ private fun TabletReceivedDashboard(
                                         val marked = id in selected
                                         val tile = Modifier.weight(1f).clip(shape)
                                             .background(if (marked) MaterialTheme.colorScheme.secondaryContainer
-                                                else MaterialTheme.colorScheme.surfaceContainer)
+                                                else transferTileFill)
+                                            .border(1.dp, if (marked) transferAccent else transferHairline, shape)
                                             .combinedClickable(role = Role.Button,
                                                 onClick = { if (inSelection) toggle(entry) else open(entry) },
                                                 onLongClick = { selecting = true; toggle(entry) })
@@ -579,7 +605,7 @@ private fun TabletReceivedDashboard(
                                             .padding(horizontal = 9.dp, vertical = 6.dp)
                                         val title: @Composable () -> Unit = {
                                             Text((if (marked) "✓ " else "") + entry.name,
-                                                style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis)
                                             val date = remember(entry.time, context.resources.configuration) {
                                                 android.text.format.DateFormat.getDateFormat(context).format(java.util.Date(entry.time))
@@ -590,16 +616,16 @@ private fun TabletReceivedDashboard(
                                         }
                                         val preview: @Composable () -> Unit = {
                                             val file = source?.file
-                                            val mediaFrame = if (grid) Modifier.fillMaxWidth() else Modifier
+                                            val mediaFrame = if (grid) Modifier.fillMaxWidth() else Modifier.width(80.dp)
                                             Box(if (file == null) mediaFrame else mediaFrame.testTag("transfer.received." + file.path)) {
-                                                HistoryThumbnail(entry, source, if (grid) tileMediaHeight else 44.dp,
-                                                    "transfer.history.preview." + id, wide = grid)
+                                                HistoryThumbnail(entry, source, if (grid) tileMediaHeight else 58.dp,
+                                                    "transfer.history.preview." + id, wide = true)
                                             }
                                         }
                                         if (grid) Column(tile, verticalArrangement = Arrangement.spacedBy(4.dp)) { preview(); title() }
-                                        else Row(tile.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
+                                        else Row(tile.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            preview(); Column(Modifier.weight(1f)) { title() }
+                                            preview(); Column(Modifier.weight(1f)) { title() }; Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }

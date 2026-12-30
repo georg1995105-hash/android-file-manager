@@ -668,7 +668,7 @@ internal fun TransferPeerPanel(
     val rows = transferDeviceRows(knownPins, verifiedNearby, observed, selectedPin?.takeIf { it in knownPins.values }, connectedName)
     var offlineExpanded by rememberSaveable { mutableStateOf(false) }
     val offlineRows = rows.filter { it.endpoint == null && !it.selected }
-    val displayedRows = transferVisibleRows(rows, offlineExpanded)
+    val displayedRows = if (isTv || offlineExpanded || rows.size > 6) transferVisibleRows(rows, offlineExpanded) else rows
     val choosingRecipient = externalUris.isNotEmpty() || (own.shared > 0 && session.hasSendConsent(manager.selectedFiles()))
     val unknownNearby = visible.filterNot { it.address in verifiedNearby }.distinctBy { it.address }
     val devices: @Composable () -> Unit = {
@@ -681,13 +681,15 @@ internal fun TransferPeerPanel(
                 Text("${if (isTv) rows.size else rows.size + unknownNearby.size}", style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Column(Modifier.fillMaxWidth().then(if (isTv) Modifier else Modifier.transferPlate(tile = true, radius = 16)
+                .padding(horizontal = 10.dp, vertical = 4.dp))) {
             if (rows.isEmpty() && (isTv || unknownNearby.isEmpty())) Text(if (isTv) "Подключите устройство по QR-коду." else "Нет устройств",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else if (displayedRows.isEmpty() && (isTv || unknownNearby.isEmpty())) Text("Нет доступных устройств",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (displayedRows.isNotEmpty()) {
-                Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
-                    .padding(horizontal = 6.dp, vertical = 3.dp)) {
+                Column(Modifier.fillMaxWidth().then(if (isTv) Modifier.nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
+                    .padding(horizontal = 6.dp, vertical = 3.dp) else Modifier)) {
                     displayedRows.forEachIndexed { index, row ->
                         val (pin, name, endpoint, selected) = row
                         key(pin) {
@@ -726,17 +728,16 @@ internal fun TransferPeerPanel(
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp), tint = statusTint)
-                                if (!isTv) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.bodyMedium)
-                                    Text(stateLabel, maxLines = 1, color = statusTint, style = MaterialTheme.typography.labelMedium)
-                                } else Column(Modifier.weight(1f)) {
+                                if (!isTv) {
+                                    ReferencePeerLine(name, stateLabel, statusTint)
+                                } else {
+                                    Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp), tint = statusTint)
+                                    Column(Modifier.weight(1f)) {
                                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyLarge)
                                     Text(if (selected) "Выбрано · $stateLabel" else stateLabel,
                                         style = MaterialTheme.typography.labelMedium, color = statusTint)
+                                }
                                 }
                                 if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = "Выбранное устройство",
                                     tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
@@ -746,7 +747,7 @@ internal fun TransferPeerPanel(
                     }
                 }
             }
-            if (offlineRows.isNotEmpty()) {
+            if (offlineRows.isNotEmpty() && (isTv || rows.size > 6)) {
                 TextButton(onClick = { offlineExpanded = !offlineExpanded },
                     modifier = Modifier.fillMaxWidth().tvRemoteFocus().testTag("transfer.devices.offline")) {
                     Text(if (offlineExpanded) "Свернуть недоступные" else "Недоступные (${offlineRows.size})",
@@ -760,15 +761,21 @@ internal fun TransferPeerPanel(
                 unknownNearby.forEach { candidate ->
                 key(candidate.address) {
                     val label = candidate.name.removePrefix("Мои файлы ").ifBlank { "Устройство рядом" }
-                    OutlinedButton(enabled = canConnect, onClick = { selectDiscovered(candidate.address) },
+                    if (isTv) OutlinedButton(enabled = canConnect, onClick = { selectDiscovered(candidate.address) },
                         modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
-                        if (isTv) Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Не сопряжено", style = MaterialTheme.typography.labelMedium)
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        if (displayedRows.isNotEmpty() || candidate != unknownNearby.first())
+                            HorizontalDivider(color = transferHairline.copy(alpha = .65f))
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(enabled = canConnect, role = Role.Button) { selectDiscovered(candidate.address) }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ReferencePeerLine(label, "Не сопряжено", MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
+            }
             }
             }
         }

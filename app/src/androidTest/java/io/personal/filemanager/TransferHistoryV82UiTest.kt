@@ -339,6 +339,27 @@ class TransferHistoryV82UiTest {
                     kotlin.math.abs(scanBounds.top-qrBounds.top)<3 && scanBounds.bottom <= sendBounds.top+1)
                 rule.onNodeWithTag("transfer.more").assertDoesNotExist()
                 screenshot("phone-transfer")
+                // Actual camera preview in an emulator with its synthetic rear camera.
+                activate(scan)
+                val cameraTag = "transfer.qr.camera"
+                rule.waitUntil(12_000) { rule.onAllNodesWithTag(cameraTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+                val ratioTag = "transfer.qr.zoom.ratio"
+                val hasZoom = runCatching {
+                    rule.waitUntil(6_000) { rule.onAllNodesWithTag(ratioTag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+                    true
+                }.getOrDefault(false)
+                if (hasZoom) {
+                    fun ratio(): String = rule.onNodeWithTag(ratioTag,useUnmergedTree=true).fetchSemanticsNode()
+                        .config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString { it.text }
+                    val before = ratio()
+                    val increase=rule.onNodeWithTag("transfer.qr.zoom.in")
+                    increase.assertIsEnabled().performClick()
+                    rule.waitUntil(7_000) { runCatching { ratio()!=before }.getOrDefault(false) }
+                    stage("qr-camera-native-zoom-readback-pass")
+                    screenshot("scanner-zoom")
+                } else stage("qr-camera-native-preview-only-zoom-not-exposed-by-avd")
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                rule.waitUntil(8_000) { rule.onAllNodesWithTag(cameraTag,useUnmergedTree=true).fetchSemanticsNodes().isEmpty() }
                 rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-SETTINGS").fetchSemanticsNodes().isNotEmpty() }
                 activate(rule.onNodeWithTag("hub-tab-SETTINGS"))
                 val storage = rule.onNode(hasText("Хранилище") and hasClickAction() and !hasTestTag("hub-tab-STORAGE"))

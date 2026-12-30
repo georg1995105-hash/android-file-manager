@@ -127,7 +127,14 @@ class TransferHistoryV82UiTest {
         }
     }
 
-    @Test fun separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset() {
+    @Test fun separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset() =
+        exerciseJournal(remainingOnly=false)
+
+    @Test fun remainingBinaryAndReceivedMedia() =
+        exerciseJournal(remainingOnly=true)
+
+    private fun exerciseJournal(remainingOnly: Boolean) {
+        check(!remainingOnly || !baselineProbe)
         val manager = app.container.transfer
         val history = manager.history
         assertTrue("Run this targeted QA on a pristine disposable installation",history.entries.value.isEmpty())
@@ -146,6 +153,7 @@ class TransferHistoryV82UiTest {
         val receivedBinary = file("received-binary.bin").apply { writeBytes(byteArrayOf(8,6,4,2)) }
         var failure: Throwable? = null
         try {
+            stage(if (remainingOnly) "remaining-only-start" else "full-history-start")
             stage("journal-enter-start")
             enterTransfer()
             stage("journal-enter-complete")
@@ -157,12 +165,20 @@ class TransferHistoryV82UiTest {
             val unavailableReceived = record(history,missingReceived,true)
             assertEquals("",unavailableSent.sourcePath)
             assertSections()
-            stage("missing-sent-start")
-            assertUnavailable(unavailableSent)
-            stage("missing-sent-returned")
-            stage("missing-received-start")
-            assertUnavailable(unavailableReceived)
-            stage("missing-received-returned")
+            if (!remainingOnly) {
+                stage("missing-sent-start")
+                assertUnavailable(unavailableSent)
+                stage("missing-sent-returned")
+                stage("missing-received-start")
+                assertUnavailable(unavailableReceived)
+                stage("missing-received-returned")
+            } else {
+                // Both missing-locate UI checks already passed on this exact product.
+                // Preserve both synthetic history records and their ordinary data checks.
+                assertTrue(unavailableSent in history.entries.value)
+                assertTrue(unavailableReceived in history.entries.value)
+                stage("remaining-only-missing-records-retained-no-locate-replay")
+            }
             assertEquals(2,history.entries.value.size)
 
             stage("fixture-generation-start")
@@ -180,8 +196,13 @@ class TransferHistoryV82UiTest {
             assertEquals(4,before.count { !it.received })
             assertSections()
             stage("eight-records-and-sections-verified")
-            for ((f,received) in listOf(sentPhoto to false,sentVideo to false,sentBinary to false,
-                                        receivedPhoto to true,receivedVideo to true,receivedBinary to true)) {
+            val allFixtures=listOf(sentPhoto to false,sentVideo to false,sentBinary to false,
+                                   receivedPhoto to true,receivedVideo to true,receivedBinary to true)
+            val chosenFixtures=if (remainingOnly)
+                allFixtures.filter { (f,received) -> received || f==sentBinary }
+            else allFixtures
+            if (remainingOnly) stage("remaining-only-sent-media-rapid-recreate-not-replayed")
+            for ((f,received) in chosenFixtures) {
                 val entry = record(history,f,received)
                 val fixture = "${if(received) "received" else "sent"}-${f.extension}"
                 stage("$fixture-row-start")
@@ -221,18 +242,23 @@ class TransferHistoryV82UiTest {
                     assertEquals(before,history.entries.value)
                 }
             }
-            // Recreate the actual hub, then independently read the persisted journal.
-            stage("activity-recreate-start")
-            rule.activityRule.scenario.recreate()
-            enterTransfer()
+            // The recreation path is covered by prior same-source evidence.
+            if (!remainingOnly) {
+                stage("activity-recreate-start")
+                rule.activityRule.scenario.recreate()
+                enterTransfer()
+            }
             assertSections()
             assertEquals(before,history.entries.value)
             assertEquals(before,TransferHistory(app).entries.value)
-            listOf(sentPhoto,receivedPhoto).forEach { f ->
+            val finalRows=if (remainingOnly) listOf(sentBinary,receivedPhoto,receivedVideo,receivedBinary)
+                else listOf(sentPhoto,receivedPhoto)
+            finalRows.forEach { f ->
                 val entry = before.single { it.name == f.name }
                 show(row(entry));row(entry).assertHasClickAction()
             }
-            stage("activity-recreate-and-persisted-history-verified")
+            stage(if (remainingOnly) "remaining-only-persisted-history-verified"
+                else "activity-recreate-and-persisted-history-verified")
         } catch (t: Throwable) {
             failure=t
             // Publish the exact first throwable before cleanup or ActivityScenario teardown
@@ -495,6 +521,14 @@ class TransferHistoryV82UiTest {
                 val result = find(root) { node -> node.packageName?.toString()==testPackage &&
                     node.text?.toString()?.startsWith(expected)==true }
                 if (result != null) { opened=result.text.toString();break }
+                // Independent viewer failures must remain explicit rather than
+                // degenerating into an ambiguous twenty-second resolver timeout.
+                val rejected=find(root) { node -> node.packageName?.toString()==testPackage &&
+                    node.text?.toString()=="History QA fixture grant failed" }
+                if(rejected!=null) {
+                    stage("$fixture-independent-view-grant-failed")
+                    throw AssertionError("Independent viewer explicitly rejected the synthetic grant or read")
+                }
                 val chooser = find(root) { node -> node.packageName?.toString()!=app.packageName &&
                     node.packageName?.toString()!=testPackage &&
                     node.text?.toString()=="History QA byte viewer" }

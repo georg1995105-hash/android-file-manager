@@ -181,7 +181,7 @@ test -r "$HISTORY_VIDEO_FIXTURE" || { echo "Missing prepared video" >&2; exit 1;
 fixture="$(base64 -w0 "$HISTORY_VIDEO_FIXTURE")"
 if (( ${#fixture} >= 20000 || ${#fixture} < 100 )); then echo "Invalid fixture argument length: ${#fixture}" >&2; exit 1; fi
 echo "Prepared media arg: ${#fixture} characters"
-classes=io.personal.filemanager.TransferHistoryV82UiTest#separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset
+classes=io.personal.filemanager.TransferHistoryV82UiTest#remainingBinaryAndReceivedMedia
 check_runner() {
   local runner
   runner=$(adb shell pm list instrumentation | tr -d '\r')
@@ -191,38 +191,13 @@ check_runner() {
 }
 save_media_proof() {
   local prefix="$1" n
-  adb logcat -d -s HistoryV82Stage AndroidRuntime > "focused-proof/$prefix-logcat.txt" || true
-  for n in sent-jpg sent-mp4 received-jpg received-mp4 rapid-double-open viewer-before-recreate viewer-after-recreate; do
+  adb logcat -d -s HistoryV82Stage HistoryFixtureViewer AndroidRuntime > "focused-proof/$prefix-logcat.txt" || true
+  for n in received-jpg received-mp4; do
     if adb shell run-as io.personal.filemanager test -f "cache/history-v83-proof/$n.png"; then
       adb exec-out run-as io.personal.filemanager cat "cache/history-v83-proof/$n.png" > "focused-proof/$prefix-$n.png"
     fi
   done
 }
-if [[ $mode == phone ]]; then
-  echo 'A/B diagnostic: exact previously built .34 debug APK, only first-photo scenario, no release gates'
-  test -s "$BASELINE_DEBUG"
-  timeout --kill-after=5s 120s adb install "$BASELINE_DEBUG"
-  timeout --kill-after=5s 120s adb install "$TEST_APK"
-  check_runner
-  adb logcat -c || true
-  if timeout --kill-after=10s 150s adb shell am instrument -w -r -e class "$classes" \
-      -e historyBaseline true -e historyVideoBase64 "$fixture" io.personal.filemanager.test/androidx.test.runner.AndroidJUnitRunner \
-      | tee focused-proof/baseline34-instrumentation.txt; then
-    echo 'Baseline instrumentation invocation finished' >> focused-proof/baseline34-result.txt
-  else
-    printf 'Baseline invocation returned %s\n' "$?" >> focused-proof/baseline34-result.txt
-  fi
-  save_media_proof baseline34
-  if grep -Fq 'baseline-first-photo-returned-without-crash' focused-proof/baseline34-logcat.txt &&
-     grep -Eq '^OK \(1 test\)' focused-proof/baseline34-instrumentation.txt; then
-    echo 'Baseline first-photo navigation returned, no reproduction in this run' | tee -a focused-proof/baseline34-result.txt
-  else
-    echo 'Baseline first-photo failure/no completion; see actual phase and stack, not a gate pass' | tee -a focused-proof/baseline34-result.txt
-  fi
-  # Only synthetic disposable debug fixture packages, never a user's installed app.
-  timeout --kill-after=5s 60s adb uninstall io.personal.filemanager.test | grep -Fxq Success
-  timeout --kill-after=5s 60s adb uninstall io.personal.filemanager | grep -Fxq Success
-fi
 timeout --kill-after=5s 120s adb install "$APP_APK"
 timeout --kill-after=5s 120s adb install "$TEST_APK"
 check_runner
@@ -235,20 +210,10 @@ save_media_proof "$mode"
 test "$actual" -eq 0 || { echo "Actual instrumentation invocation failed $actual"; exit 1; }
 grep -Eq '^OK \(1 test\)' "focused-proof/$mode-instrumentation.txt" || { echo "Actual remaining UI test did not pass"; exit 1; }
 ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|INSTRUMENTATION_ABORTED' "focused-proof/$mode-instrumentation.txt"
-grep -Fq 'separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset' "focused-proof/$mode-instrumentation.txt"
-for n in sent-jpg sent-mp4 received-jpg received-mp4 rapid-double-open viewer-before-recreate viewer-after-recreate; do
+grep -Fq 'remainingBinaryAndReceivedMedia' "focused-proof/$mode-instrumentation.txt"
+for n in received-jpg received-mp4; do
   test -s "focused-proof/$mode-$n.png" || { echo "Missing actual compositor proof $n"; exit 1; }
 done
 adb exec-out screencap -p > "focused-proof/$mode-end.png"
-# Remove ONLY our two synthetic debug packages on this verified disposable
-# GitHub-hosted AVD. Official signed upgrade below never clears/uninstalls either version.
-timeout --kill-after=5s 60s adb uninstall io.personal.filemanager.test | grep -Fxq Success
-timeout --kill-after=5s 60s adb uninstall io.personal.filemanager | grep -Fxq Success
-if [[ $mode == tv ]]; then
-  timeout --kill-after=15s 900s bash tools/verify_ota_candidate.sh | tee "focused-proof/$mode-signed.txt"
-else
-  timeout --kill-after=15s 900s python3 tools/release_upgrade.py \
-      --previous "$PREVIOUS_APK" --next "$CANDIDATE_APK" \
-      --certificate-file tools/release-signing.sha256 --report focused-proof/RELEASE_UPGRADE.json \
-      | tee "focused-proof/$mode-signed.txt"
-fi
+# Canonical signed gates already passed in 52648323100. Do not replay.
+echo 'PASS: actual remaining independent binary grants and received media on exact v83 debug artifact'

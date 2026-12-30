@@ -6,8 +6,8 @@ bash tools/check_debug_signatures.sh "$apk" "$test_apk"
 adb install -r "$apk"
 adb install -r "$test_apk"
 adb shell appops set --uid io.personal.filemanager MANAGE_EXTERNAL_STORAGE allow
-fixture="$RUNNER_TEMP/pfm-tv-test.mp4"
-ffmpeg -v error -f lavfi -i color=c=green:s=160x128:r=10 -t 1 -c:v libx264 -pix_fmt yuv420p -movflags +faststart -y "$fixture"
+fixture="$RUNNER_TEMP/history-green.mp4"
+printf '%s  %s\n' edc549bb8711b65fd4ed349a18d3c2c97bedd557611fdec63cd5504cca6f0f15 "$fixture" | sha256sum --strict -c -
 adb shell mkdir -p /sdcard/Download
 adb push "$fixture" /sdcard/Download/pfm-tv-test.mp4
 adb shell am instrument -w -r -e class io.personal.filemanager.TransferIntegrationTest,io.personal.filemanager.TransferUiTest,io.personal.filemanager.TransferBatchLifecycleTest io.personal.filemanager.test/androidx.test.runner.AndroidJUnitRunner | tee transfer-instrumentation.log

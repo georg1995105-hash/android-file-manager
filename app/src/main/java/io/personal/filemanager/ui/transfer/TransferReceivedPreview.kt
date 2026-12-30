@@ -122,7 +122,7 @@ internal fun TransferReceivedPreview(
     val received = records.filter { it.received }
     val receivedRows = received
     val chosen = received.filter { historyId(it) in selected }
-    val visible = receivedRows
+    val visible = if (standalone) records else receivedRows
     val nav = LocalNavigator.current
     val origin = LocalLifecycleOwner.current
     var opening by remember(origin) { mutableStateOf(false) }
@@ -138,6 +138,7 @@ internal fun TransferReceivedPreview(
     }
     var grid by rememberSaveable(layoutKey) { mutableStateOf(layoutPrefs.getBoolean(layoutKey, tvRail)) }
     var limit by rememberSaveable { mutableIntStateOf(8) }
+    var sentLimit by rememberSaveable { mutableIntStateOf(8) }
     var inaccessible by remember { mutableStateOf<TransferHistory.Entry?>(null) }
     var locateTime by rememberSaveable { mutableStateOf<Long?>(null) }
     var locatePath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -162,7 +163,7 @@ internal fun TransferReceivedPreview(
     val available = resolved.orEmpty()
     fun openSource(record: TransferHistory.Entry, source: HistorySource) {
         if (source.file != null) {
-            nav.openFileFrom(origin, source.file, available.values.mapNotNull { it.file }.distinctBy { it.path })
+            nav.openFileFrom(origin, source.file, available.filterKeys { it.received == record.received }.values.mapNotNull { it.file }.distinctBy { it.path })
         } else if (source.uri != null && nav.isFileOriginCurrent(origin) &&
             origin.lifecycle.currentState == Lifecycle.State.RESUMED) {
             FileActions.openContentUri(context, source.uri, FileActions.mimeOf(record.name))
@@ -345,6 +346,21 @@ internal fun TransferReceivedPreview(
                     modifier = Modifier.testTag("transfer.received.all").tvRemoteFocus()) { Text("Показать ещё") }
             }
         }
+        // The separate history destination preserves sent originals and allows
+        // preview/open without offering deletion of the sender's source.
+        if (standalone) {
+            val sent = records.filterNot { it.received }
+            if (sent.isNotEmpty()) Column(Modifier.fillMaxWidth().testTag("transfer.sent"),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("Отправленные файлы", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                sent.take(sentLimit).forEach { row -> key(historyId(row)) {
+                    ReceivedListRow(row, available[row], resolved != null, false, false, isTv,
+                        onClick = { open(row) }, onLong = null, onDelete = null)
+                } }
+                if (sent.size > sentLimit) TextButton(onClick = { sentLimit += 12 },
+                    modifier = Modifier.tvRemoteFocus()) { Text("Показать ещё") }
+            }
+        }
     }
 }
 
@@ -407,13 +423,13 @@ private fun receivedDate(record: TransferHistory.Entry): String {
 @Composable
 private fun ReceivedListRow(record: TransferHistory.Entry, source: HistorySource?, sourcesResolved: Boolean,
     marked: Boolean, choosing: Boolean, isTv: Boolean,
-    onClick: () -> Unit, onLong: () -> Unit, onDelete: () -> Unit) {
+    onClick: () -> Unit, onLong: (() -> Unit)?, onDelete: (() -> Unit)?) {
     val id = historyId(record)
     val shape = RoundedCornerShape(12.dp)
     val rowFocus = remember(id) { FocusRequester() }
     val deleteFocus = remember(id) { FocusRequester() }
     var focused by remember(id) { mutableStateOf(false) }
-    val right = if (isTv && !choosing) Modifier.focusRequester(rowFocus)
+    val right = if (isTv && !choosing && onDelete != null) Modifier.focusRequester(rowFocus)
         .focusProperties { this.right = deleteFocus } else Modifier
     Row(Modifier.fillMaxWidth().clip(shape).background(if (marked)
         MaterialTheme.colorScheme.secondaryContainer else Color.Transparent),
@@ -421,10 +437,10 @@ private fun ReceivedListRow(record: TransferHistory.Entry, source: HistorySource
         Row(Modifier.weight(1f).then(right).onFocusChanged { focused = it.isFocused }
             .tvRemoteFocus(shape).clip(shape).tvFileRemoteClick(isTv, { focused }, onClick, onLong)
             .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLong)
-            .semantics { selected = marked }.testTag("transfer.history.received.$id")
+            .semantics { selected = marked }.testTag("transfer.history." + (if(record.received) "received." else "sent.") + id)
             .padding(start = 8.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val tag = source?.file?.let { "transfer.received." + it.path }
+            val tag = if (record.received) source?.file?.let { "transfer.received." + it.path } else null
             Box(if (tag == null) Modifier else Modifier.testTag(tag)) {
                 HistoryThumbnail(record, source, if (isTv) 46.dp else 48.dp,
                     "transfer.history.preview.$id", plainGlyph = true)
@@ -442,7 +458,7 @@ private fun ReceivedListRow(record: TransferHistory.Entry, source: HistorySource
                 if (marked) "Выбрано" else "Не выбрано", Modifier.size(22.dp),
                 tint = if (marked) transferAccent else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (!choosing) {
+        if (!choosing && onDelete != null) {
             val left = if (isTv) Modifier.focusRequester(deleteFocus).focusProperties {
                 this.left = rowFocus
             } else Modifier

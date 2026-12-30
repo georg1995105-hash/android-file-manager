@@ -142,37 +142,6 @@ fun TransferHistoryScreen() {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             TransferReceivedPreview(history, onOpenAll = {}, standalone = true, onVerifyApk = ::inspect)
-            val sent = entries.filterNot { it.received }
-            if (sent.isNotEmpty()) Text("Отправленные файлы", style = MaterialTheme.typography.titleMedium)
-            sent.forEach { entry ->
-                val direction = "Отправлено"
-                val peer = if (entry.peer.isBlank()) "" else " · ${entry.peer}"
-                val hash = if (entry.verified) " · SHA-256 подтверждён" else ""
-                OutlinedButton(onClick = {
-                    if (entry.received) {
-                        scope.launch {
-                            val parent = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    File(entry.path).parentFile?.takeIf { it.isDirectory && it.canonicalFile == it }
-                                }.getOrNull()
-                            }
-                            if (parent != null) {
-                                nav.open(Routes.browser(parent.path))
-                            } else FileActions.toast(context, "Папка недоступна")
-                        }
-                    } else FileActions.toast(context, entry.path)
-                }, modifier = actionSize(), shape = MaterialTheme.shapes.medium) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text("$direction$peer · ${dates.format(Date(entry.time))}")
-                        Text(entry.path, style = MaterialTheme.typography.bodyLarge)
-                        Text(formatSize(entry.size) + hash)
-                        if (entry.received) Text("Открыть папку")
-                    }
-                }
-                if (entry.installable) Button(onClick = { inspect(entry) }, enabled = !checking, modifier = actionSize()) {
-                    Text(if (checking) "Проверяем APK…" else "Проверить и установить APK")
-                }
-            }
         }
             TextButton(onClick = { clearing = true }, enabled = entries.isNotEmpty() && !checking,
                 modifier = Modifier.fillMaxWidth().tvRemoteFocus()) { Text("Очистить историю") }

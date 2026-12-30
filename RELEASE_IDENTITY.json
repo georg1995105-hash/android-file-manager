@@ -1,14 +1,14 @@
 [
   {
     "package": "io.personal.filemanager",
-    "version_code": 83,
-    "version_name": "0.13.35",
+    "version_code": 88,
+    "version_name": "0.13.40",
     "certificate_sha256": "d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7",
-    "sha256": "5e6743cad47365ae6279abf65c0006e3d95ac2bbf7cb4db93be04f6190bfa41e",
+    "sha256": "3d19c4ba4210a853510a4335ec207237985e398a3ff4968a8695b15ab0840e2e",
     "signature_verified": true,
     "debuggable": false,
     "zipalign_16k": true,
-    "file": "personal-file-manager-0.13.35-release-vc83-universal.apk",
+    "file": "personal-file-manager-0.13.40-release-vc88-universal.apk",
     "abi": "universal"
   }
 ]

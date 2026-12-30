@@ -678,12 +678,12 @@ internal fun TransferPeerPanel(
                 horizontalArrangement = if (isTv) Arrangement.spacedBy(12.dp) else Arrangement.Start) {
                 Text("Устройства", (if (isTv) Modifier else Modifier.weight(1f)).semantics { heading() },
                     style = MaterialTheme.typography.titleMedium)
-                Text("${rows.size}", style = MaterialTheme.typography.labelLarge,
+                Text("${if (isTv) rows.size else rows.size + unknownNearby.size}", style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (rows.isEmpty()) Text("Подключите устройство по QR-коду.",
+            if (rows.isEmpty() && (isTv || unknownNearby.isEmpty())) Text(if (isTv) "Подключите устройство по QR-коду." else "Нет устройств",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else if (displayedRows.isEmpty()) Text("Нет доступных устройств",
+            else if (displayedRows.isEmpty() && (isTv || unknownNearby.isEmpty())) Text("Нет доступных устройств",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (displayedRows.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
@@ -697,7 +697,7 @@ internal fun TransferPeerPanel(
                                 foreground && it.fresh(pin, networkEpoch, resumeRevision)
                             }?.proof
                             val authorizedOnline = online && permission == TransferPermissionProof.AUTHORIZED
-                            val unseen = wideLayout && !online && (!foreground ||
+                            val unseen = (wideLayout || !isTv) && !online && (!foreground ||
                                 (cachedTargets.none { it.expectedPin == pin } &&
                                     visible.none { knownPins[it.name.removePrefix("Мои файлы ")] == pin }))
                             val checking = !online && ((foreground && pin !in checkedPins) || (busy && selected))
@@ -727,7 +727,12 @@ internal fun TransferPeerPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp), tint = statusTint)
-                                Column(Modifier.weight(1f)) {
+                                if (!isTv) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyMedium)
+                                    Text(stateLabel, maxLines = 1, color = statusTint, style = MaterialTheme.typography.labelMedium)
+                                } else Column(Modifier.weight(1f)) {
                                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyLarge)
                                     Text(if (selected) "Выбрано · $stateLabel" else stateLabel,
@@ -751,12 +756,18 @@ internal fun TransferPeerPanel(
                 }
             }
             if (unknownNearby.isNotEmpty()) {
-                Text("Устройства рядом", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                if (isTv) Text("Устройства рядом", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
                 unknownNearby.forEach { candidate ->
                 key(candidate.address) {
                     val label = candidate.name.removePrefix("Мои файлы ").ifBlank { "Устройство рядом" }
                     OutlinedButton(enabled = canConnect, onClick = { selectDiscovered(candidate.address) },
-                        modifier = Modifier.fillMaxWidth().tvRemoteFocus()) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        modifier = Modifier.fillMaxWidth().tvRemoteFocus()) {
+                        if (isTv) Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Не сопряжено", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
             }
             }

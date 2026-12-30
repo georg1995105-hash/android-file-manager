@@ -139,6 +139,10 @@ fun TransferScreen(
     }
     val compact = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
     val tvFooterHeight = minOf(216.dp, LocalConfiguration.current.screenHeightDp.dp / 3)
+    val window = LocalConfiguration.current
+    val stackTablet = !isTv && !compact && (window.screenWidthDp < 840 || window.screenWidthDp <= window.screenHeightDp)
+    var requestPhonePicker by remember { mutableStateOf(false) }
+    var allowPhonePicker by remember { mutableStateOf(false) }
     var pickReceiveFolder by rememberSaveable { mutableStateOf(false) }
     val receiveStatus: @Composable () -> Unit = {
         val receiving = state.receiving
@@ -208,46 +212,34 @@ fun TransferScreen(
         }
         Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth().weight(1f)
             .then(if (isTv) Modifier.testTag("transfer.tv.connections") else Modifier)) {
-        Column(Modifier.weight(if (isTv) .45f else if (!compact) .52f else 1f)
+        Column(Modifier.weight(if (isTv) .45f else if (!compact && !stackTablet) .37f else 1f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (!isTv) {
-                val ready = state.running && state.addresses.isNotEmpty()
-                val status = when {
-                    ready -> "Готов к приёму"
-                    state.running && state.browserAddresses.isNotEmpty() -> "Приём по QR"
-                    state.running -> "Нужна локальная сеть"
-                    else -> "Ожидание подключения"
-                }
-                val statusTint = if (ready) Color(0xFF80D6A4) else AppColors.TextSecondary
                 Row(Modifier.fillMaxWidth().testTag("transfer.phone.header"),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Передача", style = MaterialTheme.typography.titleLarge)
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.testTag("transfer.phone.availability")) {
-                            Box(Modifier.size(7.dp).background(statusTint, CircleShape))
-                            Text(status, style = MaterialTheme.typography.labelMedium, color = statusTint)
-                        }
-                    }
+                    Spacer(Modifier.weight(1f))
+                    if (state.running && state.addresses.isNotEmpty())
+                        Text("● В сети", style = MaterialTheme.typography.labelLarge, color = Color(0xFF80D6A4))
                     IconButton(onClick = { additional = true }, modifier = Modifier.tvRemoteFocus()
                         .testTag("transfer.more")) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "Дополнительно")
                     }
                 }
+                if (!compact) Button(enabled = allowPhonePicker, onClick = { requestPhonePicker = true },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("transfer.send.files")) {
+                    Text("Отправить файлы")
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    if (hasCamera) Button(onClick = ::scanRecipient,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                    OutlinedButton(enabled = hasCamera, onClick = ::scanRecipient,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("transfer.add.device")) {
-                        Text("Сканировать QR", maxLines = 2)
+                        Text("Сканировать", maxLines = 1)
                     }
                     OutlinedButton(onClick = { myQr = true },
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("transfer.my.qr")) {
-                        Text("Мой QR-код", maxLines = 2)
+                        Text("Мой QR", maxLines = 1)
                     }
                 }
             }
@@ -296,6 +288,16 @@ fun TransferScreen(
                     fun chooseFiles() {
                         if (!canChoose) return
                         if (isTv) localPicker = true else sourceOpen = true
+                    }
+                    if (!isTv) {
+                        val available = canChoose && incomingShared.isEmpty() && !(state.shared > 0 && manager.peerSession.hasSendConsent(manager.selectedFiles()))
+                        SideEffect { allowPhonePicker = available }
+                        LaunchedEffect(requestPhonePicker) {
+                            if (requestPhonePicker) {
+                                requestPhonePicker = false
+                                if (available) chooseFiles()
+                            }
+                        }
                     }
                     fun chooseProvider(source: TransferSource?) {
                         if (!canChoose) return
@@ -381,14 +383,15 @@ fun TransferScreen(
                     if (!isTv) TransferSecurityContent(state.fingerprint)
                 },
             )
+            if (stackTablet) TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
             // Phone is for sending/receiving, not duplicating the file browser.
         }
         if (isTv) Column(Modifier.weight(.55f).fillMaxHeight().padding(end = 20.dp, top = 2.dp, bottom = 2.dp)
             .testTag("transfer.tv.qr.panel"),
             horizontalAlignment = Alignment.CenterHorizontally) {
             TransferPairingPanel(manager, state, true, ::startListener)
-        } else if (!compact) {
-            Column(Modifier.weight(.48f).fillMaxHeight().verticalScroll(rememberScrollState())
+        } else if (!compact && !stackTablet) {
+            Column(Modifier.weight(.63f).fillMaxHeight().verticalScroll(rememberScrollState())
                 .padding(start = 4.dp, end = 20.dp, top = 10.dp, bottom = 10.dp)) {
                 TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
             }
@@ -404,6 +407,9 @@ fun TransferScreen(
                 TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
             }
         }
+        if (compact) Button(enabled = allowPhonePicker, onClick = { requestPhonePicker = true },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                .heightIn(min = 50.dp).testTag("transfer.send.files")) { Text("Отправить файлы") }
     }
     if (!isTv && myQr) AlertDialog(
         onDismissRequest = { myQr = false },

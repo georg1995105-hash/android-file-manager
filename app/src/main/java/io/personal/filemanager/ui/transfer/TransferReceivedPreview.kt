@@ -247,6 +247,12 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
             },
             dismissButton = { TextButton(onClick = { inaccessible = null }, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") } })
     }
+    if (!isTv && androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600) {
+        TabletReceivedDashboard(receivedRows, available, resolved != null, selected,
+            open = ::open, toggle = ::toggle, clear = { selected = emptySet() },
+            delete = { if (chosen.isNotEmpty()) confirmDelete = true })
+        return
+    }
     Column(Modifier.fillMaxWidth().testTag("transfer.recent"),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 12.dp)) {
         if (!isTv && chosen.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -495,6 +501,94 @@ private fun HistoryThumbnail(record: TransferHistory.Entry, source: HistorySourc
                 }
             }
             bitmap?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().testTag(tag)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TabletReceivedDashboard(
+    rows: List<TransferHistory.Entry>, available: Map<TransferHistory.Entry, HistorySource>,
+    resolved: Boolean, selected: Set<String>, open: (TransferHistory.Entry) -> Unit,
+    toggle: (TransferHistory.Entry) -> Unit, clear: () -> Unit, delete: () -> Unit,
+) {
+    val context = LocalContext.current
+    var grid by rememberSaveable { mutableStateOf(false) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var limit by rememberSaveable { mutableIntStateOf(8) }
+    val shape = RoundedCornerShape(14.dp)
+    val inSelection = selecting || selected.isNotEmpty()
+    BackHandler(enabled = inSelection) { selecting = false; clear() }
+    Column(Modifier.fillMaxWidth().testTag("transfer.recent")) {
+        Column(Modifier.fillMaxWidth().testTag("transfer.received"),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Полученные файлы", style = MaterialTheme.typography.titleMedium)
+            if (rows.isEmpty()) Text("Пока нет файлов", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { grid = !grid }, modifier = Modifier.testTag("transfer.received.layout")) {
+                        Text(if (grid) "Список" else "Сетка")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (inSelection) {
+                        TextButton(enabled = selected.isNotEmpty(), onClick = { selecting = false; delete() },
+                            modifier = Modifier.testTag("transfer.received.delete")) { Text("Удалить (${selected.size})") }
+                        TextButton(onClick = { selecting = false; clear() }) { Text("Отмена") }
+                    } else TextButton(onClick = { selecting = true }, modifier = Modifier.testTag("transfer.received.selection")) {
+                        Text("Выбрать")
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val cols = if (grid) (maxWidth / 132.dp).toInt().coerceIn(2, 4) else 1
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rows.take(limit).chunked(cols).forEach { group ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                group.forEach { entry ->
+                                    val id = historyId(entry)
+                                    key(id) {
+                                        val source = available[entry]
+                                        val marked = id in selected
+                                        val tile = Modifier.weight(1f).clip(shape)
+                                            .background(if (marked) MaterialTheme.colorScheme.secondaryContainer
+                                                else MaterialTheme.colorScheme.surfaceContainer)
+                                            .combinedClickable(role = Role.Button,
+                                                onClick = { if (inSelection) toggle(entry) else open(entry) },
+                                                onLongClick = { selecting = true; toggle(entry) })
+                                            .testTag("transfer.history.received." + id)
+                                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                                        val title: @Composable () -> Unit = {
+                                            Text((if (marked) "✓ " else "") + entry.name,
+                                                style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis)
+                                            val date = remember(entry.time, context.resources.configuration) {
+                                                android.text.format.DateFormat.getDateFormat(context).format(java.util.Date(entry.time))
+                                            }
+                                            Text(if (resolved && source == null) "Файл недоступен" else formatSize(entry.size) + " · " + date,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        val preview: @Composable () -> Unit = {
+                                            val file = source?.file
+                                            Box(if (file == null) Modifier else Modifier.testTag("transfer.received." + file.path)) {
+                                                HistoryThumbnail(entry, source, if (grid) 80.dp else 44.dp,
+                                                    "transfer.history.preview." + id)
+                                            }
+                                        }
+                                        if (grid) Column(tile, verticalArrangement = Arrangement.spacedBy(4.dp)) { preview(); title() }
+                                        else Row(tile.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            preview(); Column(Modifier.weight(1f)) { title() }
+                                        }
+                                    }
+                                }
+                                repeat(cols - group.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+                if (rows.size > limit) TextButton(onClick = { limit += 12 },
+                    modifier = Modifier.testTag("transfer.received.all")) { Text("Показать ещё") }
+            }
         }
     }
 }

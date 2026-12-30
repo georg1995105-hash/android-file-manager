@@ -44,6 +44,244 @@ import java.util.concurrent.atomic.AtomicReference
  */
 @RunWith(AndroidJUnit4::class)
 class TransferHistoryV82UiTest {
+    @Test fun approvedReferenceHandheldForeground() {
+        val args = InstrumentationRegistry.getArguments()
+        val form = requireNotNull(args.getString("form"))
+        require(form in setOf("phone","tablet-portrait","tablet-landscape") && !tv)
+        val tablet = form.startsWith("tablet")
+        val config = rule.activity.resources.configuration
+        assertEquals(tablet, config.smallestScreenWidthDp >= 600)
+        if (tablet) assertEquals(form == "tablet-landscape", config.orientation == Configuration.ORIENTATION_LANDSCAPE)
+        val manager = app.container.transfer
+        val history = manager.history
+        val proof = File(app.cacheDir,"v86-handheld-proof").apply { mkdirs() }
+        fun take(name:String) {
+            // A system ANR must never be accepted as a screenshot of the application's UI.
+            rule.waitUntil(12_000) {
+                val root = instrumentation.uiAutomation.rootInActiveWindow
+                val pack = root?.packageName?.toString()
+                if (pack == "android" && root != null &&
+                    find(root) { it.text?.toString()?.contains("Pixel Launcher", ignoreCase=true) == true } != null) {
+                    find(root) { it.viewIdResourceName == "android:id/aerr_close" }?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                pack == rule.activity.packageName && rule.activity.hasWindowFocus()
+            }
+            assertTrue("lost foreground before screenshot",hostResumed())
+            rule.onNodeWithTag("transfer.screen").assertIsDisplayed()
+            rule.waitForIdle()
+            val snap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try { File(proof,form+"-"+name+".png").outputStream().use { assertTrue(snap.compress(Bitmap.CompressFormat.PNG,100,it)) } }
+            finally { snap.recycle() }
+        }
+        enterTransfer()
+        val trust = app.getSharedPreferences("transfer-trusted-certificates", Context.MODE_PRIVATE)
+        val saved = listOf("MiTV-AFMU0" to "a".repeat(64), "DBY-W09" to "b".repeat(64), "X96Max Plus2" to "c".repeat(64))
+        val edit = trust.edit()
+        saved.forEach { (name,pin) ->
+            check(!trust.contains(name) || trust.getString(name,null) == pin)
+            edit.putString(name,pin)
+        }
+        check(edit.commit())
+        val honest = hasText("Статус неизвестен",substring=true) or hasText("Не в сети",substring=true)
+        rule.waitUntil(20_000) {
+            saved.all { (_,pin) -> runCatching { rule.onNodeWithTag("transfer-device-"+pin).assertIsDisplayed().assert(honest); true }.getOrDefault(false) }
+        }
+        val scan = rule.onNodeWithTag("transfer.add.device").fetchSemanticsNode().boundsInRoot
+        val qr = rule.onNodeWithTag("transfer.my.qr").fetchSemanticsNode().boundsInRoot
+        assertTrue("QR actions must align",kotlin.math.abs(scan.center.y-qr.center.y)<3f && qr.left>=scan.right)
+        if (!tablet) {
+            val more = rule.onNodeWithTag("transfer.more").fetchSemanticsNode().boundsInRoot
+            val send = rule.onNodeWithTag("transfer.send.files").fetchSemanticsNode().boundsInRoot
+            val screen = rule.onNodeWithTag("transfer.screen").fetchSemanticsNode().boundsInRoot
+            assertTrue("overflow belongs in QR row",kotlin.math.abs(more.center.y-qr.center.y)<3f && more.left>=qr.right)
+            assertTrue("send action must be near thumb",send.center.y>screen.top+screen.height*.73f)
+            rule.onNodeWithTag("transfer.received",useUnmergedTree=true).assertDoesNotExist()
+            take("approved-filled")
+            return
+        }
+        val dir=File(app.filesDir,"reference-visual-fixture").apply {mkdirs()}
+        val files=listOf("Фото.jpg","Видео.mp4","Приложение.apk","Документ.pdf").map { File(dir,it) }
+        if (!files[0].isFile) {
+            for ((index,arg) in listOf("mockPhotoBase64","mockVideoBase64").withIndex()) {
+                val encoded=checkNotNull(args.getString(arg));require(encoded.length in 100..32_768)
+                files[index].writeBytes(java.util.Base64.getDecoder().decode(encoded))
+            }
+            File(app.applicationInfo.sourceDir).copyTo(files[2])
+            val doc=android.graphics.pdf.PdfDocument()
+            try { val page=doc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(360,500,1).create())
+                page.canvas.drawText("Снимок — тестовый документ",16f,52f,android.graphics.Paint().apply {textSize=16f})
+                doc.finishPage(page)
+                files[3].outputStream().use {doc.writeTo(it)}
+            } finally {doc.close()}
+            for (file in files.asReversed()) {history.received(file,file.length(),sha(file),"Тестовое устройство");Thread.sleep(12)}
+        }
+        val entries=files.map {record(history,it,true)}
+        val parent=rule.onNodeWithTag("transfer.received",useUnmergedTree=true)
+        val left=rule.onNodeWithTag("transfer.tablet.left",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+        val right=rule.onNodeWithTag("transfer.tablet.right",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+        if(form=="tablet-landscape") {
+            assertTrue("panels share y and correct split",kotlin.math.abs(left.top-right.top)<3f && right.left>left.right && left.width/(left.width+right.width) in .345f..0.385f && kotlin.math.abs(left.bottom-right.bottom)<4f)
+        } else assertTrue("portrait panels stack",right.top>=left.bottom-1)
+        rule.waitUntil(16_000){entries.all{row(it).isDisplayed()} && entries.take(2).all{preview(it).isDisplayed()}}
+        val width=parent.fetchSemanticsNode().boundsInRoot.width
+        if(row(entries[0]).fetchSemanticsNode().boundsInRoot.width < width*.55f) activate(rule.onNodeWithTag("transfer.received.layout"))
+        rule.waitUntil(10_000){entries.take(2).all{preview(it).isDisplayed()}}
+        for(e in entries.take(2)) {
+            val im=preview(e).captureToImage().toPixelMap()
+            val cs=mutableSetOf<Int>();for(y in 0 until im.height step 5) for(x in 0 until im.width step 5) cs+=im[x,y].toArgb()
+            assertTrue("real decoded scenic image must not be a flat block",cs.size>20)
+        }
+        take("approved-list")
+        activate(rule.onNodeWithTag("transfer.received.layout"))
+        rule.waitUntil(10_000){entries.take(2).all{preview(it).isDisplayed()}}
+        val card=row(entries[0]).fetchSemanticsNode().boundsInRoot
+        val pic=preview(entries[0]).fetchSemanticsNode().boundsInRoot
+        assertTrue("resolved media uses tile width",pic.width>.76f*card.width)
+        take("approved-grid")
+    }
+
+    @Test fun v86HandheldTransferAndForegroundEvidence() {
+        val args = InstrumentationRegistry.getArguments()
+        val form = requireNotNull(args.getString("form"))
+        require(form in setOf("phone","tablet-portrait","tablet-landscape") && !tv)
+        val tablet = form.startsWith("tablet")
+        val config = rule.activity.resources.configuration
+        assertEquals(tablet, config.smallestScreenWidthDp >= 600)
+        if (tablet) assertEquals(form == "tablet-landscape", config.orientation == Configuration.ORIENTATION_LANDSCAPE)
+        val manager = app.container.transfer
+        val history = manager.history
+        val proof = File(app.cacheDir,"v86-handheld-proof").apply { mkdirs() }
+        fun take(name:String) {
+            // A system ANR must never be accepted as a screenshot of the application's UI.
+            rule.waitUntil(12_000) {
+                val root = instrumentation.uiAutomation.rootInActiveWindow
+                val pack = root?.packageName?.toString()
+                if (pack == "android" && root != null &&
+                    find(root) { it.text?.toString()?.contains("Pixel Launcher", ignoreCase=true) == true } != null) {
+                    find(root) { it.viewIdResourceName == "android:id/aerr_close" }?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                pack == rule.activity.packageName && rule.activity.hasWindowFocus()
+            }
+            assertTrue("lost foreground before screenshot",hostResumed())
+            rule.onNodeWithTag("transfer.screen").assertIsDisplayed()
+            rule.waitForIdle()
+            val snap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try { File(proof,form+"-"+name+".png").outputStream().use { assertTrue(snap.compress(Bitmap.CompressFormat.PNG,100,it)) } }
+            finally { snap.recycle() }
+        }
+        fun tapTag(tag:String) = activate(rule.onNodeWithTag(tag))
+        fun tapText(text:String) {
+            val marker = hasText(text,substring=true)
+            rule.waitUntil(12_000) { rule.onAllNodes(marker).fetchSemanticsNodes().isNotEmpty() }
+            activate(rule.onAllNodes(marker)[0])
+        }
+        enterTransfer()
+        stage("handheld-header")
+        assertSections()
+        rule.onNodeWithText("Устройства рядом").assertDoesNotExist()
+        rule.onNodeWithText("Готов к приёму").assertDoesNotExist()
+        rule.onNodeWithText("Сканировать",substring=false).assertExists()
+        rule.onNodeWithText("Мой QR",substring=false).assertExists()
+        val primary = rule.onNodeWithTag("transfer.send.files")
+        primary.assertExists()
+        if (!tablet) {
+            val a = primary.fetchSemanticsNode().boundsInRoot
+            val b = rule.onNodeWithTag("transfer.screen").fetchSemanticsNode().boundsInRoot
+            assertTrue("phone CTA outside thumb area", a.center.y > b.top + .66f*b.height)
+        }
+        take("main")
+        val visualOnly = args.getString("visualOnly") == "true"
+        if (!visualOnly) {
+        tapTag("transfer.my.qr")
+        rule.onNodeWithText("Мой QR-код").assertIsDisplayed()
+        rule.waitUntil(20_000) { rule.onAllNodesWithContentDescription("QR подключения",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("QR подключения",useUnmergedTree=true).assertIsDisplayed()
+        tapText("Закрыть")
+        val camera = rule.activity.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY)
+        if (!tablet) assertTrue("phone AVD needs emulated camera",camera)
+        if (camera) {
+            tapTag("transfer.add.device")
+            rule.waitUntil(10_000) { rule.onAllNodesWithTag("transfer.qr.scanner").fetchSemanticsNodes().isNotEmpty() }
+            tapTag("transfer.qr.close")
+        }
+        stage("handheld-real-internal-picker")
+        tapTag("transfer.send.files")
+        tapTag("transfer-source-local")
+        rule.onNodeWithTag("transfer-local-picker",useUnmergedTree=true).assertExists()
+        tapText("Встроенная память")
+        tapText("000-Files-v86-QA")
+        tapText("ui-picker-check.txt")
+        tapTag("transfer-picker-confirm")
+        rule.waitUntil(18_000) { rule.onAllNodesWithTag("transfer.send.pick-peer",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("transfer.send.active",useUnmergedTree=true).assertDoesNotExist()
+        assertTrue("file must be staged, not automatically sent", manager.selectedFiles().isNotEmpty())
+        rule.onNode(hasText("Отмена") and hasAnyAncestor(hasTestTag("transfer.send.pick-peer")),useUnmergedTree=true).performClick()
+        }
+        if (!tablet) return
+        stage("tablet-filled-receipts")
+        val root = File(app.filesDir.canonicalFile,"received").apply { mkdirs() }
+        val photo = File(root,if(form=="tablet-landscape") "Закат у озера.jpg" else "Вечерний пейзаж.jpg")
+        val video = File(root,if(form=="tablet-landscape") "Первый ролик.mp4" else "Второй ролик.mp4")
+        assertFalse(photo.exists()); assertFalse(video.exists())
+        try {
+            val bmp = Bitmap.createBitmap(640,360,Bitmap.Config.ARGB_8888)
+            try {
+                val cv = android.graphics.Canvas(bmp)
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                paint.shader = android.graphics.LinearGradient(0f,0f,0f,360f,
+                    intArrayOf(Color.rgb(226,28,213),Color.rgb(240,48,207),Color.rgb(255,157,122),Color.rgb(38,77,115)),
+                    floatArrayOf(0f,.45f,.68f,1f), android.graphics.Shader.TileMode.CLAMP)
+                cv.drawRect(0f,0f,640f,360f,paint); paint.shader=null
+                paint.color=Color.rgb(255,218,162); cv.drawCircle(480f,147f,35f,paint)
+                paint.color=Color.rgb(107,73,125)
+                val far=android.graphics.Path().apply { moveTo(0f,198f); lineTo(114f,125f); lineTo(200f,189f); lineTo(305f,155f); lineTo(440f,215f); lineTo(640f,161f); lineTo(640f,245f); lineTo(0f,245f);close() }
+                cv.drawPath(far,paint)
+                paint.color=Color.rgb(44,57,90)
+                val rim=android.graphics.Path().apply { moveTo(0f,240f);lineTo(135f,185f);lineTo(279f,231f);lineTo(440f,202f);lineTo(640f,237f);lineTo(640f,258f);lineTo(0f,258f);close() }
+                cv.drawPath(rim,paint)
+                photo.outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.JPEG,93,it)) }
+            } finally { bmp.recycle() }
+            createVideo(video)
+            for (file in listOf(video,photo)) history.received(file,file.length(),sha(file),"Тестовое устройство")
+            val p = record(history,photo,true); val v = record(history,video,true)
+            rule.waitUntil(12_000) { rule.onAllNodesWithTag(rowTag(p), useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+            show(row(p)); awaitColor(p,true); show(row(v)); awaitColor(v,false)
+            take("list")
+            tapTag("transfer.received.layout")
+            show(row(p)); awaitColor(p,true); show(row(v)); awaitColor(v,false)
+            val r = row(p).fetchSemanticsNode().boundsInRoot
+            val thumb = preview(p).fetchSemanticsNode().boundsInRoot
+            assertTrue("decoded grid media must fill the card width", thumb.width > r.width * .76f)
+            if (form == "tablet-landscape" && config.screenWidthDp >= 1280) {
+                val shell = rule.onNodeWithTag("transfer.screen").fetchSemanticsNode().boundsInRoot
+                val left = primary.fetchSemanticsNode().boundsInRoot.left
+                val right = rule.onNodeWithTag("transfer.received", useUnmergedTree=true).fetchSemanticsNode().boundsInRoot.right
+                assertTrue("landscape tablet clipped to former 1020dp cap",right-left > shell.width*.82f)
+            }
+            take("grid")
+            if (visualOnly) return
+            openMedia(p,photo,"received-photo")
+            tapTag("transfer.received.selection")
+            activate(row(p))
+            take("selection")
+            tapTag("transfer.received.delete")
+            rule.onNodeWithTag("transfer.received.delete.confirm").assertIsDisplayed()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            rule.waitUntil(5_000) { rule.onAllNodesWithTag("transfer.received.delete.confirm").fetchSemanticsNodes().isEmpty() }
+            assertTrue(photo.isFile && video.isFile)
+            tapTag("transfer.received.delete")
+            tapTag("transfer.received.delete.confirm")
+            rule.waitUntil(15_000) { !photo.exists() && video.exists() }
+            assertTrue(video.length()>0)
+        } finally {
+            // All paths here are synthetic files under this emulator's app sandbox.
+            // Never strand a synthetic record pointing at a deleted file during the orientation test.
+            val journal = history.entries.value
+            if (photo.exists() && journal.none { it.received && it.name == photo.name }) photo.delete()
+            if (video.exists() && journal.none { it.received && it.name == video.name }) video.delete()
+        }
+    }
+
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
     @Volatile private var currentPhase = "not-started"
@@ -125,6 +363,239 @@ class TransferHistoryV82UiTest {
             // This namespace is exclusively synthetic. The installed real history is never reset.
             assertTrue(app.deleteSharedPreferences(namespace))
         }
+    }
+
+    @Test fun tvCompactReceivedLayoutsAndRemoteFocus() {
+        assertTrue("This scope requires Android TV", tv)
+        val history = app.container.transfer.history
+        assertTrue("Use pristine disposable install", history.entries.value.isEmpty())
+        fun screenshot(name: String) {
+            assertTrue("Transfer host is no longer resumed", hostResumed())
+            rule.onNodeWithTag("transfer.screen").assertIsDisplayed()
+            val bm = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                assertEquals(1920, bm.width); assertEquals(1080, bm.height)
+                val dir = File(app.cacheDir, "tv-layout-proof")
+                check(dir.isDirectory || dir.mkdirs())
+                File(dir, "$name.png").outputStream().use { assertTrue(bm.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bm.recycle() }
+        }
+        enterTransfer()
+        val qr = rule.onNodeWithContentDescription("QR подключения", useUnmergedTree = true)
+        val footer = rule.onNodeWithTag("transfer.tv.received", useUnmergedTree = true)
+        val upper = rule.onNodeWithTag("transfer.tv.connections", useUnmergedTree = true)
+        rule.waitUntil(20_000) { qr.isDisplayed() }
+        rule.onNodeWithText("Пока нет файлов", substring = false).assertIsDisplayed()
+        val emptyQr = qr.fetchSemanticsNode().boundsInRoot
+        val upperRect = upper.fetchSemanticsNode().boundsInRoot
+        val footerRect = footer.fetchSemanticsNode().boundsInRoot
+        screenshot("Peredacha-TV-empty")
+        stage("v86-TV-geometry QR=$emptyQr UPPER=$upperRect FOOTER=$footerRect")
+        assertTrue("QR must be mock-sized and square: $emptyQr",
+            emptyQr.width in 470f..505f && kotlin.math.abs(emptyQr.width-emptyQr.height)<3f)
+        assertTrue("QR must sit in right upper panel", emptyQr.left >= upperRect.center.x)
+        assertTrue("Full-width history must sit below QR", footerRect.top >= emptyQr.bottom - 2f)
+        // Approved mock: 22dp TV safe gutters, 12dp panel gap, 45/55 adapted partition.
+        val qrPanel = rule.onNodeWithTag("transfer.tv.qr.panel", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val devicesPanel = rule.onNodeWithTag("transfer.tv.devices.panel", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val ratio = devicesPanel.width / (devicesPanel.width + qrPanel.width)
+        stage("v86-TV-approved-panels LEFT=$devicesPanel RIGHT=$qrPanel QR=$emptyQr FOOTER=$footerRect ratio=$ratio")
+        assertTrue("Both TV panels must be aligned with the approved mock and safe margins",
+            devicesPanel.top in 145f..185f && devicesPanel.bottom in 660f..705f &&
+                kotlin.math.abs(devicesPanel.top-qrPanel.top)<2f &&
+                kotlin.math.abs(devicesPanel.bottom-qrPanel.bottom)<2f &&
+                kotlin.math.abs(devicesPanel.left-upperRect.left-44f)<=3f &&
+                kotlin.math.abs(upperRect.right-qrPanel.right-44f)<=3f &&
+                kotlin.math.abs(qrPanel.left-devicesPanel.right-24f)<=3f && ratio in .44f.. .46f)
+        assertTrue("Full-width history must align with outer panels and follow them",
+            kotlin.math.abs(footerRect.left-devicesPanel.left)<=2f &&
+                kotlin.math.abs(footerRect.right-qrPanel.right)<=2f &&
+                footerRect.width >= upperRect.width*.95f && footerRect.top >= devicesPanel.bottom)
+        assertTrue("QR must be completely inside its right panel",
+            emptyQr.left >= qrPanel.left && emptyQr.right <= qrPanel.right &&
+                emptyQr.top >= qrPanel.top && emptyQr.bottom <= qrPanel.bottom)
+        val ownStatus = rule.onNodeWithTag("transfer.own.availability", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val more = rule.onNodeWithTag("transfer.more", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Real receiver status and options belong inside the QR panel",
+            ownStatus.left >= qrPanel.left && ownStatus.right <= qrPanel.right &&
+                ownStatus.top >= qrPanel.top && ownStatus.bottom <= qrPanel.bottom &&
+                more.left >= qrPanel.left && more.right <= qrPanel.right && more.top >= qrPanel.top && more.bottom <= qrPanel.bottom)
+        val dir = File(app.filesDir.canonicalFile, "received")
+        check(dir.isDirectory || dir.mkdirs())
+        val first = File(dir, "Фото.jpg")
+        val second = File(dir, "Видео.mp4")
+        val third = File(dir, "Документ.pdf")
+        val fourth = File(dir, "Пейзаж.jpg")
+        val fifth = File(dir, "Архив.zip")
+        val sixth = File(dir, "Фото-2.jpg")
+        createPhoto(first)
+        createVideo(second)
+        third.writeBytes("%PDF-1.4\n%%EOF".toByteArray())
+        val landscape = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = android.graphics.Canvas(landscape)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            paint.shader = android.graphics.LinearGradient(0f,0f,0f,360f,
+                intArrayOf(Color.rgb(38,88,149),Color.rgb(249,183,120),Color.rgb(24,56,48)), null, android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawRect(0f,0f,640f,360f,paint)
+            paint.shader=null
+            paint.color=Color.rgb(255,215,132); canvas.drawCircle(480f,104f,48f,paint)
+            paint.color=Color.rgb(51,84,108)
+            val mountains=android.graphics.Path().apply { moveTo(0f,290f);lineTo(120f,115f);lineTo(220f,280f);lineTo(342f,74f);lineTo(550f,290f);lineTo(640f,180f);lineTo(640f,360f);lineTo(0f,360f);close() }
+            canvas.drawPath(mountains, paint)
+            paint.color=Color.rgb(25,69,55);canvas.drawOval(-40f,276f,700f,500f,paint)
+            fourth.outputStream().use { assertTrue(landscape.compress(Bitmap.CompressFormat.JPEG,93,it)) }
+        } finally { landscape.recycle() }
+        fifth.writeBytes(byteArrayOf(80,75,5,6,0,0,0,0))
+        fourth.copyTo(sixth)
+        val files = listOf(first, second, third, fourth, fifth, sixth)
+        for (f in files.asReversed()) {
+            history.received(f, f.length(), sha(f), "QA fixture")
+            Thread.sleep(12)
+        }
+        val entries = files.map { record(history, it, true) }
+        rule.waitUntil(20_000) { entries.take(2).all { row(it).isDisplayed() } }
+        assertSections()
+        awaitColor(entries[0], photoColor=true)
+        awaitColor(entries[1], photoColor=false)
+        rule.waitUntil(15_000) { preview(entries[3]).isDisplayed() }
+        val qrAfter = qr.fetchSemanticsNode().boundsInRoot
+        assertEquals("QR geometry must not jump with file count", emptyQr, qrAfter)
+        val rail = rule.onNodeWithTag("transfer.received.rail", useUnmergedTree = true)
+        rail.assertIsDisplayed()
+        instrumentation.setInTouchMode(false)
+        row(entries[0]).performSemanticsAction(SemanticsActions.RequestFocus)
+        row(entries[0]).assertIsFocused().assertHasClickAction()
+        screenshot("Peredacha-TV-cards")
+        rule.waitUntil(10_000) { entries.take(5).all { row(it).isDisplayed() } }
+        val bounds = entries.take(5).map { row(it).fetchSemanticsNode().boundsInRoot }
+        stage("v86-TV-cards-geometry $bounds")
+        assertTrue("Five compact cards must be horizontal and below the upper panel",
+            bounds.zipWithNext().all { (a,b) -> a.right < b.left && kotlin.math.abs(a.top-b.top)<2f } &&
+                bounds.all { it.top >= footerRect.top && it.bottom <= footerRect.bottom + 2f &&
+                    it.width in 300f..390f && it.height in 225f..295f })
+        val mediaBounds = preview(entries[0]).fetchSemanticsNode().boundsInRoot
+        assertTrue("TV media preview should retain useful height at five columns: $mediaBounds",
+            mediaBounds.height in 150f..185f)
+        // Actual remote focus movement, including scroll to cards initially beyond the viewport.
+        for (i in 0 until entries.lastIndex) {
+            row(entries[i]).performKeyInput { pressKey(Key.DirectionRight) }
+            rule.waitUntil(8_000) {
+                runCatching { row(entries[i+1]).assertIsFocused(); true }.getOrDefault(false)
+            }
+        }
+        row(entries.last()).assertIsDisplayed()
+        screenshot("Peredacha-TV-scrolled")
+        rail.performScrollToIndex(0)
+        row(entries[0]).performSemanticsAction(SemanticsActions.RequestFocus)
+        row(entries[0]).assertIsFocused()
+        row(entries[0]).performKeyInput { pressKey(Key.DirectionCenter) }
+        waitViewerReady(entries[0], first, "v86-tv-photo")
+        returnFromViewer(entries[0], "v86-tv-photo")
+        assertEquals(6, history.entries.value.size)
+        activate(rule.onNodeWithTag("transfer.received.layout"))
+        val list = rule.onNodeWithTag("transfer.received.list", useUnmergedTree = true)
+        list.assertIsDisplayed()
+        row(entries[0]).assertIsDisplayed()
+        row(entries[1]).assertIsDisplayed()
+        screenshot("Peredacha-TV-list")
+        val a = row(entries[0]).fetchSemanticsNode().boundsInRoot
+        val b = row(entries[1]).fetchSemanticsNode().boundsInRoot
+        assertTrue("List must be vertical and wide", a.bottom < b.top && a.width >= footerRect.width * .9f)
+        assertEquals(emptyQr, qr.fetchSemanticsNode().boundsInRoot)
+        activate(rule.onNodeWithTag("transfer.received.selection"))
+        activate(row(entries[0])); row(entries[0]).assertIsSelected()
+        activate(row(entries[1])); row(entries[1]).assertIsSelected()
+        rule.onNodeWithText("Выбрано: 2", substring=false).assertIsDisplayed()
+        screenshot("Peredacha-TV-selected")
+        activate(rule.onNodeWithTag("transfer.received.delete"))
+        rule.onNodeWithText("Удалить файлы: 2?", substring=false).assertIsDisplayed()
+        activate(rule.onNodeWithTag("transfer.received.delete.confirm"))
+        rule.waitUntil(20_000) { history.entries.value.size == 4 }
+        assertFalse(first.exists()); assertFalse(second.exists())
+        assertTrue(files.drop(2).all { it.exists() })
+        stage("v86-TV-layout-QR-stable-five-compact-real-cards-list-DPAD-open-select-delete-PASS")
+
+        // Approved-mock visual proof on the same disposable installation. Use real prefs, real files
+        // and the production renderer. Three deliberately unreachable saved test devices cannot claim online.
+        val trust = app.getSharedPreferences("transfer-trusted-certificates", Context.MODE_PRIVATE)
+        val saved = listOf("Тестовый телефон" to "1".repeat(64), "Тестовый планшет" to "2".repeat(64),
+            "Тестовый ТВ" to "3".repeat(64))
+        check(saved.none { trust.contains(it.first) })
+        val edit = trust.edit()
+        saved.forEach { (name,pin) -> edit.putString(name,pin) }
+        assertTrue(edit.commit())
+        val peerRows = saved.map { (_,pin) -> rule.onNodeWithTag("transfer-device-$pin") }
+        val honestStatus = hasText("Статус неизвестен", substring=true) or hasText("Не в сети", substring=true)
+        rule.waitUntil(20_000) {
+            peerRows.all { node -> runCatching { node.assertIsDisplayed().assert(honestStatus); true }.getOrDefault(false) }
+        }
+        // List was left active after deleting the two disposable functional fixtures.
+        activate(rule.onNodeWithTag("transfer.received.layout"))
+        fun visualFile(name: String): File = File(dir,name).also { check(!it.exists()) }
+        fun suppliedVisual(argument: String, file: File) {
+            val encoded = checkNotNull(InstrumentationRegistry.getArguments().getString(argument))
+            require(encoded.length in 100..32_768)
+            file.writeBytes(java.util.Base64.getDecoder().decode(encoded))
+        }
+        val photo = visualFile("Фото.jpg")
+        val video = visualFile("Видео.mp4")
+        suppliedVisual("mockPhotoBase64",photo)
+        suppliedVisual("mockVideoBase64",video)
+        assertNotNull(android.graphics.BitmapFactory.decodeFile(photo.path)?.also { it.recycle() })
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(video.path)
+            assertNotNull(retriever.getFrameAtTime(0L)?.also { it.recycle() })
+        } finally { retriever.release() }
+        val apk = visualFile("Приложение.apk")
+        File(app.applicationInfo.sourceDir).copyTo(apk)
+        val pdf = visualFile("Отчёт.pdf")
+        val document = android.graphics.pdf.PdfDocument()
+        try {
+            val page = document.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(300,440,1).create())
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize=20f; color=Color.BLACK }
+            page.canvas.drawText("Тестовый документ", 24f, 50f, paint)
+            document.finishPage(page)
+            pdf.outputStream().use { document.writeTo(it) }
+        } finally { document.close() }
+        val zip = visualFile("Архив-2.zip")
+        java.util.zip.ZipOutputStream(zip.outputStream()).use { archive ->
+            archive.putNextEntry(java.util.zip.ZipEntry("README.txt"))
+            archive.write("Disposable TV test archive".toByteArray())
+            archive.closeEntry()
+        }
+        val visualFiles = listOf(photo,video,apk,pdf,zip)
+        for (f in visualFiles.asReversed()) {
+            history.received(f,f.length(),sha(f),"QA mock fixture")
+            Thread.sleep(12)
+        }
+        val visualEntries = visualFiles.map { record(history,it,true) }
+        val visualRail = rule.onNodeWithTag("transfer.received.rail", useUnmergedTree=true)
+        visualRail.performScrollToIndex(0)
+        rule.waitUntil(20_000) {
+            visualEntries.all { row(it).isDisplayed() } &&
+                preview(visualEntries[0]).isDisplayed() && preview(visualEntries[1]).isDisplayed()
+        }
+        row(visualEntries[0]).performSemanticsAction(SemanticsActions.RequestFocus)
+        row(visualEntries[0]).assertIsFocused()
+        screenshot("Peredacha-TV-approved-filled")
+        // The photos/video must be decoded, colourful real preview pixels, not glyphs or test blocks.
+        for (entry in visualEntries.take(2)) {
+            val bitmap = preview(entry).captureToImage().toPixelMap()
+            val colours = mutableSetOf<Int>()
+            for (y in 0 until bitmap.height step 12) for (x in 0 until bitmap.width step 12) colours += bitmap[x,y].toArgb()
+            assertTrue("Natural synthetic media must render actual varied pixels", colours.size > 20)
+        }
+        assertEquals(emptyQr,qr.fetchSemanticsNode().boundsInRoot)
+        for (node in peerRows) node.assertIsDisplayed().assert(honestStatus)
+        activate(rule.onNodeWithTag("transfer.received.layout"))
+        row(visualEntries[0]).performSemanticsAction(SemanticsActions.RequestFocus)
+        row(visualEntries[0]).assertIsFocused()
+        screenshot("Peredacha-TV-approved-list")
+        stage("v86-TV-approved-mock-proof-PASS QR-stable panels-filled-real-media-and-honest-saved-devices")
     }
 
     @Test fun separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset() {
@@ -288,13 +759,14 @@ class TransferHistoryV82UiTest {
             hostResumed() &&
                 rule.onAllNodesWithTag("transfer.history.viewer.resumed",useUnmergedTree=true).fetchSemanticsNodes().isEmpty() &&
                 rule.onAllNodesWithTag("transfer-local-picker",useUnmergedTree=true).fetchSemanticsNodes().isEmpty() &&
-                rule.onAllNodesWithText("Файл недоступен",substring=false).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodesWithText("Файл перемещён, удалён или недоступен. Можно найти его заново.",substring=false).fetchSemanticsNodes().isEmpty() &&
                 rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() &&
                 rule.onAllNodesWithTag("transfer.received",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() &&
                 rule.onAllNodesWithTag(rowTag(entry)).fetchSemanticsNodes().isNotEmpty()
         }
         show(row(entry))
         row(entry).assertHasClickAction()
+        rule.onAllNodes(hasText("Файл недоступен") and hasAnyAncestor(hasTestTag(rowTag(entry))), useUnmergedTree=true).assertCountEquals(0)
         assertTrue("Host activity is finishing after journal return",hostResumed())
     }
 

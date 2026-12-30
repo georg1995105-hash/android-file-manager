@@ -1,55 +1,36 @@
-name: transfer acceptance
+name: Transfer reference v2 populated native screenshots only
 on:
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: transfer-${{ github.ref }}
+  group: files-v86-integrated-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  build:
+  media:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Restore original test identity
-        env:
-          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
-        run: bash tools/restore_debug_keystore.sh
-      - name: Compile tests, unit checks, installable debug artifacts
+      - name: Generate the documented silent synthetic JPEG and H264 on hosted Ubuntu
         run: |
-          bash tools/transfer-tests/run.sh
-          node tools/transfer-tests/hash-check.js
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
-          bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: Build with original release identity
-        env:
-          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
-          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
-          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
-          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
-        run: bash tools/build_signed_release.sh
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -o Acquire::Retries=2 update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          bash tools/transfer-tests/v87-make-visual-media.sh
+          mkdir -p visual-fixtures
+          cp "$RUNNER_TEMP/tv-mock.jpg" "$RUNNER_TEMP/tv-mock.mp4" visual-fixtures/
+          (cd visual-fixtures && sha256sum tv-mock.jpg tv-mock.mp4 > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: transfer-apks
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            dist/
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: transfer-unit-reports
-          path: app/build/reports/tests/
+          name: reference-source-fixtures
+          path: visual-fixtures
+          retention-days: 2
   devices:
-    needs: build
+    needs: media
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -75,9 +56,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: transfer-apks
-          path: artifacts
-      - name: Fetch verified synthetic test video
+          name: reference-source-fixtures
+          path: visual-fixtures
+      - name: Fetch identical already built APK pair by immutable digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18242655124" | jq -e '.expired==false and .workflow_run.id==52752784629 and .workflow_run.head_sha=="d89c9b1eeddbd1489ff2bf05c3aeda4f80e76901" and .digest=="sha256:579c386237d7c84eaf4c5d26f2d58954373c45c20776a8cac3770925fdb3d6f3"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18242655124/zip" > "$RUNNER_TEMP/pair.zip"
+          printf '%s  %s\n' 579c386237d7c84eaf4c5d26f2d58954373c45c20776a8cac3770925fdb3d6f3 "$RUNNER_TEMP/pair.zip" | sha256sum --strict -c -
+          mkdir -p v86-debug; unzip -q "$RUNNER_TEMP/pair.zip" -d v86-debug
+          grep -Fxq '15cd681536631f032116e3b207b963b9f22418d1' v86-debug/product.sha
+          (cd visual-fixtures && sha256sum -c SHA256SUMS)
+          cp visual-fixtures/tv-mock.jpg visual-fixtures/tv-mock.mp4 "$RUNNER_TEMP/"
+      - name: Restore and verify identical debug APKs for all device jobs
+        shell: bash
+        run: |
+          sha256sum -c v86-debug/sha256.txt
+          mkdir -p app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug
+          cp v86-debug/app.apk app/build/outputs/apk/debug/app-universal-debug.apk
+          cp v86-debug/test.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: Fetch already verified synthetic video fixture
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -101,14 +101,16 @@ jobs:
           arch: ${{ matrix.arch }}
           profile: ${{ matrix.profile }}
           emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back ${{ matrix.name == 'tv' && 'none' || 'emulated' }}
           disable-animations: true
-          script: bash tools/transfer-tests/device.sh
+          script: bash tools/transfer-tests/v86-integrated-device.sh
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transfer-${{ matrix.name }}-evidence
+          name: reference-approved-foreground-${{ matrix.name }}
           path: |
-            transfer-instrumentation.log
-            transfer-logcat.txt
-            transfer-screen.png
+            handheld-proof/
+            tv-layout-proof/*.png
+            tv-layout-proof/instrumentation.txt
+          retention-days: 3

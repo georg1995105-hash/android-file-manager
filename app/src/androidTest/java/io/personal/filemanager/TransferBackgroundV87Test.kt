@@ -66,9 +66,7 @@ class TransferBackgroundV87Test {
         assertFalse(copy.exists())
         var scenario: ActivityScenario<MainActivity>? = null
         try {
-            scenario = withContext(Dispatchers.Main) {
-                ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java))
-            }
+            scenario = ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java))
             scenario.onActivity { it.startForegroundService(Intent(it, TransferService::class.java)) }
             withTimeout(20000) { while (manager.state.value.addresses.isEmpty()) delay(50) }
             val first = TransferClient(manager.state.value.addresses.first(), manager.state.value.fingerprint, context)

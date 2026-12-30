@@ -140,7 +140,8 @@ internal fun TransferPeerPanel(
         runCatching { context.startForegroundService(android.content.Intent(context, io.personal.filemanager.data.transfer.TransferService::class.java)) }
             .onFailure { message = "Не удалось включить передачу"; return }
         busy = true
-        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        // Publish the exact owning job before I/O can begin preparing a SEND batch.
+        val transfer = scope.launch(start = CoroutineStart.LAZY) {
             try { withContext(Dispatchers.IO) { action() } }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -154,6 +155,8 @@ internal fun TransferPeerPanel(
             }
             finally { busy = false }
         }
+        job = transfer
+        transfer.start()
     }
     suspend fun refreshFiles(peer: TransferClient) {
         val list = peer.api("/files").getJSONArray("files")

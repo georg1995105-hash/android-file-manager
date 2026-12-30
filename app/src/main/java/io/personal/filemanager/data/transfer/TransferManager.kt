@@ -87,6 +87,7 @@ class TransferManager(private val context: Context) {
     // a new pairing. An explicit Receive/Send keeps the existing service mode.
     @Volatile private var automaticReceiver = false
     private var foregroundRequested = false
+    private var backgroundRequested = false
     private var explicitRequested = false
 
     init {
@@ -119,6 +120,11 @@ class TransferManager(private val context: Context) {
     fun foregroundOpened() {
         runCatching { TransferMutualConsent.repairMirrors(context) }
         synchronized(lock) { foregroundRequested = true }
+        TransferService.startRemembered(context)
+        start(automatic = true)
+    }
+    internal fun backgroundOpened() {
+        synchronized(lock) { backgroundRequested = true }
         start(automatic = true)
     }
     fun foregroundClosed() {
@@ -129,7 +135,7 @@ class TransferManager(private val context: Context) {
         }
     }
     private fun closeIdleAutomaticReceiver() {
-        if (!automaticReceiver || foregroundRequested || explicitRequested || mutable.value.receiving.isNotEmpty()) return
+        if (!automaticReceiver || foregroundRequested || backgroundRequested || explicitRequested || mutable.value.receiving.isNotEmpty()) return
         automaticReceiver = false
         server?.close(); server = null
         discovery.stop()
@@ -150,7 +156,7 @@ class TransferManager(private val context: Context) {
             runCatching {
                 synchronized(lock) {
                     if (requestedGeneration != generation) return@launch
-                    if (automatic && (!foregroundRequested || explicitRequested || !access.hasKnown() || server != null || browserServer != null))
+                    if (automatic && ((!foregroundRequested && !backgroundRequested) || explicitRequested || !access.hasKnown() || server != null || browserServer != null))
                         return@launch
                     if (!automatic && browserServer != null) return@launch
                     val existing = server
@@ -206,6 +212,7 @@ class TransferManager(private val context: Context) {
         peerSession.cancel()
         synchronized(lock) {
             generation++
+            backgroundRequested = false
             automaticReceiver = false
             explicitRequested = false
             shareGeneration++
@@ -315,9 +322,16 @@ class TransferManager(private val context: Context) {
         update { it.copy(approvals = it.approvals.filterNot { a -> a.id == id }) }
         refreshReceiving()
     }
-    fun share(files: List<File>): Deferred<List<Shared>?>? = synchronized(lock) {
+    fun share(files: List<File>): Deferred<List<Shared>?>? = prepareShare(files, null)
+    // Only the already running explicit SEND operation may prepare its own URI batch.
+    // Other picker actions remain blocked while that operation owns the session.
+    internal fun shareForOperation(files: List<File>, operation: Job): Deferred<List<Shared>?>? =
+        prepareShare(files, operation)
+    private fun prepareShare(files: List<File>, operation: Job?): Deferred<List<Shared>?>? = synchronized(lock) {
+        fun ownsSelection() = if (operation == null) !peerSession.busy
+            else peerSession.busy && peerSession.job === operation && operation.isActive
         val queue = peerSession.queue
-        if (peerSession.busy || shareJob?.isActive == true || queue?.running == true ||
+        if (!ownsSelection() || shareJob?.isActive == true || queue?.running == true ||
             queue?.pending?.isNotEmpty() == true || queue?.uncertain?.isNotEmpty() == true) return@synchronized null
         peerSession.discardQueue()
         peerSession.receipts = emptyList()
@@ -357,7 +371,7 @@ class TransferManager(private val context: Context) {
                 synchronized(lock) {
                     check(snapshot == generation && selection == shareGeneration && request.isActive) { "Сеанс остановлен" }
                     val activeQueue = peerSession.queue
-                    check(!peerSession.busy && activeQueue?.running != true &&
+                    check(ownsSelection() && activeQueue?.running != true &&
                         activeQueue?.pending?.isNotEmpty() != true && activeQueue?.uncertain?.isNotEmpty() != true) {
                         "Текущая отправка ещё не завершена"
                     }

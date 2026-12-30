@@ -527,14 +527,16 @@ internal fun TransferPeerPanel(
         check(pin != null && matchesTransferPin(expectedPin, pin) && peer.token.isNotEmpty())
         if (currentExternalId != requestId || currentExternalUris != external) return
         session.clearSendConsent()
+        val operation = requireNotNull(session.job)
         val files = io.personal.filemanager.data.transfer.LocalShareFiles.stage(context.applicationContext, external, false)
         currentCoroutineContext().ensureActive()
         if (currentExternalId != requestId || currentExternalUris != external) return
-        val task = manager.share(files) ?: error("Не удалось подготовить файлы")
+        val task = manager.shareForOperation(files, operation) ?: error("Другая передача ещё не завершена")
         try {
             val items = task.await()
             currentCoroutineContext().ensureActive()
-            if (items.isNullOrEmpty() || !manager.selectionMatches(items)) error("Выбор файлов изменился")
+            if (items.isNullOrEmpty()) error(manager.state.value.message.ifBlank { "Не удалось прочитать файл" })
+            if (!manager.selectionMatches(items)) error("Выбор файлов изменился")
             if (currentExternalId != requestId || currentExternalUris != external) {
                 manager.abandonPreparation(task)
                 return

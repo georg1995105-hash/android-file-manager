@@ -27,6 +27,8 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -94,7 +96,7 @@
             </intent-filter>
         </activity>
 
-        <service android:name=".data.transfer.TransferService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".data.transfer.TransferService" android:exported="false" android:foregroundServiceType="connectedDevice" />
         <service
             android:name=".data.backup.AutoBackupJob"
             android:exported="false"
@@ -105,6 +107,12 @@
             android:exported="false" />
 
         <receiver android:name=".data.updates.OtaInstallReceiver" android:exported="false" />
+        <receiver android:name=".data.transfer.TransferRestoreReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

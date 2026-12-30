@@ -6,6 +6,9 @@ adb install -r app/build/outputs/apk/debug/app-universal-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # The emulator reuses the app's documented storage consent, with disposable synthetic files only.
 adb shell appops set --uid "$app" MANAGE_EXTERNAL_STORAGE allow
+# Exercise the granted camera path; the system permission activity is outside the Compose test tree.
+adb shell pm grant "$app" android.permission.CAMERA
+adb shell dumpsys package "$app" | grep -F "android.permission.CAMERA: granted=true"
 adb shell mkdir -p /sdcard/000-Files-v86-QA
 printf 'Files QA v86\n' > "$RUNNER_TEMP/ui-picker-check.txt"
 adb push "$RUNNER_TEMP/ui-picker-check.txt" /sdcard/000-Files-v86-QA/ui-picker-check.txt

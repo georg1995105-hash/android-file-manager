@@ -1,102 +1,224 @@
-name: transfer reliability v87
+name: Files v88 artifact-only original OTA publisher
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   actions: read
 concurrency:
-  group: transfer-reliability-${{ github.ref }}
+  group: files-v88-artifact-only-ota
   cancel-in-progress: false
 jobs:
-  build:
+  v88-publish-ota:
+    name: Gated publish same verified signed artifact
+    if: github.ref == 'refs/heads/qa/files-v88-artifact-only-ota-20261231' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70
           persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Original test identity
+      - name: Fetch and verify exact already-signed artifact and immutable mandatory proofs
         env:
-          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
-        run: bash tools/restore_debug_keystore.sh
-      - name: Compile all tests and run required unit and transport checks
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s tools -p 'test_*.py'
-          bash tools/transfer-tests/run.sh
-          node tools/transfer-tests/hash-check.js
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
-          bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reliability-apks-${{ github.sha }}
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          if-no-files-found: error
-          retention-days: 10
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: reliability-unit-reports-${{ github.sha }}
-          path: app/build/reports/tests/
-  devices:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {name: phone17, api: '37.0', target: google_apis, arch: x86_64, profile: pixel_6}
-          - {name: tv11, api: '30', target: android-tv, arch: x86, profile: tv_1080p}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: reliability-apks-${{ github.sha }}
-          path: reliability-apks
-      - name: Prepare KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Android 17 tools
-        if: matrix.name == 'phone17'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52848685994/jobs?per_page=100" | jq -e '[.jobs[]|select(.id==163600570988 or .id==163605542936 or .id==163605543315)] | length==3 and all(.conclusion=="success")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52851478962" | jq -e '.head_sha=="4028ae4f0f35ea2d51e70cad2889d4e9e04964f8" and .run_attempt==1 and .conclusion=="success"'
+          fetch() {
+            local id=$1 run=$2 head=$3 digest=$4 destination=$5
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --argjson run "$run" --arg head "$head" --arg digest "sha256:$digest" '.expired==false and .workflow_run.id==$run and .workflow_run.head_sha==$head and .digest==$digest'
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$id.zip"
+            printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$id.zip" | sha256sum --strict -c -
+            mkdir -p "$destination"
+            unzip -q "$RUNNER_TEMP/$id.zip" -d "$destination"
+          }
+          fetch 18281711584 52848685994 82eb3b1bb3b32d0b463587f79fb9ec5cfb6a09e6 d772fffb6149cfb9c2151c4a436a36f997e11d221b728f67188f9a875517a573 dist
+          fetch 18282406213 52848685994 82eb3b1bb3b32d0b463587f79fb9ec5cfb6a09e6 e6593646d02f0df9f975ace337a22486df9adf3b6b71f7cfc943eb29f0e7d6ae accepted/v83
+          fetch 18282246075 52848685994 82eb3b1bb3b32d0b463587f79fb9ec5cfb6a09e6 b5b9d77f554d0a9d71a1f2fbcf34d7bd429f90604538b4631063694dc7aa7d21 accepted/v87
+          fetch 18282896718 52851478962 4028ae4f0f35ea2d51e70cad2889d4e9e04964f8 75d63ebb84467abf3cf9c246646b5f175b84d5cdbdcd86995bfdead9bf30c4c3 accepted/tv
+      - name: Require immutable exact product, old refs and all four acceptance lanes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tool_root="$ANDROID_HOME/cmdline-tools"
-          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
-          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
-            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-reliability"
-            ln -s 22.0 "$tool_root/latest"
+          test "$(git rev-parse HEAD)" = f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/apk-downloads" --jq .object.sha)" = addb0cdd2d479671607cef4dd923c1b440b4283c
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/feature/compact-create-files-20261110" --jq .object.sha)" = 515e8c25a6bae1307ae6464c8f1d69c671f9d84d
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52844322133" | jq -e '.head_sha=="a48540328a6caf48cd9d6423fb3b10a1eec3e1e9" and .run_attempt==1 and .conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52847003269" | jq -e '.head_sha=="9c14beb337a3911d52ff3c568a06a6b324bd2174" and .run_attempt==1 and .conclusion=="success"'
+          python3 - <<'PY4'
+          import hashlib,json,os,pathlib,shutil
+          p=pathlib.Path("dist")
+          r,=json.loads((p/"RELEASE_IDENTITY.json").read_text())
+          q=json.loads((p/"SOURCE_REVISION.json").read_text())
+          cert="d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7"
+          assert (r["package"],r["version_name"],r["version_code"],r["certificate_sha256"],r["signature_verified"],r["debuggable"])==("io.personal.filemanager","0.13.40",88,cert,True,False)
+          assert pathlib.Path(r["file"]).name==r["file"]
+          assert hashlib.sha256((p/r["file"]).read_bytes()).hexdigest()==r["sha256"]=="3d19c4ba4210a853510a4335ec207237985e398a3ff4968a8695b15ab0840e2e"
+          assert q=={"product_source_sha":"f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70","workflow_sha":"82eb3b1bb3b32d0b463587f79fb9ec5cfb6a09e6","run_id":"52848685994","run_attempt":"1"}
+          for base,code,digest in [("v83",83,"5e6743cad47365ae6279abf65c0006e3d95ac2bbf7cb4db93be04f6190bfa41e"),("v87",87,"fc7bbe90d61450e1ba777f57c0995ce8490dc80091969431ab798ff807c3af16")]:
+              proof,=pathlib.Path("accepted",base).rglob("RELEASE_UPGRADE.json")
+              x=json.loads(proof.read_text())
+              assert x["result"]=="PASS" and x["same_uid"] and x["note_title_preserved"] and x["note_body_preserved"]
+              assert x["uninstall_performed"]==False and x["data_clear_performed"]==False
+              a,b=x["previous"],x["next"]
+              assert (a["version_code"],a["sha256"],a["package"],a["certificate_sha256"],a["signature_verified"])==(code,digest,r["package"],cert,True)
+              assert (b["version_code"],b["sha256"],b["package"],b["certificate_sha256"],b["signature_verified"])==(88,r["sha256"],r["package"],cert,True)
+              if base=="v83": shutil.copyfile(proof,p/"RELEASE_UPGRADE.json")
+          decoder,=pathlib.Path("accepted/tv").rglob("DECODER_PROOF.txt")
+          assert "SHA256=8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82" in decoder.read_text()
+          assert "existing_ReadQr_fixture_DECODE_PASS" in decoder.read_text()
+          tv,=pathlib.Path("accepted/tv").rglob("TV_OTA.log")
+          t=tv.read_text()
+          assert "PASS: TV showed the QR directly, received after QR pairing and received after app restart without additional approval" in t
+          assert "PASS: verified signed candidate, upgraded vc83 -> vc88 without uninstall, same UID" in t
+          print("Exact .40 signed bytes, both phone upgrades and original mandatory TV gate independently verified")
+          PY4
+      - name: Canonical OTA publisher gated by verified same-run artifact, atomic source and OTA refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging ./*universal*.apk > /tmp/pfm-signed-badging.txt
+          grep -Fx "application-label:'Передача'" /tmp/pfm-signed-badging.txt
+          test -s RELEASE_UPGRADE.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          records=json.loads(Path('RELEASE_IDENTITY.json').read_text())
+          # Local-only builds are valid; optional cloud requires registered OAuth clients.
+          assert len(records) == 1
+          r=records[0]
+          assert r['package']=='io.personal.filemanager'
+          assert r['signature_verified'] and not r['debuggable']
+          assert r['certificate_sha256']=='d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
+          assert Path(r['file']).is_file()
+          print(f"Validated signed {r['version_name']} vc{r['version_code']}: {r['file']}")
+          PY
+          cd ..
+
+          WORK="$RUNNER_TEMP/apk-downloads"
+          git clone --quiet "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$WORK"
+          cd "$WORK"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code origin refs/heads/apk-downloads >/dev/null 2>&1; then
+            git fetch --quiet origin apk-downloads
+            git checkout --quiet -B apk-downloads origin/apk-downloads
+          else
+            git checkout --quiet --orphan apk-downloads
+            git rm -rf . >/dev/null 2>&1 || true
           fi
-          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
-      - name: Actual external SEND, offline retry, closed Activity receive, trust and commit regressions
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: ${{ matrix.api }}
-          target: ${{ matrix.target }}
-          arch: ${{ matrix.arch }}
-          profile: ${{ matrix.profile }}
-          disk-size: 4096M
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: bash tools/transfer-tests/v87-reliability-device.sh ${{ matrix.name }}
+
+          # Ref/value CAS; never supersede another executor's release.
+          test "$(git rev-parse HEAD)" = addb0cdd2d479671607cef4dd923c1b440b4283c
+          test "$(git rev-parse refs/remotes/origin/feature/compact-create-files-20261110)" = 515e8c25a6bae1307ae6464c8f1d69c671f9d84d
+          git fetch --quiet origin refs/heads/fix/files-v88-home-equal-cards-20261231
+          test "$(git rev-parse FETCH_HEAD)" = f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70
+          git merge-base --is-ancestor 515e8c25a6bae1307ae6464c8f1d69c671f9d84d f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70
+          mkdir -p "$GITHUB_WORKSPACE/publish-proof"
+          cp RELEASE_IDENTITY.json "$GITHUB_WORKSPACE/publish-proof/PREVIOUS_RELEASE_IDENTITY.json"
+          python3 - <<'PY3'
+          import json,hashlib,pathlib
+          r,=json.loads(pathlib.Path("RELEASE_IDENTITY.json").read_text())
+          assert r["version_code"]==83 and r["sha256"]=="5e6743cad47365ae6279abf65c0006e3d95ac2bbf7cb4db93be04f6190bfa41e"
+          for name in (r["file"],"file-manager-stable.apk"):
+              assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==r["sha256"]
+          PY3
+          printf '%s\n' addb0cdd2d479671607cef4dd923c1b440b4283c 515e8c25a6bae1307ae6464c8f1d69c671f9d84d > "$GITHUB_WORKSPACE/publish-proof/ROLLBACK_REFS.txt"
+
+          # Release APK names and versionCodes are immutable. Never replace bytes of a
+          # previously published version: clients may have pinned its SHA-256, and
+          # replacing it silently can break OTA and compromise reproducibility.
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          src = Path(__import__("os").environ["GITHUB_WORKSPACE"]) / "dist"
+          incoming = json.loads((src / "RELEASE_IDENTITY.json").read_text())
+          assert len(incoming) == 1
+          incoming = incoming[0]
+          code = int(incoming["version_code"])
+          name = incoming["file"]
+          existing = Path(name)
+          if Path("RELEASE_IDENTITY.json").exists():
+              current = json.loads(Path("RELEASE_IDENTITY.json").read_text())
+              assert len(current) == 1
+              current = current[0]
+              last_code = int(current["version_code"])
+              if code < last_code:
+                  raise SystemExit(f"Refusing old versionCode {code}; latest published is {last_code}")
+              if code == last_code and name != current["file"]:
+                  raise SystemExit(f"VersionCode {code} already reserved by {current['file']}")
+          if existing.exists():
+              new_hash = hashlib.sha256((src / name).read_bytes()).hexdigest()
+              previous_hash = hashlib.sha256(existing.read_bytes()).hexdigest()
+              if new_hash != previous_hash:
+                  raise SystemExit(
+                      f"Refusing to overwrite immutable {name}: existing SHA-256 "
+                      f"{previous_hash}, new {new_hash}. Increase versionCode before publishing."
+                  )
+              print(f"Idempotent existing signed APK: {name} ({previous_hash})")
+          else:
+              if Path("RELEASE_IDENTITY.json").exists() and code <= last_code:
+                  raise SystemExit(f"VersionCode {code} already exists; refusing a second APK filename")
+              print(f"New signed APK version {code} will be published: {name}")
+          PY
+
+          APK_NAME=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["file"])' "$GITHUB_WORKSPACE/dist/RELEASE_IDENTITY.json")
+          [[ "$APK_NAME" =~ ^personal-file-manager-[0-9A-Za-z.]+-release-vc[0-9]+-universal\.apk$ ]]
+          cp "$GITHUB_WORKSPACE/dist/$APK_NAME" "$APK_NAME"
+          cp "$APK_NAME" file-manager-stable.apk
+          cp "$GITHUB_WORKSPACE/dist/SHA256SUMS.txt" .
+          cp "$GITHUB_WORKSPACE/dist/RELEASE_IDENTITY.json" .
+          git add -- "$APK_NAME" file-manager-stable.apk SHA256SUMS.txt RELEASE_IDENTITY.json
+          # Both paths must point to the same Git blob, with the metadata in this commit.
+          test "$(git rev-parse ":$APK_NAME")" = "$(git rev-parse :file-manager-stable.apk)"
+          sha256sum --strict -c SHA256SUMS.txt
+          if git diff --cached --quiet; then
+            echo "Direct-download branch already contains this signed APK."
+            exit 0
+          fi
+          git commit -m "Publish signed APK for ${GITHUB_SHA::7}"
+          # The two refs either advance together or neither does. No force or retry.
+          test "$(git ls-remote origin refs/heads/apk-downloads | cut -f1)" = addb0cdd2d479671607cef4dd923c1b440b4283c
+          test "$(git ls-remote origin refs/heads/feature/compact-create-files-20261110 | cut -f1)" = 515e8c25a6bae1307ae6464c8f1d69c671f9d84d
+          git push --quiet --atomic origin apk-downloads f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70:refs/heads/feature/compact-create-files-20261110
+      - name: Verify both actual remote refs and full OTA bytes as served
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p publish-proof
+          canon=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/feature/compact-create-files-20261110" --jq .object.sha)
+          ota=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/apk-downloads" --jq .object.sha)
+          test "$canon" = f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70
+          test "$ota" != addb0cdd2d479671607cef4dd923c1b440b4283c
+          printf '%s %s\n' "$canon" "$ota" | tee publish-proof/PUBLISHED_REFS.txt
+          BASE=https://raw.githubusercontent.com/georg1995105-hash/android-file-manager/apk-downloads
+          # Never publish again on cache delay. The exact remote commit is already recorded.
+          accepted=0
+          for _ in 1 2 3 4; do
+            if curl -fsSL --connect-timeout 10 --max-time 25 "$BASE/RELEASE_IDENTITY.json" -o publish-proof/LIVE_RELEASE_IDENTITY.json && cmp -s publish-proof/LIVE_RELEASE_IDENTITY.json dist/RELEASE_IDENTITY.json; then accepted=1;break;fi
+            sleep 7
+          done
+          test "$accepted" = 1 || { echo 'PUBLISHED_REMOTE_REFS_BUT_RAW_MANIFEST_NOT_YET_VERIFIED';exit 1; }
+          apk=$(python3 -c 'import json;print(json.load(open("dist/RELEASE_IDENTITY.json"))[0]["file"])')
+          sha=$(python3 -c 'import json;print(json.load(open("dist/RELEASE_IDENTITY.json"))[0]["sha256"])')
+          for file in "$apk" file-manager-stable.apk; do
+            curl -fsSL --retry 2 --connect-timeout 12 --max-time 50 "$BASE/$file" -o "$RUNNER_TEMP/actual.apk"
+            printf '%s  %s\n' "$sha" "$RUNNER_TEMP/actual.apk" | sha256sum --strict -c -
+            test "$(wc -c < "$RUNNER_TEMP/actual.apk")" = "$(wc -c < "dist/$apk")"
+          done
+          echo "OTA_LIVE_FULL_BYTES_PASS $sha" | tee publish-proof/LIVE_DOWNLOAD_VERIFIED.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: reliability-${{ matrix.name }}-${{ github.sha }}
-          path: |
-            reliability-instrumentation.log
-            reliability-logcat.txt
-            reliability-screen.png
-          retention-days: 10
+          name: v88-live-ota-receipt-${{ github.sha }}
+          path: publish-proof/
+          retention-days: 30

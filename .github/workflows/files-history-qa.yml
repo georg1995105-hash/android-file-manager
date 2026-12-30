@@ -1,0 +1,151 @@
+name: Files history fixture verification
+on:
+  push:
+    branches: [fix/files-history-fixture-runtime-20261230]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: gradle/actions/wrapper-validation@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Release and signing regression tests
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+
+      # Существующий ключ не пересоздаётся: cache miss/чужой сертификат останавливают сборку.
+      - name: Restore existing debug keystore cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: pfm-debug-keystore-v1
+      - name: Restore debug keystore
+        env:
+          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
+        run: bash tools/restore_debug_keystore.sh
+
+      - name: Build and verify test identities
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+          bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transfer-batch-tests-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/debug/app-universal-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 10
+
+  transfer-history-v83:
+    if: github.ref == 'refs/heads/fix/files-history-fixture-runtime-20261230'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions: {contents: read, actions: read}
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [phone, tv]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: transfer-batch-tests-${{ github.sha }}
+          path: candidate-debug
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: personal-file-manager-0.13.35-vc83-*
+          github-token: ${{ github.token }}
+          run-id: 52639147262
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: scoped-v83-qr-runtime
+          github-token: ${{ github.token }}
+          run-id: 52639147262
+          path: qa-v82-runtime
+      - uses: actions/download-artifact@v4
+        if: matrix.device == 'phone'
+        with:
+          name: personal-file-manager-0.13.33-vc81-205a475
+          github-token: ${{ github.token }}
+          run-id: 52593297230
+          path: previous-signed
+      - uses: actions/download-artifact@v4
+        with:
+          name: v82-synthetic-video
+          github-token: ${{ github.token }}
+          run-id: 52632672649
+          path: fixture
+      - uses: actions/download-artifact@v4
+        if: matrix.device == 'phone'
+        with:
+          name: transfer-batch-tests-b58c9a8fa0845350bae5efd21d0429d0b641f88a
+          github-token: ${{ github.token }}
+          run-id: 52630547946
+          path: baseline34-debug
+      - name: Validate exact test and signed artifacts; prepare KVM
+        run: |
+          set -Eeuo pipefail
+          trap 'echo "v83 preflight failed on line $LINENO" >&2' ERR
+          sha256sum -c fixture/VIDEO_SHA256
+          printf '%s  %s\n' 'edc549bb8711b65fd4ed349a18d3c2c97bedd557611fdec63cd5504cca6f0f15' "$PWD/fixture/history-green.mp4" | sha256sum -c -
+          printf 'HISTORY_VIDEO_FIXTURE=%s\n' "$PWD/fixture/history-green.mp4" >> "$GITHUB_ENV"
+          bash -n tools/transfer-tests/v83-history-device.sh
+          if [[ '${{ matrix.device }}' == phone ]]; then
+            baseline=$(find "$PWD/baseline34-debug" -name app-universal-debug.apk -type f -print -quit)
+            printf '%s  %s\n' '8df720584031a59c129d8c6810c43405268348b9c29ec0ee0e45d7445f5fecd3' "$baseline" | sha256sum -c -
+            printf 'BASELINE_DEBUG=%s\n' "$baseline" >> "$GITHUB_ENV"
+          fi
+          debug=$(find "$PWD/candidate-debug" -name app-universal-debug.apk -type f -print -quit)
+          testapk=$(find "$PWD/candidate-debug" -name app-debug-androidTest.apk -type f -print -quit)
+          test -s "$debug" && test -s "$testapk"
+          bash tools/check_debug_signatures.sh "$debug" "$testapk"
+          a=$(python3 - <<'PY2'
+          import json,hashlib,pathlib
+          d=pathlib.Path('dist')
+          m,=json.loads((d/'RELEASE_IDENTITY.json').read_text())
+          p=d/m['file']
+          assert m['version_code']==83 and m['version_name']=='0.13.35'
+          assert m['signature_verified'] and not m['debuggable'] and m['certificate_sha256']=='d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
+          assert hashlib.sha256(p.read_bytes()).hexdigest()==m['sha256']
+          print(p.resolve())
+          PY2
+          )
+          printf 'APP_APK=%s\nTEST_APK=%s\nCANDIDATE_APK=%s\nQA_ZXING=%s\nQA_ZXING_SHA1=%s\n' "$debug" "$testapk" "$a" "$PWD/qa-v82-runtime/core-3.5.3.jar" "$(cat qa-v82-runtime/core-3.5.3.sha1)" >> "$GITHUB_ENV"
+          if [[ '${{ matrix.device }}' == phone ]]; then
+            old=$(find "$PWD/previous-signed" -name personal-file-manager-0.13.33-release-vc81-universal.apk -type f -print -quit)
+            printf '%s  %s\n' '1c7b4f60dccb1b013f2f1857ee33e9fd3e9efb881965192269497112e229017f' "$old" | sha256sum -c -
+            printf 'PREVIOUS_APK=%s\n' "$old" >> "$GITHUB_ENV"
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Actual focused history UI and signed device checks
+        run: bash tools/transfer-tests/v83-history-device.sh "${{ matrix.device }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: focused-v83-${{ matrix.device }}-${{ github.sha }}
+          path: |
+            focused-proof/
+            dist/RELEASE_UPGRADE.json
+          if-no-files-found: ignore
+          retention-days: 10

@@ -495,13 +495,11 @@ private fun HistoryThumbnail(record: TransferHistory.Entry, source: HistorySourc
         return
     }
     Box(frame.clip(shape), contentAlignment = Alignment.Center) {
+        KindBadge(kind, if (wide) 56.dp else size)
         if (source.file != null || kind == FileKind.IMAGE) {
             val model = source.file?.let { MediaThumb.of(it) } ?: source.uri
             var loaded by remember(model) { mutableStateOf(false) }
-            // Fit only the wide TV preview; while loading show a single glyph, never behind a real image.
-            if (!wide || !loaded) HistoryKindGlyph(kind, glyphSize, plain)
-            AsyncImage(model = model, contentDescription = null,
-                contentScale = if (wide) ContentScale.Fit else ContentScale.Crop,
+            AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.Crop,
                 onSuccess = { loaded = true }, onError = { loaded = false },
                 modifier = Modifier.fillMaxSize().then(if(loaded) Modifier.testTag(tag) else Modifier))
         } else if (source.uri != null) {
@@ -521,9 +519,7 @@ private fun HistoryThumbnail(record: TransferHistory.Entry, source: HistorySourc
                     frame?.asImageBitmap()
                 }
             }
-            if (!wide || bitmap == null) HistoryKindGlyph(kind, glyphSize, plain)
-            bitmap?.let { Image(it, null, contentScale = if (wide) ContentScale.Fit else ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().testTag(tag)) }
+            bitmap?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().testTag(tag)) }
         }
     }
 }

@@ -138,6 +138,7 @@ fun TransferScreen(
             dismissButton = { TextButton(onClick = { browserOffer = null }) { Text("Отмена") } })
     }
     val compact = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
+    val tvFooterHeight = minOf(216.dp, LocalConfiguration.current.screenHeightDp.dp / 3)
     var pickReceiveFolder by rememberSaveable { mutableStateOf(false) }
     val receiveStatus: @Composable () -> Unit = {
         val receiving = state.receiving
@@ -168,7 +169,7 @@ fun TransferScreen(
             // status is separate from the verified remote-device count.
             Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 4.dp)
-                .heightIn(min = 52.dp).testTag("transfer.tv.header"),
+                .heightIn(min = 44.dp).testTag("transfer.tv.header"),
                 verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
                 val ready = state.running && state.addresses.isNotEmpty()
@@ -195,7 +196,7 @@ fun TransferScreen(
                 Spacer(Modifier.width(10.dp))
                 // No M3 focused fill or rectangular outline around the round
                 // control. Padding gives a full closed focus stroke.
-                Box(Modifier.padding(2.dp).size(48.dp)
+                Box(Modifier.padding(2.dp).size(42.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
                     .tvRemoteFocus(CircleShape).testTag("transfer.more")
                     .clickable(role = Role.Button) { additional = true },
@@ -395,7 +396,7 @@ fun TransferScreen(
         }
         if (isTv) {
             // Fixed-height, full-width history rail: receipt count never moves or resizes the QR.
-            Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth().height(216.dp)
+            Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth().height(tvFooterHeight)
                 .padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
                 .testTag("transfer.tv.received")) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .58f))
@@ -551,8 +552,9 @@ private fun TransferQr(address: String, isTv: Boolean) {
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val height = LocalConfiguration.current.screenHeightDp.dp
-            val qrLimit = if (isTv) minOf(280.dp, height * .48f) else minOf(320.dp, height * .48f)
-            val qrSize = minOf(qrLimit, maxWidth * .94f)
+            val qrLimit = if (isTv) minOf(280.dp, height * .43f) else minOf(320.dp, height * .48f)
+            val qrSize = if (isTv) minOf(qrLimit, maxWidth * .72f, maxHeight)
+                else minOf(qrLimit, maxWidth * .94f)
             val code: @Composable () -> Unit = {
                 Box(Modifier.size(qrSize), contentAlignment = Alignment.Center) {
                     val image = bitmap?.getOrNull()

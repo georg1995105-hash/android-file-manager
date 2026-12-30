@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -296,7 +297,8 @@ private fun HistorySection(
     val context = LocalContext.current
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().then(if (isTv) Modifier.height(38.dp) else Modifier),
+            verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             headerActions()
             if (select == null && count > 3) TextButton(onClick = toggle, modifier = Modifier.tvRemoteFocus().testTag(tag + ".all")) {
@@ -361,6 +363,7 @@ private fun TvReceivedHistoryRail(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = if (maxWidth >= 850.dp) 5 else if (maxWidth >= 650.dp) 4 else 3
         val cardWidth = (maxWidth - 8.dp - 12.dp * (columns - 1)) / columns
+        val previewHeight = minOf(84.dp, LocalConfiguration.current.screenHeightDp.dp * .125f)
         LazyRow(
             modifier = Modifier.fillMaxWidth().focusGroup().testTag("$tag.rail"),
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
@@ -384,12 +387,12 @@ private fun TvReceivedHistoryRail(
                         .combinedClickable(role = Role.Button, onClick = { open(record) }, onLongClick = onLong)
                          .semantics { this.selected = marked }
                         .testTag("transfer.history.received.$id")
-                        .padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                        .padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     val oldTag = source?.file?.let { "transfer.received." + it.path }
                     Box(if (oldTag == null) Modifier else Modifier.testTag(oldTag)) {
-                        HistoryThumbnail(record, source, 84.dp, "transfer.history.preview.$id", wide = true)
+                        HistoryThumbnail(record, source, previewHeight, "transfer.history.preview.$id", wide = true)
                     }
                     Text(record.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall)
@@ -415,7 +418,7 @@ private fun TvReceivedHistoryList(
     open: (TransferHistory.Entry) -> Unit, selected: Set<String>,
     select: ((TransferHistory.Entry) -> Unit)?, sourcesResolved: Boolean,
 ) {
-    LazyColumn(Modifier.fillMaxWidth().height(132.dp).focusGroup().testTag("$tag.list"),
+    LazyColumn(Modifier.fillMaxWidth().height(minOf(132.dp, LocalConfiguration.current.screenHeightDp.dp * .208f)).focusGroup().testTag("$tag.list"),
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(rows, key = { historyId(it) }) { record ->
@@ -425,7 +428,7 @@ private fun TvReceivedHistoryList(
             val marked = id in selected
             var focused by remember { mutableStateOf(false) }
             val onLong = select?.let { action -> { action(record) } }
-            Row(Modifier.fillMaxWidth().heightIn(min = 54.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .background(if (marked) MaterialTheme.colorScheme.secondaryContainer
                     else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .46f), shape)
                 .onFocusChanged { focused = it.isFocused }
@@ -438,7 +441,7 @@ private fun TvReceivedHistoryList(
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val oldTag = source?.file?.let { "transfer.received." + it.path }
                 Box(if (oldTag == null) Modifier else Modifier.testTag(oldTag)) {
-                    HistoryThumbnail(record, source, 42.dp, "transfer.history.preview.$id")
+                    HistoryThumbnail(record, source, 38.dp, "transfer.history.preview.$id")
                 }
                 Text(record.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium)

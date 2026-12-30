@@ -23,13 +23,14 @@ internal class TransferAccess(private val context: Context) {
     @Synchronized fun authorizes(deviceKey: String): Boolean {
         if (!deviceKey.matches(Regex("[a-f0-9]{64}"))) return false
         val identity = deviceKey.transferHash()
-        return known.contains(identity) || TransferMutualConsent.inboundName(context, identity) != null
+        return !TransferMutualConsent.deniedIdentity(context, identity) &&
+            (known.contains(identity) || TransferMutualConsent.inboundName(context, identity) != null)
     }
     data class Device(val id: String, val name: String, val folder: String? = null)
     private val devices = MutableStateFlow<List<Device>>(emptyList())
     val connected = devices.asStateFlow()
     class Session(val name: String, val tls: Boolean, val identity: String?, val code: String, var expires: Long,
-                  val uploadOnly: Boolean = false) {
+                  val uploadOnly: Boolean = false, var scanned: Boolean = false) {
         val id = randomKey()
         val reciprocalChallenge = randomKey()
         var reciprocalExpires = 0L
@@ -85,7 +86,8 @@ internal class TransferAccess(private val context: Context) {
         require(pairs.size < 64 && sessions.size < 64)
         val secret = value.optString("deviceKey")
         val identity = if (tls && secret.matches(Regex("[a-f0-9]{64}"))) secret.transferHash() else null
-        val fullKnown = identity != null && known.contains(identity)
+        val revoked = identity != null && TransferMutualConsent.deniedIdentity(context, identity)
+        val fullKnown = identity != null && !revoked && known.contains(identity)
         val reciprocalName = identity?.let { TransferMutualConsent.inboundName(context, it) }
         val uploadOnly = !fullKnown && reciprocalName != null
         val trusted = fullKnown || uploadOnly
@@ -96,6 +98,7 @@ internal class TransferAccess(private val context: Context) {
             MessageDigest.isEqual(suppliedCode.toByteArray(), value.toByteArray())
         val validDisplayed = (at < qrExpiresAt && matches(qrPairingCode.value)) ||
             (at < previousQrUntil && matches(previousQr))
+        if (revoked && (!validDisplayed || !tls || automatic)) throw TransferAuthorizationRequiredException()
         val qrAuthorized = !trusted && suppliedCode != null
         if (qrAuthorized) {
             require(tls && identity != null && !automatic && validDisplayed) {
@@ -107,6 +110,7 @@ internal class TransferAccess(private val context: Context) {
                 .take(50).ifBlank { "Устройство" }
         val key = randomKey()
         val pending = Pending(Session(name, tls, identity, key.pairCode(), 0, uploadOnly), now() + 120_000)
+        pending.session.scanned = validDisplayed && tls && identity != null && !automatic
         if (trusted || qrAuthorized) grant(pending)
         // Burn the previous code only after durable approval. A second device
         // can scan the fresh code immediately while this screen is still open.
@@ -133,6 +137,7 @@ internal class TransferAccess(private val context: Context) {
                 check(known.edit().putString(identity, s.name).commit()) { "Не удалось сохранить доверенное устройство" }
                 // A new challenge is granted only for FULL native approval;
                 // never let reciprocal upload sessions bootstrap more rights.
+                if (s.scanned) TransferMutualConsent.afterScannedIdentity(context, identity)
                 s.reciprocalExpires = now() + 120_000L
             }
             sessions.values.filter { it.identity == identity }.forEach { old -> old.revoke() }
@@ -164,8 +169,9 @@ internal class TransferAccess(private val context: Context) {
                 }
             }
     }
-    private fun validScope(s: Session): Boolean = !s.uploadOnly ||
-        (s.identity?.let { TransferMutualConsent.inboundName(context, it) } != null)
+    private fun validScope(s: Session): Boolean =
+        s.identity?.let { TransferMutualConsent.deniedIdentity(context, it) } != true &&
+            (!s.uploadOnly || s.identity?.let { TransferMutualConsent.inboundName(context, it) } != null)
 
     /** Same live FULL session, exact signed pins and one fresh challenge.
      * An identical retry is idempotent; another claim on the challenge or
@@ -173,7 +179,7 @@ internal class TransferAccess(private val context: Context) {
     @Synchronized fun acceptReciprocal(token: String, binding: ReciprocalBinding,
                                        proof: ReciprocalSignature, reverseKey: String): JSONObject {
         val s = sessions[token] ?: throw TransferSessionExpiredException()
-        if (!s.tls || s.expires <= now()) throw TransferSessionExpiredException()
+        if (!s.tls || s.expires <= now() || !validScope(s)) throw TransferSessionExpiredException()
         if (s.uploadOnly) throw TransferScopeDeniedException()
         require(s.identity != null)
         require(s.reciprocalExpires > now() && binding.challenge == s.reciprocalChallenge &&
@@ -187,7 +193,7 @@ internal class TransferAccess(private val context: Context) {
             require(accepted == claim) { "Запрос уже использован" }
             return requireNotNull(s.reciprocalAck)
         }
-        val mode = TransferMutualConsent.acceptOutbound(context, binding.senderPin, s.name, reverseKey, binding.endpoint, s.identity)
+        val mode = TransferMutualConsent.acceptOutbound(context, binding.senderPin, s.name, reverseKey, binding.endpoint, s.identity, fromQr = s.scanned)
         val ack = JSONObject().put("mode", mode)
             .put("proof", TransferTls.signReciprocal(binding, "ack-$mode").toJson())
         s.reciprocalAccepted = claim
@@ -217,6 +223,15 @@ internal class TransferAccess(private val context: Context) {
             (session.expires <= time || !validScope(session)).also { if (it) session.revoke() }
         }) refresh()
     }
+    @Synchronized fun forget(pin: String) {
+        val ids = TransferMutualConsent.forget(context, pin)
+        pairs.entries.removeIf { it.value.session.identity?.let(ids::contains) == true }
+        sessions.entries.removeIf { (_, session) ->
+            (session.identity?.let(ids::contains) == true).also { if (it) session.revoke() }
+        }
+        refresh()
+    }
+
     @Synchronized fun clear(forget: Boolean = false) {
         sessions.values.forEach { it.revoke() }
         sessions.clear()

@@ -152,7 +152,9 @@ class TransferClient(address: String, internal val pin: String? = null,
                             pairingCode: String? = null, showCode: (String) -> Unit = {}) {
         val prefs = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
         val fingerprint = requireNotNull(pin)
-        val full = prefs.getString(fingerprint, null)
+        val forgotten = TransferMutualConsent.requiresScan(context, fingerprint)
+        if (forgotten && (pairingCode == null || automatic)) throw TransferAuthorizationRequiredException()
+        val full = if (forgotten) null else prefs.getString(fingerprint, null)
         val reverse = TransferMutualConsent.outboundKey(context, fingerprint)
         // A fresh QR explicitly approves FULL pairing. Never submit the
         // upload-only identity for that flow: it cannot negotiate a reverse grant.
@@ -181,8 +183,10 @@ class TransferClient(address: String, internal val pin: String? = null,
         }
         if (automatic && !trusted) throw TransferAuthorizationRequiredException()
         currentCoroutineContext().ensureActive()
+        if (TransferMutualConsent.requiresScan(context, fingerprint) && (pairingCode == null || automatic)) throw TransferAuthorizationRequiredException()
         if (trusted && !uploadOnly && !usingReverse)
             check(prefs.edit().putString(fingerprint, secret).commit()) { "Не удалось сохранить доверенное устройство" }
+        if (trusted && !uploadOnly && !automatic && pairingCode != null) TransferMutualConsent.afterScannedPin(context, fingerprint)
     }
 
     /** Non-mutating authorization proof on the same pinned certificate.
@@ -190,6 +194,7 @@ class TransferClient(address: String, internal val pin: String? = null,
      * an existing bearer session or turn a network problem into forgotten trust. */
     internal fun checkPermission(context: android.content.Context): TransferPermissionProof {
         val fingerprint = pin ?: return TransferPermissionProof.UNKNOWN
+        if (TransferMutualConsent.requiresScan(context, fingerprint)) return TransferPermissionProof.REVOKED
         val full = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
             .getString(fingerprint, null)
         val reverse = TransferMutualConsent.outboundKey(context, fingerprint)

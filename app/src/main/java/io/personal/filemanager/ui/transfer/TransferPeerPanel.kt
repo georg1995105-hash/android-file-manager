@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.foundation.clickable
@@ -731,17 +732,41 @@ internal fun TransferPeerPanel(
     val displayedRows = if (isTv || offlineExpanded || rows.size > 6) transferVisibleRows(rows, offlineExpanded) else rows
     val choosingRecipient = externalUris.isNotEmpty() || (own.shared > 0 && session.hasSendConsent(manager.selectedFiles()))
     val unknownNearby = visible.filterNot { it.address in verifiedNearby }.distinctBy { it.address }
+    val devicesUi = remember(context) { context.getSharedPreferences("transfer-ui", Context.MODE_PRIVATE) }
+    var devicesExpanded by remember(devicesUi) { mutableStateOf(devicesUi.getBoolean("devicesExpanded", true)) }
+    var forgetTarget by remember { mutableStateOf<TransferDeviceRow?>(null) }
+    var forgetError by remember { mutableStateOf<String?>(null) }
+    forgetTarget?.let { target ->
+        AlertDialog(onDismissRequest = { forgetTarget = null }, title = { Text("Забыть устройство?") },
+            text = { Text(forgetError ?: "Чтобы снова передавать файлы на «${target.name}», потребуется сканирование QR-кода. Файлы останутся.") },
+            dismissButton = { TextButton(onClick = { forgetTarget = null }, modifier = Modifier.tvRemoteFocus()) { Text("Отмена") } },
+            confirmButton = { TextButton(modifier = Modifier.tvRemoteFocus().testTag("transfer.forget.confirm"),
+                onClick = {
+                    runCatching { manager.forgetDevice(target.pin) }
+                        .onSuccess {
+                            knownPins = readKnownPins()
+                            if (legacyOffer?.first?.pin == target.pin) legacyOffer = null
+                            forgetTarget = null
+                        }.onFailure { forgetError = it.message ?: "Не удалось забыть устройство" }
+                }) { Text("Забыть", color = MaterialTheme.colorScheme.error) } })
+    }
     val devices: @Composable () -> Unit = {
         val rowShape = RoundedCornerShape(12.dp)
         Column(Modifier.fillMaxWidth().testTag("transfer.devices"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (isTv) Arrangement.spacedBy(12.dp) else Arrangement.Start) {
-                Text("Устройства", (if (isTv) Modifier else Modifier.weight(1f)).semantics { heading() },
+            Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape).testTag("transfer.devices.expand")
+                .clickable(role = Role.Button) {
+                    devicesExpanded = !devicesExpanded
+                    devicesUi.edit().putBoolean("devicesExpanded", devicesExpanded).apply()
+                }.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Устройства", Modifier.weight(1f).semantics { heading() },
                     style = if (isTv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
                 Text("${if (isTv) rows.size else rows.size + unknownNearby.size}", style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(if (devicesExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    if (devicesExpanded) "Свернуть устройства" else "Развернуть устройства")
             }
-            Column(Modifier.fillMaxWidth().then(if (isTv) Modifier else Modifier.transferPlate(tile = true, radius = 16)
+            if (devicesExpanded || choosingRecipient) Column(Modifier.fillMaxWidth().then(if (isTv) Modifier else Modifier.transferPlate(tile = true, radius = 16)
                 .padding(horizontal = 10.dp, vertical = 4.dp))) {
             if (rows.isEmpty() && (isTv || unknownNearby.isEmpty())) Text(if (isTv) "Подключите устройство по QR-коду." else "Нет устройств",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -777,7 +802,8 @@ internal fun TransferPeerPanel(
                                 unseen -> "Статус неизвестен"
                                 else -> "Не в сети"
                             }
-                            Row(Modifier.fillMaxWidth().then(if (isTv)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).then(if (isTv)
                                     Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .86f), rowShape)
                                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .52f), rowShape)
                                     else Modifier)
@@ -808,6 +834,12 @@ internal fun TransferPeerPanel(
                                 }
                                 if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = "Выбранное устройство",
                                     tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
+                            }
+                            IconButton(onClick = { forgetError = null; forgetTarget = row }, modifier = Modifier
+                                .tvRemoteFocus(rowShape).testTag("transfer.forget.$pin")) {
+                                Icon(Icons.Outlined.LinkOff, contentDescription = "Забыть устройство «$name»",
+                                    modifier = Modifier.size(20.dp))
+                            }
                             }
                             if (!isTv && index < displayedRows.size - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
                         }

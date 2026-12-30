@@ -142,7 +142,7 @@ internal object TransferMutualConsent {
     @Synchronized fun repairMirrors(context: Context) {
         prefs(context).all.filterKeys { it.startsWith("outbound:") }.entries.take(64).forEach { (k, v) ->
             val pin = k.removePrefix("outbound:")
-            if (!pinPattern.matches(pin)) return@forEach
+            if (!pinPattern.matches(pin) || requiresScan(context, pin)) return@forEach
             outgoingRecord(v as? String)?.let { record -> runCatching { mirror(context, pin, record) } }
         }
     }
@@ -151,12 +151,13 @@ internal object TransferMutualConsent {
      * and authorization of the current original FULL session. Idempotent
      * repeated claims with the same derived key remain bound. */
     @Synchronized fun acceptOutbound(context: Context, senderPin: String, name: String,
-                                      reverseKey: String, endpoint: String?, legacyIdentity: String? = null): String {
+                                      reverseKey: String, endpoint: String?, legacyIdentity: String? = null, fromQr: Boolean = false): String {
         key(senderPin); require(keyPattern.matches(reverseKey))
         require(legacyIdentity == null || keyPattern.matches(legacyIdentity))
         // A local record is not proof that its peer still authorizes it.
         // Leave FULL untouched; persist this independently verified limited grant.
         fullKeys(context).getString(senderPin, null)?.let { require(keyPattern.matches(it)) }
+        check(!requiresScan(context, senderPin) || fromQr) { "Отсканируйте QR-код заново" }
         val state = prefs(context)
         val recordKey = "outbound:$senderPin"
         val knownPins = names(context).all.values.filterIsInstance<String>().toSet()
@@ -167,11 +168,52 @@ internal object TransferMutualConsent {
         val value = JSONObject().put("key", reverseKey).put("name", label)
             .put("endpoint", endpoint ?: JSONObject.NULL).toString()
         val edit = state.edit().putString(recordKey, value)
+        if (fromQr) edit.remove("forgot:$senderPin")
         if (legacyIdentity != null) edit.putString("legacy:$legacyIdentity", senderPin)
         check(edit.commit()) { "Не удалось сохранить доверенное устройство" }
         mirror(context, senderPin, record)
         return "bound"
     }
+    @Synchronized fun requiresScan(context: Context, pin: String): Boolean =
+        pinPattern.matches(pin) && prefs(context).getBoolean("forgot:$pin", false)
+    @Synchronized fun deniedIdentity(context: Context, hash: String): Boolean =
+        keyPattern.matches(hash) && prefs(context).getBoolean("deny:$hash", false)
+
+    // The certificate and signed reciprocal/legacy bindings are the only join
+    // keys. In particular two devices may have exactly the same display name.
+    @Synchronized fun forget(context: Context, pin: String): Set<String> {
+        key(pin)
+        val state = prefs(context)
+        val all = state.all
+        val ids = all.entries.mapNotNull { (k, v) ->
+            when {
+                k.startsWith("legacy:") && v == pin -> k.removePrefix("legacy:")
+                k.startsWith("inbound:") && inboundRecord(v as? String)?.pin == pin -> k.removePrefix("inbound:")
+                else -> null
+            }
+        }.filter(keyPattern::matches).toSet()
+        val edit = state.edit().putBoolean("forgot:$pin", true)
+            .remove("outbound:$pin").remove("completed:$pin").remove("decision:$pin")
+        ids.forEach { edit.putBoolean("deny:$it", true).remove("inbound:$it").remove("legacy:$it") }
+        check(edit.commit())
+        val inbound = context.getSharedPreferences("transfer-inbound", Context.MODE_PRIVATE).edit()
+        ids.forEach { inbound.remove(it) }; check(inbound.commit())
+        check(fullKeys(context).edit().remove(pin).commit())
+        check(endpoints(context).edit().remove(pin).commit())
+        val nameEdit = names(context).edit()
+        names(context).all.filterValues { it == pin }.keys.forEach { nameEdit.remove(it) }
+        check(nameEdit.commit())
+        return ids
+    }
+
+    @Synchronized fun afterScannedIdentity(context: Context, identity: String) {
+        if (deniedIdentity(context, identity)) check(prefs(context).edit().remove("deny:$identity").commit())
+    }
+
+    @Synchronized fun afterScannedPin(context: Context, pin: String) {
+        if (requiresScan(context, pin)) check(prefs(context).edit().remove("forgot:$pin").commit())
+    }
+
     @Synchronized fun clear(context: Context): Boolean = prefs(context).edit().clear().commit()
 }
 

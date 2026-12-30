@@ -44,6 +44,20 @@ internal class TransferPeerSession(private val context: Context) {
     }
     @Synchronized fun clearSendConsent() { sendConsent = null }
 
+    /** The caller already owns this session's outgoing job and explicit queue. */
+    suspend fun retryNetwork(pending: TransferQueue, action: suspend () -> Unit) {
+        retryTransferNetwork(
+            canRetry = { queue === pending && pending.canRetryNetwork() },
+            onRetry = { error, waitMillis ->
+                pending.reconnect = true
+                message = "Связь прервалась. Повтор через ${waitMillis / 1000} с…"
+                if (!withContext(Dispatchers.IO) { pending.save() })
+                    throw java.io.IOException("Не удалось сохранить состояние отправки", error)
+            },
+            action = action,
+        )
+    }
+
     fun discardQueue() {
         clearSendConsent()
         queueLoaded = true

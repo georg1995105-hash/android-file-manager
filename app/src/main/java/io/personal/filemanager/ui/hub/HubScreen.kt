@@ -221,10 +221,11 @@ internal fun HubHome() {
             }.getOrNull()
         }
     }
-    // The title/icon is already the receive-folder action. An empty or
-    // not-yet-loaded count is not useful extra copy and should not stretch tiles.
-    val receivedLabel = receivedSummary?.takeIf { it.first > 0 }
-        ?.let { "${it.first} · ${formatSize(it.second)}" }.orEmpty()
+    // A compact phone card keeps the count and size visible even at zero.
+    // Unknown/unavailable media is not mislabeled as empty.
+    val phoneSummary = !television && LocalConfiguration.current.smallestScreenWidthDp < 600
+    val receivedLabel = receivedSummary?.takeIf { it.first > 0 || phoneSummary }
+        ?.let { "${it.first} · ${formatSize(it.second)}" } ?: if (phoneSummary) "…" else ""
     val scope = rememberCoroutineScope()
     val openReceived: () -> Unit = {
         scope.launch {

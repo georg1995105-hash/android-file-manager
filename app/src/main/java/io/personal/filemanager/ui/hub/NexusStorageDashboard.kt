@@ -156,6 +156,9 @@ internal fun StorageDashboard(
                 }
             } else {
                 MemoryPanel(storage, onFiles, Modifier.fillMaxWidth(), false, television, hero)
+                if (!largeDevice) {
+                    EqualPhoneStorageActions(paired, gap, receivedLabel, onStartReceive, onSend, onReceive, onCloud)
+                } else {
                 if (paired) {
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         TransferActionPanel(onStartReceive, receiving = true, Modifier.weight(1f).fillMaxHeight(), 56.dp)
@@ -177,6 +180,7 @@ internal fun StorageDashboard(
                         Modifier.fillMaxWidth().testTag("nexus-storage-received"), onReceive, false, compactRow = true)
                     ActionPanel("Личное облако", "Google Диск", Icons.Outlined.Cloud,
                         Modifier.fillMaxWidth().testTag("nexus-storage-cloud"), onCloud, false, compactRow = true)
+                }
                 }
                 if (largeDevice) TransferActionPanel(onRecent, receiving = null, Modifier.fillMaxWidth(), 56.dp)
                 else RecentPanel(Modifier.fillMaxWidth(), recent, false, compactPreview, recentControls)
@@ -271,6 +275,68 @@ private fun TransferArrow(receiving: Boolean, modifier: Modifier) {
         drawLine(ink,start,end,s,cap=StrokeCap.Round)
         drawLine(ink,Offset(w*(if (receiving) .65f else .35f),end.y),end,s,cap=StrokeCap.Round)
         drawLine(ink,end,Offset(end.x,h*(if (receiving) .35f else .65f)),s,cap=StrokeCap.Round)
+    }
+}
+
+/** Measure all four phone actions in one intrinsic layout, not as two independently sized
+ * rows. Equal weights use the tallest natural label/subtitle, including large system fonts.
+ * The compact typography removes the obsolete tall-card reservation and preserves all actions. */
+@Composable
+private fun EqualPhoneStorageActions(paired: Boolean, gap: Dp, receivedLabel: String,
+    onStartReceive: () -> Unit, onSend: () -> Unit, onReceive: () -> Unit, onCloud: () -> Unit) {
+    val receive: @Composable (Modifier) -> Unit = { m ->
+        EqualPhoneStorageAction("Принять файлы", "", "nexus-storage-receive", m, onStartReceive) {
+            TransferArrow(true, Modifier.size(24.dp))
+        }
+    }
+    val send: @Composable (Modifier) -> Unit = { m ->
+        EqualPhoneStorageAction("Отправить файлы", "", "nexus-storage-send", m, onSend) {
+            TransferArrow(false, Modifier.size(24.dp))
+        }
+    }
+    val received: @Composable (Modifier) -> Unit = { m ->
+        EqualPhoneStorageAction("Полученные файлы", receivedLabel, "nexus-storage-received", m, onReceive) {
+            Icon(Icons.Outlined.Folder, null, tint = AppColors.Background, modifier = Modifier.size(24.dp))
+        }
+    }
+    val cloud: @Composable (Modifier) -> Unit = { m ->
+        EqualPhoneStorageAction("Личное облако", "Google Диск", "nexus-storage-cloud", m, onCloud) {
+            Icon(Icons.Outlined.Cloud, null, tint = AppColors.Background, modifier = Modifier.size(24.dp))
+        }
+    }
+    if (paired) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                receive(Modifier.weight(1f).fillMaxWidth())
+                received(Modifier.weight(1f).fillMaxWidth())
+            }
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                send(Modifier.weight(1f).fillMaxWidth())
+                cloud(Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalArrangement = Arrangement.spacedBy(gap)) {
+            listOf(receive, send, received, cloud).forEach { card ->
+                card(Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun EqualPhoneStorageAction(title: String, subtitle: String, tag: String, modifier: Modifier,
+    open: () -> Unit, icon: @Composable () -> Unit) {
+    Row(modifier.testTag(tag).homeAction(NexusLayer.Ice, open).heightIn(min = 56.dp)
+        .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = AppColors.Background,
+                style = MaterialTheme.typography.titleMedium.copy(lineHeight = 20.sp), fontWeight = FontWeight.Bold)
+            if (subtitle.isNotBlank()) Text(subtitle, color = AppColors.Background,
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp))
+        }
+        icon()
     }
 }
 

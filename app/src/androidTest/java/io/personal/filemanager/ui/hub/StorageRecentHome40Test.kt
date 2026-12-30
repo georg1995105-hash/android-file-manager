@@ -26,6 +26,43 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class StorageRecentHome40Test {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private fun assertEqualCompactActions(expectRecentVisible: Boolean) {
+        val tags = listOf("nexus-storage-receive","nexus-storage-send","nexus-storage-received","nexus-storage-cloud")
+        ui.waitUntil(15000) { tags.all { ui.onAllNodesWithTag(it).fetchSemanticsNodes().isNotEmpty() } }
+        val sizes = tags.map { ui.onNodeWithTag(it).fetchSemanticsNode().size }
+        assertTrue("All four actual action heights must be identical: $sizes", sizes.maxOf { it.height }-sizes.minOf { it.height }<=1)
+        assertTrue("All four action widths must be identical: $sizes", sizes.maxOf { it.width }-sizes.minOf { it.width }<=1)
+        val cloud = ui.onNodeWithText("Google Диск",useUnmergedTree=true)
+        cloud.performScrollTo().assertIsDisplayed()
+        val count = ui.onNodeWithText("0 · 0 Б",useUnmergedTree=true)
+        ui.waitUntil(12000) { ui.onAllNodesWithText("0 · 0 Б",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() }
+        count.performScrollTo().assertIsDisplayed()
+        for (text in listOf("Google Диск","0 · 0 Б")) {
+            val node=ui.onNodeWithText(text,useUnmergedTree=true)
+            node.performScrollTo()
+            val m=node.fetchSemanticsNode()
+            assertTrue("Subheading must be readable: $text",m.boundsInRoot.height>=m.size.height-1f)
+        }
+        if (expectRecentVisible) {
+            val recent = ui.onNodeWithText("Недавние файлы").fetchSemanticsNode().boundsInRoot
+            val bottom = tags.maxOf { ui.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot.bottom }
+            val scale = ui.activity.resources.displayMetrics.density
+            assertTrue("No former tall-card reserved gap",recent.top-bottom <= 25f*scale)
+            assertTrue("Recent should start in upper half of phone: $recent",recent.top < ui.activity.resources.displayMetrics.heightPixels*.52f)
+        }
+    }
+
+    @Test fun compactCardsSamePhysicalHeightAt320LargeText() {
+        val conf=ui.activity.resources.configuration
+        assertTrue("Actual 320dp-large font phone required",conf.screenWidthDp<=335 && conf.fontScale>=1.4f)
+        ui.onNodeWithTag("hub-tab-STORAGE").performClick()
+        assertEqualCompactActions(false)
+        ui.onNodeWithTag("nexus-storage-receive").performScrollTo()
+        ui.shot("storage40_home_large_top")
+        ui.onNodeWithTag("nexus-storage-cloud").performScrollTo()
+        ui.shot("storage40_home_large_bottom")
+    }
+
     @Test fun liveHomeSelectCancelDeleteAndSharedLayout() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val resolver = ctx.contentResolver
@@ -54,6 +91,7 @@ class StorageRecentHome40Test {
             ui.onNodeWithTag("hub-tab-STORAGE").performClick()
             ui.waitText(a.name, 25000); ui.waitText(b.name, 25000)
             ui.onNodeWithTag("home-recent-layout.list").performScrollTo().performClick()
+            assertEqualCompactActions(true)
             ui.shot("storage40_home_compact")
             fun row(f: File) = ui.onNodeWithTag("home-recent-file-${f.absolutePath}")
             row(a).performScrollTo().performTouchInput { longClick() }

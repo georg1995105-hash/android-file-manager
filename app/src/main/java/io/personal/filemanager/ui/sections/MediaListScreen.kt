@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -165,7 +166,7 @@ fun MediaListScreen(section: SectionId, category: MediaCategory) {
             onBack = { navigator.back() },
             actions = {
                 ListSearchButton(search)
-                ViewModeButton(view)
+                if (category != MediaCategory.RECENT) ViewModeButton(view)
                 Row {
                     IconButton(onClick = { sortMenu = true }) {
                         @Suppress("DEPRECATION")
@@ -185,6 +186,13 @@ fun MediaListScreen(section: SectionId, category: MediaCategory) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "Меню")
                     }
                     DropdownMenu(expanded = actionsMenu, onDismissRequest = { actionsMenu = false }) {
+                        if (category == MediaCategory.RECENT) view.range.forEach { n ->
+                            DropdownMenuItem(text = { Text("Файлов в ряду: $n") }, onClick = {
+                                actionsMenu = false
+                                view.setColumns(n)
+                                view.setMode(io.personal.filemanager.data.settings.FileViewMode.GRID)
+                            })
+                        }
                         DropdownMenuItem(
                             text = { Text("Создать файл или папку") },
                             onClick = { actionsMenu = false; createFile() },
@@ -193,6 +201,9 @@ fun MediaListScreen(section: SectionId, category: MediaCategory) {
                 }
             },
         )
+        if (category == MediaCategory.RECENT) Row(
+            Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End
+        ) { io.personal.filemanager.ui.components.StorageRecentLayoutSwitch(view, "all-recent-layout") }
         ListSearchField(search)
         MediaListBody(category, vm, search)
     }

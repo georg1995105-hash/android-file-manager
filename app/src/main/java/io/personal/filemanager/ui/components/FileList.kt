@@ -289,7 +289,7 @@ fun FileRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            FileThumbnail(entry, if (large) 64.dp else 44.dp)
+            FileThumbnail(entry, if (large) 64.dp else if (dateShown == DateShown.RECENT) 52.dp else 44.dp)
             if (selectionMode) {
                 Icon(
                     if (selected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
@@ -977,7 +977,7 @@ private fun FileEntry.stampTime(mode: DateShown): Pair<Long?, Boolean> =
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GridCell(
+internal fun GridCell(
     entry: FileEntry,
     selected: Boolean,
     selectionMode: Boolean,

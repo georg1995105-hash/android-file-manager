@@ -7,6 +7,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -49,11 +50,6 @@ class GridViewTest {
 
     private fun countMatching(regex: Regex) = compose.onAllNodes(hasTextMatching(regex)).fetchSemanticsNodes().size
 
-    private fun openViewMenu() {
-        compose.onAllNodes(hasContentDescription("Вид:", substring = true)).onFirst().performClick()
-        compose.waitText("Файлов в ряду")
-    }
-
     @Test
     fun recentGridShowsAndroidTimestamps() {
         val name = "заметка-тест.md"
@@ -71,8 +67,7 @@ class GridViewTest {
         compose.enterLocalFiles()
         compose.openTile("Новые")
         compose.waitText(name, 20_000)
-        openViewMenu()
-        compose.onNodeWithText("Сетка", substring = true).performClick()
+        compose.onNodeWithTag("all-recent-layout.grid").performClick()
         compose.waitUntil(10_000) { countMatching(Regex("""\d\d\.\d\d · \d\d:\d\d""")) > 0 }
         compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText(name))
         // Дата и время под файлом — из DATE_ADDED (сортировка «по дате появления»).
@@ -80,9 +75,9 @@ class GridViewTest {
         compose.shot("g01_recent_grid")
 
         // Максимум колонок: телефон — 5, планшет — 7. Узкая ячейка — дата и время отдельными строками.
-        openViewMenu()
-        val max = if (compose.onAllNodesWithText("7").fetchSemanticsNodes().isNotEmpty()) "7" else "5"
-        compose.onAllNodesWithText(max).onFirst().performClick()
+        compose.onNodeWithContentDescription("Меню").performClick()
+        val max = if (compose.onAllNodesWithText("Файлов в ряду: 7").fetchSemanticsNodes().isNotEmpty()) "7" else "5"
+        compose.onNodeWithText("Файлов в ряду: $max").performClick()
         compose.waitUntil(10_000) {
             countMatching(Regex("""\d\d:\d\d""")) > 0 || countMatching(Regex("""\d\d\.\d\d · \d\d:\d\d""")) > 0
         }
@@ -107,8 +102,7 @@ class GridViewTest {
         compose.waitUntil(5_000) { !compose.textShown("Выбрано:") }
 
         // Вернуть список (настройка сохраняется).
-        openViewMenu()
-        compose.onNodeWithText("Список", substring = true).performClick()
+        compose.onNodeWithTag("all-recent-layout.list").performClick()
         compose.waitUntil(10_000) { countMatching(Regex("""\d\d\.\d\d · \d\d:\d\d""")) == 0 }
     }
 }

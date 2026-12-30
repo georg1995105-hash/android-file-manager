@@ -91,6 +91,13 @@ fun rememberFileView(section: String): FileViewState {
     }
 }
 
+/** Both RECENT entry points use the same persistent mode and the transfer/history switch. */
+@Composable
+internal fun StorageRecentLayoutSwitch(view: FileViewState, tag: String) {
+    io.personal.filemanager.ui.transfer.FileLayoutSwitch(view.mode == FileViewMode.GRID,
+        { grid -> view.setMode(if (grid) FileViewMode.GRID else FileViewMode.LIST) }, tag)
+}
+
 /** Кнопка в заголовке раздела: «Список / Сетка» и число файлов в ряду. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

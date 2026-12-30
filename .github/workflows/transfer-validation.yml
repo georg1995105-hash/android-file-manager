@@ -10,7 +10,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,14 +48,14 @@ jobs:
   devices:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.run_cap }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {name: phone, api: '37.0', target: google_apis, arch: x86_64, profile: pixel_6, camera: emulated}
-          - {name: tablet, api: '35', target: google_apis, arch: x86_64, profile: pixel_7, camera: none}
-          - {name: tv, api: '30', target: android-tv, arch: x86, profile: tv_1080p, camera: none}
+          - {name: phone, api: '37.0', target: google_apis, arch: x86_64, profile: pixel_6, camera: emulated, run_cap: 9}
+          - {name: tablet, api: '35', target: google_apis, arch: x86_64, profile: pixel_7, camera: none, run_cap: 5}
+          - {name: tv, api: '30', target: android-tv, arch: x86, profile: tv_1080p, camera: none, run_cap: 7}
     steps:
       - uses: actions/checkout@v4
         with:

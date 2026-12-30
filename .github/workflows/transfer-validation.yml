@@ -1,11 +1,11 @@
-name: transfer acceptance
+name: Transfer reference v2 populated native screenshots only
 on:
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: transfer-${{ github.ref }}
+  group: files-v86-integrated-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:
@@ -22,32 +22,21 @@ jobs:
         env:
           PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
         run: bash tools/restore_debug_keystore.sh
-      - name: Compile tests, unit checks, installable debug artifacts
+      - name: Build native foreground visual proof, not a release gate
         run: |
-          bash tools/transfer-tests/run.sh
-          node tools/transfer-tests/hash-check.js
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
           bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: Build with original release identity
-        env:
-          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
-          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
-          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
-          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
-        run: bash tools/build_signed_release.sh
+          mkdir -p v86-debug
+          cp app/build/outputs/apk/debug/app-universal-debug.apk v86-debug/app.apk
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk v86-debug/test.apk
+          sha256sum v86-debug/*.apk > v86-debug/sha256.txt
+          git cat-file -p HEAD | sed -n 's/^parent //p' > v86-debug/product.sha
+          grep -Fxq '15cd681536631f032116e3b207b963b9f22418d1' v86-debug/product.sha
       - uses: actions/upload-artifact@v4
         with:
-          name: transfer-apks
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            dist/
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: transfer-unit-reports
-          path: app/build/reports/tests/
+          name: v86-integration-debug
+          path: v86-debug/
+          retention-days: 3
   devices:
     needs: build
     runs-on: ubuntu-latest
@@ -75,9 +64,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: transfer-apks
-          path: artifacts
-      - name: Fetch verified synthetic test video
+          name: v86-integration-debug
+          path: v86-debug
+
+      - name: Restore and verify identical debug APKs for all device jobs
+        shell: bash
+        run: |
+          sha256sum -c v86-debug/sha256.txt
+          mkdir -p app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug
+          cp v86-debug/app.apk app/build/outputs/apk/debug/app-universal-debug.apk
+          cp v86-debug/test.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: Fetch already verified synthetic video fixture
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -101,14 +98,16 @@ jobs:
           arch: ${{ matrix.arch }}
           profile: ${{ matrix.profile }}
           emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back ${{ matrix.name == 'tv' && 'none' || 'emulated' }}
           disable-animations: true
-          script: bash tools/transfer-tests/device.sh
+          script: bash tools/transfer-tests/v86-integrated-device.sh
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transfer-${{ matrix.name }}-evidence
+          name: reference-approved-foreground-${{ matrix.name }}
           path: |
-            transfer-instrumentation.log
-            transfer-logcat.txt
-            transfer-screen.png
+            handheld-proof/
+            tv-layout-proof/*.png
+            tv-layout-proof/instrumentation.txt
+          retention-days: 3

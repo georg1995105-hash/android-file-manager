@@ -417,7 +417,7 @@ private fun ReceivedListRow(record: TransferHistory.Entry, source: HistorySource
                     "transfer.history.preview.$id", plainGlyph = true)
             }
             Column(Modifier.weight(1f)) {
-                Text(record.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                Text(record.name, Modifier.testTag("transfer.history.title.$id"), maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge)
                 Text(receivedDate(record) + " · " + formatSize(record.size),
                     Modifier.testTag("transfer.history.metadata.$id"), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -462,7 +462,7 @@ private fun ReceivedTile(record: TransferHistory.Entry, source: HistorySource?, 
         Box(if (pathTag == null) Modifier else Modifier.testTag(pathTag)) {
             HistoryThumbnail(record, source, previewHeight, "transfer.history.preview.$id", wide = true)
         }
-        Text(record.name, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
+        Text(record.name, Modifier.testTag("transfer.history.title.$id"), maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(formatSize(record.size) + if (missing) " · Нет файла" else if (compact) "" else " · " + receivedDate(record),

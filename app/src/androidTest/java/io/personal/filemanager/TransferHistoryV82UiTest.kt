@@ -261,6 +261,123 @@ class TransferHistoryV82UiTest {
         }
     }
 
+    /** Exact .40 received layout on physical-like emulators: real pixels, focus, selection and safe deletion. */
+    @Test fun v88HistoryRealPreviewListRemoteLongPressAndSafeDelete() {
+        val history = app.container.transfer.history
+        assertTrue("Use only a pristine disposable device", history.entries.value.isEmpty())
+        val prefix = "history-v88-" + UUID.randomUUID().toString()
+        val dir = File(app.filesDir.canonicalFile, "received")
+        check(dir.isDirectory || dir.mkdirs())
+        val photo = File(dir, "$prefix-photo.jpg")
+        val binary = File(dir, "$prefix-binary.bin")
+        val absent = File(dir, "$prefix-missing.bin")
+        val sent = File(dir, "$prefix-original.bin")
+        val fixture = listOf(photo, binary, absent, sent)
+        val proof = File(app.cacheDir,"history-v88-proof")
+        check(proof.isDirectory || proof.mkdirs())
+        fun screenshot(name: String) {
+            val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try { File(proof, "$name.png").outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+            finally { bitmap.recycle() }
+        }
+        fun completeTag(tag: String) {
+            val node = rule.onNodeWithTag(tag, useUnmergedTree = true)
+            node.assertIsDisplayed()
+            val semantics = node.fetchSemanticsNode()
+            assertTrue("Clipped text: $tag", semantics.boundsInRoot.height >= semantics.size.height - 1f)
+        }
+        fun chooseLayout(grid: Boolean) {
+            activate(rule.onNodeWithTag(if (grid) "transfer.received.layout.grid" else "transfer.received.layout.list"))
+            rule.waitForIdle()
+        }
+        fun longPress(entry: TransferHistory.Entry) {
+            val node = row(entry)
+            show(node)
+            if (tv) {
+                instrumentation.setInTouchMode(false)
+                node.performSemanticsAction(SemanticsActions.RequestFocus)
+                val down = android.os.SystemClock.uptimeMillis()
+                instrumentation.sendKeySync(android.view.KeyEvent(down,down,android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_DPAD_CENTER,0))
+                android.os.SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout().toLong()+180L)
+                instrumentation.sendKeySync(android.view.KeyEvent(down,android.os.SystemClock.uptimeMillis(),android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_DPAD_CENTER,0))
+            } else node.performTouchInput { longClick() }
+            rule.waitForIdle()
+        }
+        fun awaitOpenHistory(entry: TransferHistory.Entry) {
+            rule.waitUntil(20_000) {
+                rule.onAllNodesWithTag(rowTag(entry)).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        try {
+            createPhoto(photo)
+            binary.writeBytes(byteArrayOf(7,3,9))
+            absent.writeBytes(byteArrayOf(1,2))
+            sent.writeBytes(byteArrayOf(6,4,8))
+            val sentHash = sha(sent)
+            addSent(app.container.transfer,listOf(sent))
+            listOf(absent,binary,photo).forEach { history.received(it,it.length(),sha(it),"QA fixture") }
+            assertTrue(absent.delete())
+            val image = record(history,photo,true)
+            val second = record(history,binary,true)
+            val missing = record(history,absent,true)
+            val original = record(history,sent,false)
+            if (showReceived()) enterTransfer()
+            else {
+                rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-SETTINGS").fetchSemanticsNodes().isNotEmpty() }
+                activate(rule.onNodeWithTag("hub-tab-SETTINGS"))
+                val storage = rule.onNode(hasText("Хранилище") and hasClickAction() and !hasTestTag("hub-tab-STORAGE"))
+                show(storage); storage.performClick()
+                val journal = rule.onNodeWithText("История передач",substring=false)
+                show(journal); journal.performClick()
+            }
+            awaitOpenHistory(image)
+            chooseLayout(true); show(row(image))
+            val id = "${image.time}.${image.path}"
+            awaitColor(image,photoColor=true)
+            completeTag("transfer.history.title.$id"); completeTag("transfer.history.metadata.$id")
+            rule.onNodeWithTag("transfer.received.selection").assertDoesNotExist()
+            screenshot("grid")
+            chooseLayout(false); show(row(image)); awaitColor(image,photoColor=true)
+            completeTag("transfer.history.title.$id"); completeTag("transfer.history.metadata.$id")
+            val trash = rule.onNodeWithTag("transfer.history.trash.$id")
+            show(trash); trash.assertHasClickAction()
+            screenshot("list")
+            activate(row(image));waitViewerReady(image,photo,"v88-photo")
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitOpenHistory(image)
+            longPress(image)
+            rule.onNodeWithText("Выбрано: 1",substring=false).assertIsDisplayed()
+            activate(row(second))
+            rule.onNodeWithText("Выбрано: 2",substring=false).assertIsDisplayed()
+            assertTrue(photo.isFile && binary.isFile)
+            screenshot("selection")
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            rule.onNodeWithTag("transfer.received.delete").assertDoesNotExist()
+            activate(trash)
+            rule.onNodeWithTag("transfer.received.delete.confirm").assertIsDisplayed()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            assertTrue(photo.isFile)
+            longPress(image); activate(row(second))
+            activate(rule.onNodeWithTag("transfer.received.delete"))
+            activate(rule.onNodeWithTag("transfer.received.delete.confirm"))
+            rule.waitUntil(15_000) { !photo.exists() && !binary.exists() &&
+                history.entries.value.none { it == image || it == second } }
+            awaitOpenHistory(missing)
+            longPress(missing)
+            activate(rule.onNodeWithTag("transfer.received.delete"))
+            rule.onNodeWithText("Недоступные записи будут удалены из истории. Файлы не затрагиваются.",substring=false).assertIsDisplayed()
+            activate(rule.onNodeWithTag("transfer.received.delete.confirm"))
+            rule.waitUntil(10_000) { history.entries.value == listOf(original) }
+            assertTrue(sent.isFile);assertEquals(sentHash,sha(sent))
+            assertEquals(listOf(original),TransferHistory(app).entries.value)
+            stage("v88-photo-open-metadata-unclipped-short-vs-long-selection-actual-delete-record-only-sent-original-pass")
+        } finally {
+            app.container.transfer.clearShared()
+            if (history.entries.value.all { it.name.startsWith(prefix) }) history.clear()
+            fixture.forEach { if (it.exists()) assertTrue(it.delete()) }
+        }
+    }
+
     private fun addSent(manager: TransferManager, files: List<File>) {
         val selection = checkNotNull(runBlocking {
             withTimeout(20_000) { checkNotNull(manager.share(files)).await() }

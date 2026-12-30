@@ -208,7 +208,7 @@ fun TransferScreen(
         }
         Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth().weight(1f)
             .then(if (isTv) Modifier.testTag("transfer.tv.connections") else Modifier)) {
-        Column(Modifier.weight(if (isTv || !compact) .52f else 1f)
+        Column(Modifier.weight(if (isTv) .45f else if (!compact) .52f else 1f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -383,7 +383,7 @@ fun TransferScreen(
             )
             // Phone is for sending/receiving, not duplicating the file browser.
         }
-        if (isTv) Column(Modifier.weight(.48f).fillMaxHeight().padding(end = 20.dp, top = 4.dp)
+        if (isTv) Column(Modifier.weight(.55f).fillMaxHeight().padding(end = 20.dp, top = 2.dp, bottom = 2.dp)
             .testTag("transfer.tv.qr.panel"),
             horizontalAlignment = Alignment.CenterHorizontally) {
             TransferPairingPanel(manager, state, true, ::startListener)

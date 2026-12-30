@@ -674,8 +674,10 @@ internal fun TransferPeerPanel(
     val devices: @Composable () -> Unit = {
         val rowShape = RoundedCornerShape(12.dp)
         Column(Modifier.fillMaxWidth().testTag("transfer.devices"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Устройства", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isTv) Arrangement.spacedBy(12.dp) else Arrangement.Start) {
+                Text("Устройства", (if (isTv) Modifier else Modifier.weight(1f)).semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium)
                 Text("${rows.size}", style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

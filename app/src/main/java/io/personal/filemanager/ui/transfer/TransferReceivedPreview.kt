@@ -130,7 +130,13 @@ internal fun TransferReceivedPreview(
     val scope = rememberCoroutineScope()
     val isTv = isTelevisionUi()
     val tvRail = isTv && !standalone
-    var grid by rememberSaveable { mutableStateOf(tvRail) }
+    val layoutPrefs = remember(context) { context.getSharedPreferences("transfer-ui", Context.MODE_PRIVATE) }
+    val layoutKey = "receivedGrid." + when {
+        standalone -> "history"
+        tvRail -> "tv"
+        else -> "tablet"
+    }
+    var grid by rememberSaveable(layoutKey) { mutableStateOf(layoutPrefs.getBoolean(layoutKey, tvRail)) }
     var limit by rememberSaveable { mutableIntStateOf(8) }
     var inaccessible by remember { mutableStateOf<TransferHistory.Entry?>(null) }
     var locateTime by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -293,7 +299,7 @@ internal fun TransferReceivedPreview(
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Column((if (tvRail) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).testTag("transfer.received"),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            ReceivedHeader(grid, { grid = it }, selected.size, isTv,
+            ReceivedHeader(grid, { grid = it; layoutPrefs.edit().putBoolean(layoutKey, it).apply() }, selected.size, isTv,
                 onDelete = { requestDelete(chosen) }, onCancel = { selected = emptySet() })
             if (receivedRows.isEmpty()) Text("Пока нет файлов", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -359,21 +365,28 @@ private fun ReceivedHeader(grid: Boolean, setGrid: (Boolean) -> Unit, count: Int
             }
             TextButton(onClick = onCancel, modifier = Modifier.tvRemoteFocus()
                 .testTag("transfer.received.selection.cancel")) { Text("Отмена") }
-        } else Row(Modifier.clip(RoundedCornerShape(15.dp)).background(transferTileFill)
-            .testTag("transfer.received.layout").padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf(true, false).forEach { wantGrid ->
-                val shape = RoundedCornerShape(12.dp)
-                val label = if (wantGrid) "Сетка" else "Список"
-                Box(Modifier.size(width = if (tv) 44.dp else 43.dp, height = if (tv) 35.dp else 40.dp)
-                    .tvRemoteFocus(shape).clip(shape).background(if (grid == wantGrid) transferAccent else Color.Transparent)
-                    .semantics { selected = grid == wantGrid }
-                    .testTag(if (wantGrid) "transfer.received.layout.grid" else "transfer.received.layout.list")
-                    .clickable(role = Role.RadioButton, onClickLabel = label) { setGrid(wantGrid) },
-                    contentAlignment = Alignment.Center) {
-                    Icon(if (wantGrid) Icons.Outlined.GridView else Icons.Outlined.FormatListBulleted,
-                        label, Modifier.size(21.dp), tint = if (grid == wantGrid) transferAccentInk
-                            else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        } else FileLayoutSwitch(grid, setGrid, "transfer.received.layout", tv)
+    }
+}
+
+/** Single layout selector shared by received history and both recent-storage destinations. */
+@Composable
+internal fun FileLayoutSwitch(grid: Boolean, setGrid: (Boolean) -> Unit, tag: String,
+    tv: Boolean = isTelevisionUi(), modifier: Modifier = Modifier) {
+    Row(modifier.clip(RoundedCornerShape(15.dp)).background(transferTileFill)
+        .testTag(tag).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        listOf(true, false).forEach { wantGrid ->
+            val shape = RoundedCornerShape(12.dp)
+            val label = if (wantGrid) "Сетка" else "Список"
+            Box(Modifier.size(width = if (tv) 44.dp else 43.dp, height = if (tv) 35.dp else 40.dp)
+                .tvRemoteFocus(shape).clip(shape).background(if (grid == wantGrid) transferAccent else Color.Transparent)
+                .semantics { selected = grid == wantGrid }
+                .testTag(tag + if (wantGrid) ".grid" else ".list")
+                .clickable(role = Role.RadioButton, onClickLabel = label) { setGrid(wantGrid) },
+                contentAlignment = Alignment.Center) {
+                Icon(if (wantGrid) Icons.Outlined.GridView else Icons.Outlined.FormatListBulleted,
+                    label, Modifier.size(21.dp), tint = if (grid == wantGrid) transferAccentInk
+                        else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -425,7 +438,7 @@ private fun ReceivedListRow(record: TransferHistory.Entry, source: HistorySource
                 if (sourcesResolved && source == null) Text("Файл недоступен", maxLines = 1,
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
-            if (choosing) Icon(if (marked) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+            if (choosing) Icon(if (marked) Icons.Outlined.CheckCircle else Icons.Outlined.Circle,
                 if (marked) "Выбрано" else "Не выбрано", Modifier.size(22.dp),
                 tint = if (marked) transferAccent else MaterialTheme.colorScheme.onSurfaceVariant)
         }

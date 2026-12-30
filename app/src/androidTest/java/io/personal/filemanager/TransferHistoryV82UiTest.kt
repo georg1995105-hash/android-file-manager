@@ -321,8 +321,24 @@ class TransferHistoryV82UiTest {
             val second = record(history,binary,true)
             val missing = record(history,absent,true)
             val original = record(history,sent,false)
+            rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
+            val transferTab = rule.onNodeWithTag("hub-tab-TRANSFER").fetchSemanticsNode().boundsInRoot
+            val storageTab = rule.onNodeWithTag("hub-tab-STORAGE").fetchSemanticsNode().boundsInRoot
+            assertEquals("Only TV places Transfer before Storage",tv,transferTab.left < storageTab.left)
             if (showReceived()) enterTransfer()
             else {
+                enterTransfer()
+                val scan = rule.onNodeWithTag("transfer.add.device")
+                val qr = rule.onNodeWithTag("transfer.my.qr")
+                val send = rule.onNodeWithTag("transfer.send.files")
+                scan.assertIsDisplayed(); qr.assertIsDisplayed(); send.assertIsDisplayed()
+                val scanBounds=scan.fetchSemanticsNode().boundsInRoot
+                val qrBounds=qr.fetchSemanticsNode().boundsInRoot
+                val sendBounds=send.fetchSemanticsNode().boundsInRoot
+                assertTrue(scanBounds.left < qrBounds.left && kotlin.math.abs(scanBounds.width-qrBounds.width)<3 &&
+                    kotlin.math.abs(scanBounds.top-qrBounds.top)<3 && scanBounds.bottom <= sendBounds.top+1)
+                rule.onNodeWithTag("transfer.more").assertDoesNotExist()
+                screenshot("phone-transfer")
                 rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-SETTINGS").fetchSemanticsNodes().isNotEmpty() }
                 activate(rule.onNodeWithTag("hub-tab-SETTINGS"))
                 val storage = rule.onNode(hasText("Хранилище") and hasClickAction() and !hasTestTag("hub-tab-STORAGE"))

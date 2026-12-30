@@ -120,7 +120,8 @@ class TransferManager(private val context: Context) {
     fun foregroundOpened() {
         runCatching { TransferMutualConsent.repairMirrors(context) }
         synchronized(lock) { foregroundRequested = true }
-        TransferService.startRemembered(context)
+        if ((context.applicationContext as? io.personal.filemanager.FileManagerApp)?.container?.transfer === this)
+            TransferService.startRemembered(context)
         start(automatic = true)
     }
     internal fun backgroundOpened() {

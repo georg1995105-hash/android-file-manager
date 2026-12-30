@@ -298,9 +298,9 @@ internal fun TransferPeerPanel(
         }
     }
 
-    suspend fun resume(pending: TransferQueue, automatic: Boolean) {
+    suspend fun resumeOnce(pending: TransferQueue, automatic: Boolean) {
         try {
-            if (!automatic) pending.pause(false)
+            if (queue !== pending || pending.paused.value) return
             val existing = client?.takeIf { it.token.isNotEmpty() && matchesTransferPin(pending.pin, it.pin.orEmpty()) }
             var peer = existing?.takeIf { !pending.reconnect }
             // A currently verified moved endpoint is faster than touching the old socket.
@@ -401,16 +401,27 @@ internal fun TransferPeerPanel(
             pending.reconnect = pending.trusted
             pending.save()
             message = "Сеанс истёк. Повторите отправку"
-        } catch (_: IOException) {
+        } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
             markUnavailable(client)
             pending.reconnect = pending.trusted
             pending.save()
-            message = "Устройство не в сети. Повторите отправку, когда оно доступно"
+            message = "Устройство не в сети. Восстанавливаем подключение…"
+            throw error
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             pending.save()
             throw e
+        }
+    }
+    suspend fun resume(pending: TransferQueue, automatic: Boolean) {
+        if (!automatic) pending.pause(false) // One explicit Continue, never each retry.
+        var firstAttempt = true
+        session.retryNetwork(pending) {
+            if (queue !== pending || pending.paused.value) return@retryNetwork
+            val automaticAttempt = automatic || !firstAttempt
+            firstAttempt = false
+            resumeOnce(pending, automaticAttempt)
         }
     }
     LaunchedEffect(session) {
@@ -521,16 +532,14 @@ internal fun TransferPeerPanel(
         resume(prepared, false)
     }
 
-    suspend fun sendExternal(peer: TransferClient, name: String, expectedPin: String,
-                             requestId: Long, external: List<android.net.Uri>) {
-        val pin = peer.pin
-        check(pin != null && matchesTransferPin(expectedPin, pin) && peer.token.isNotEmpty())
-        if (currentExternalId != requestId || currentExternalUris != external) return
+    suspend fun stageExternal(expectedPin: String, requestId: Long,
+                              external: List<android.net.Uri>): List<TransferManager.Shared>? {
+        if (currentExternalId != requestId || currentExternalUris != external) return null
         session.clearSendConsent()
         val operation = requireNotNull(session.job)
         val files = io.personal.filemanager.data.transfer.LocalShareFiles.stage(context.applicationContext, external, false)
         currentCoroutineContext().ensureActive()
-        if (currentExternalId != requestId || currentExternalUris != external) return
+        if (currentExternalId != requestId || currentExternalUris != external) return null
         val task = manager.shareForOperation(files, operation) ?: error("Другая передача ещё не завершена")
         try {
             val items = task.await()
@@ -539,18 +548,53 @@ internal fun TransferPeerPanel(
             if (!manager.selectionMatches(items)) error("Выбор файлов изменился")
             if (currentExternalId != requestId || currentExternalUris != external) {
                 manager.abandonPreparation(task)
-                return
+                return null
             }
-            session.armSendConsent(items, pin)
-            val prepared = prepare(peer, name, items) ?: error("Не удалось начать передачу")
-            withContext(Dispatchers.Main.immediate) {
-                if (currentExternalId == requestId && currentExternalUris == external) onExternalConsumed()
-            }
-            resume(prepared, false)
+            session.armSendConsent(items, expectedPin)
+            return items
         } catch (e: CancellationException) {
             manager.abandonPreparation(task)
             throw e
         }
+    }
+    suspend fun consumeExternal(requestId: Long, external: List<android.net.Uri>) {
+        withContext(Dispatchers.Main.immediate) {
+            if (currentExternalId == requestId && currentExternalUris == external) onExternalConsumed()
+        }
+    }
+    suspend fun prepareRemembered(name: String, pin: String, hint: String?,
+                                  intended: List<TransferManager.Shared>?, requestId: Long,
+                                  external: List<android.net.Uri>?): TransferQueue? {
+        check(matchesTransferPin(prefs.getString(name, null).orEmpty(), pin)) {
+            "Устройство больше не доверенное. Подключите его заново"
+        }
+        val hasKey = context.getSharedPreferences("transfer-outbound", android.content.Context.MODE_PRIVATE)
+            .contains(pin) || TransferMutualConsent.outboundKey(context.applicationContext, pin) != null
+        if (!hasKey) return null
+        val address = hint ?: endpointPrefs.getString(pin, null) ?: return null
+        // Validate an old endpoint as a hint only. resume still verifies the actual TLS identity.
+        TransferClient(address, pin, context = context.applicationContext)
+        val items = if (external != null) stageExternal(pin, requestId, external) else intended
+        if (items.isNullOrEmpty() || !manager.selectionMatches(items) || queue != null) return null
+        val pending = TransferQueue(context.applicationContext, session, name, address, pin, true,
+            items.distinctBy { it.file.absolutePath })
+        currentCoroutineContext().ensureActive()
+        check(manager.selectionMatches(items)) { "Выбор файлов изменился" }
+        if (!session.consumeSendConsent(items, pin)) return null
+        queue = pending
+        connectedName = name
+        check(pending.save()) { "Не удалось сохранить очередь отправки" }
+        if (external != null) consumeExternal(requestId, external)
+        return pending
+    }
+    suspend fun sendExternal(peer: TransferClient, name: String, expectedPin: String,
+                             requestId: Long, external: List<android.net.Uri>) {
+        val pin = peer.pin
+        check(pin != null && matchesTransferPin(expectedPin, pin) && peer.token.isNotEmpty())
+        val items = stageExternal(pin, requestId, external) ?: return
+        val prepared = prepare(peer, name, items) ?: error("Не удалось начать передачу")
+        consumeExternal(requestId, external)
+        resume(prepared, false)
     }
     fun selectPeer(name: String, endpoint: String?, expectedPin: String? = null, automaticKnown: Boolean = false,
                    mutualIntent: Boolean = false, explicitMutual: Boolean = false, pairingCode: String? = null, externalTap: Boolean = false) {
@@ -560,6 +604,13 @@ internal fun TransferPeerPanel(
         val requestId = externalId
         val intended = manager.selectedFiles().takeIf { externalUris.isEmpty() && it.isNotEmpty() && session.hasSendConsent(it) }
         runTransfer {
+            if (automaticKnown && expectedPin != null && (external != null || intended != null)) {
+                val pending = prepareRemembered(name, expectedPin, endpoint, intended, requestId, external)
+                if (pending != null) {
+                    resume(pending, false)
+                    return@runTransfer
+                }
+            }
             val peer = if (automaticKnown && expectedPin != null) connectKnown(name, expectedPin, endpoint)
                 else connect(name, requireNotNull(endpoint), expectedPin = expectedPin, mutualIntent = mutualIntent,
                     pairingCode = pairingCode)
@@ -812,6 +863,8 @@ internal fun TransferPeerPanel(
                     }
                     Text(stats.joinToString(" · "), style = MaterialTheme.typography.labelMedium)
                 }
+                if (busy && message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("transfer.queue.status"))
                 if (pending.storageError) Text("Очередь не сохранена", color = MaterialTheme.colorScheme.error)
                 if (pending.uncertain.isNotEmpty()) Text("Результат не подтверждён: ${pending.uncertain.size}. Проверьте у получателя.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -819,7 +872,7 @@ internal fun TransferPeerPanel(
                     Text("Не отправлено: ${pending.pending.size}", style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
-                    if (pending.running) {
+                    if (pending.running || busy) {
                         TextButton(onClick = { pending.pause(!paused) }, modifier = Modifier.tvRemoteFocus()) {
                             Text(if (paused) "Продолжить" else "Пауза")
                         }

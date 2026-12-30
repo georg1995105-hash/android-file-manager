@@ -90,6 +90,13 @@ internal class TransferQueue(
         synchronized(this) { discarded = true; reconnect = false }
     }
 
+    /** An in-memory queue is armed by an explicit send/continue. Restored queues
+     * remain paused until that action; no persisted auto-send grant is added. */
+    internal fun canRetryNetwork(): Boolean = synchronized(this) {
+        trusted && !discarded && !paused.value && !running && !storageError &&
+            pending.isNotEmpty() && uncertain.isEmpty() && committing == null
+    }
+
     private suspend fun checkpoint() {
         currentCoroutineContext().ensureActive()
         if (paused.value) {
@@ -252,7 +259,8 @@ internal class TransferQueue(
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
             reconnect = trusted
-            session.message = "Связь прервалась. Повторите отправку."
+            session.message = "Связь прервалась. Восстанавливаем соединение…"
+            throw e
         } finally {
             try {
                 if (session.client === peer && session.queue === this) {

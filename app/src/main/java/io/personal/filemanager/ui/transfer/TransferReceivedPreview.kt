@@ -558,7 +558,9 @@ private fun TabletReceivedDashboard(
                     }
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val cols = if (grid) (maxWidth / 132.dp).toInt().coerceIn(2, 4) else 1
+                    val cols = if (grid) (maxWidth / 188.dp).toInt().coerceIn(3, 4) else 1
+                    val cellWidth = (maxWidth - 6.dp * (cols - 1)) / cols
+                    val tileMediaHeight = ((cellWidth - 18.dp) * .60f).coerceIn(72.dp, 150.dp)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         rows.take(limit).chunked(cols).forEach { group ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -588,9 +590,10 @@ private fun TabletReceivedDashboard(
                                         }
                                         val preview: @Composable () -> Unit = {
                                             val file = source?.file
-                                            Box(if (file == null) Modifier else Modifier.testTag("transfer.received." + file.path)) {
-                                                HistoryThumbnail(entry, source, if (grid) 80.dp else 44.dp,
-                                                    "transfer.history.preview." + id)
+                                            val mediaFrame = if (grid) Modifier.fillMaxWidth() else Modifier
+                                            Box(if (file == null) mediaFrame else mediaFrame.testTag("transfer.received." + file.path)) {
+                                                HistoryThumbnail(entry, source, if (grid) tileMediaHeight else 44.dp,
+                                                    "transfer.history.preview." + id, wide = grid)
                                             }
                                         }
                                         if (grid) Column(tile, verticalArrangement = Arrangement.spacedBy(4.dp)) { preview(); title() }

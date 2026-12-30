@@ -210,7 +210,10 @@ fun TransferScreen(
                 }
             }
         }
-        Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth().weight(1f)
+        // A wide tablet should use the room available in this tab, not a narrow centered strip.
+        val transferMaxWidth = if (!isTv && !compact && !stackTablet && window.screenWidthDp >= 1280)
+            (window.screenWidthDp.dp - 64.dp).coerceAtMost(1920.dp) else 1020.dp
+        Row(Modifier.widthIn(max = transferMaxWidth).fillMaxWidth().weight(1f)
             .then(if (isTv) Modifier.testTag("transfer.tv.connections") else Modifier)) {
         Column(Modifier.weight(if (isTv) .45f else if (!compact && !stackTablet) .37f else 1f)
             .verticalScroll(rememberScrollState())

@@ -205,7 +205,8 @@ fun TransferScreen(
                 }
             }
         }
-        Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth().weight(1f)) {
+        Row(Modifier.widthIn(max = 1020.dp).fillMaxWidth().weight(1f)
+            .then(if (isTv) Modifier.testTag("transfer.tv.connections") else Modifier)) {
         Column(Modifier.weight(if (isTv || !compact) .52f else 1f)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (isTv) 8.dp else 10.dp),
@@ -380,9 +381,9 @@ fun TransferScreen(
                 },
             )
             // Phone is for sending/receiving, not duplicating the file browser.
-            if (isTv) TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
         }
-        if (isTv) Column(Modifier.weight(.48f).fillMaxHeight().padding(end = 16.dp, top = 6.dp),
+        if (isTv) Column(Modifier.weight(.48f).fillMaxHeight().padding(end = 20.dp, top = 4.dp)
+            .testTag("transfer.tv.qr.panel"),
             horizontalAlignment = Alignment.CenterHorizontally) {
             TransferPairingPanel(manager, state, true, ::startListener)
         } else if (!compact) {
@@ -391,6 +392,16 @@ fun TransferScreen(
                 TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
             }
         }
+        }
+        if (isTv) {
+            // Fixed-height, full-width history rail: receipt count never moves or resizes the QR.
+            Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth().height(216.dp)
+                .padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
+                .testTag("transfer.tv.received")) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .58f))
+                Spacer(Modifier.height(5.dp))
+                TransferReceivedPreview(manager.history, onOpenAll = ::openInbox)
+            }
         }
     }
     if (!isTv && myQr) AlertDialog(
@@ -540,7 +551,7 @@ private fun TransferQr(address: String, isTv: Boolean) {
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val height = LocalConfiguration.current.screenHeightDp.dp
-            val qrLimit = if (isTv) minOf(392.dp, height * .60f) else minOf(320.dp, height * .48f)
+            val qrLimit = if (isTv) minOf(280.dp, height * .48f) else minOf(320.dp, height * .48f)
             val qrSize = minOf(qrLimit, maxWidth * .94f)
             val code: @Composable () -> Unit = {
                 Box(Modifier.size(qrSize), contentAlignment = Alignment.Center) {
@@ -560,7 +571,8 @@ private fun TransferQr(address: String, isTv: Boolean) {
             val caption: @Composable () -> Unit = {
                 Text(if ("#pfm2=" in address) "Сканируйте QR в приложении, чтобы запомнить устройство"
                     else "Сканируйте QR в той же сети", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    style = if (isTv) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                    textAlign = if (isTv) androidx.compose.ui.text.style.TextAlign.Start else androidx.compose.ui.text.style.TextAlign.Center)
             }
             val qrFailure: @Composable () -> Unit = {
                 if (bitmap?.isFailure == true) {
@@ -568,14 +580,25 @@ private fun TransferQr(address: String, isTv: Boolean) {
                         modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Column(
-                Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                code()
-                caption()
-                qrFailure()
+            if (isTv) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        caption()
+                        qrFailure()
+                    }
+                    code()
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    code()
+                    caption()
+                    qrFailure()
+                }
             }
         }
     }

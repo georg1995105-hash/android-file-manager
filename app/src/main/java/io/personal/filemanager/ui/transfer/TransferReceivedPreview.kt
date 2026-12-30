@@ -58,6 +58,7 @@ import io.personal.filemanager.ui.LocalNavigator
 import io.personal.filemanager.ui.appContainer
 import io.personal.filemanager.ui.isTelevisionUi
 import io.personal.filemanager.ui.components.KindBadge
+import io.personal.filemanager.ui.components.kindIcon
 import io.personal.filemanager.ui.components.MediaThumb
 import io.personal.filemanager.ui.components.tvRemoteFocus
 import java.io.File
@@ -389,6 +390,8 @@ private fun TvReceivedHistoryRail(
                             else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .46f), shape)
                         .onFocusChanged { focused = it.isFocused }
                         .tvRemoteFocus(shape)
+                        // Keep the custom rounded D-pad outline, but clip the default interaction fill.
+                        .clip(shape)
                         .tvFileRemoteClick(true, { focused }, { open(record) }, onLong)
                         .combinedClickable(role = Role.Button, onClick = { open(record) }, onLongClick = onLong)
                          .semantics { this.selected = marked }
@@ -439,6 +442,7 @@ private fun TvReceivedHistoryList(
                     else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .46f), shape)
                 .onFocusChanged { focused = it.isFocused }
                 .tvRemoteFocus(shape)
+                .clip(shape)
                 .tvFileRemoteClick(true, { focused }, { open(record) }, onLong)
                 .combinedClickable(role = Role.Button, onClick = { open(record) }, onLongClick = onLong)
                 .semantics { this.selected = marked }
@@ -447,7 +451,7 @@ private fun TvReceivedHistoryList(
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val oldTag = source?.file?.let { "transfer.received." + it.path }
                 Box(if (oldTag == null) Modifier else Modifier.testTag(oldTag)) {
-                    HistoryThumbnail(record, source, 38.dp, "transfer.history.preview.$id")
+                    HistoryThumbnail(record, source, 38.dp, "transfer.history.preview.$id", plainGlyph = true)
                 }
                 Text(record.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium)
@@ -461,26 +465,43 @@ private fun TvReceivedHistoryList(
     }
 }
 
+/** Only a coloured type glyph on TV; the received-file card/row is already the surface. */
+@Composable
+private fun HistoryKindGlyph(kind: FileKind, size: Dp, plain: Boolean) {
+    if (!plain) {
+        KindBadge(kind, size)
+    } else {
+        val (icon, tint) = kindIcon(kind)
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(size * .72f))
+        }
+    }
+}
+
 /** Real bounded media thumbnails, with the type glyph available on decode failure. */
 @Composable
-private fun HistoryThumbnail(record: TransferHistory.Entry, source: HistorySource?, size: Dp, tag: String, wide: Boolean = false) {
+private fun HistoryThumbnail(record: TransferHistory.Entry, source: HistorySource?, size: Dp, tag: String,
+    wide: Boolean = false, plainGlyph: Boolean = false) {
     val kind = FileTypes.kindOf(record.name, false)
     val context = LocalContext.current
     val media = kind == FileKind.IMAGE || kind == FileKind.VIDEO
     val shape = RoundedCornerShape(if (wide) 10.dp else size/4)
     val frame = if (wide) Modifier.fillMaxWidth().height(size) else Modifier.size(size)
+    val plain = wide || plainGlyph
+    val glyphSize = if (wide) minOf(56.dp, size) else size
     if (!media || source == null) {
-        if (wide) Box(frame.clip(shape).background(MaterialTheme.colorScheme.surface.copy(alpha = .55f)),
-            contentAlignment = Alignment.Center) { KindBadge(kind, 56.dp) }
-        else KindBadge(kind, size)
+        if (wide) Box(frame, contentAlignment = Alignment.Center) { HistoryKindGlyph(kind, glyphSize, plain) }
+        else HistoryKindGlyph(kind, glyphSize, plain)
         return
     }
     Box(frame.clip(shape), contentAlignment = Alignment.Center) {
-        KindBadge(kind, if (wide) 56.dp else size)
         if (source.file != null || kind == FileKind.IMAGE) {
             val model = source.file?.let { MediaThumb.of(it) } ?: source.uri
             var loaded by remember(model) { mutableStateOf(false) }
-            AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.Crop,
+            // Fit only the wide TV preview; while loading show a single glyph, never behind a real image.
+            if (!wide || !loaded) HistoryKindGlyph(kind, glyphSize, plain)
+            AsyncImage(model = model, contentDescription = null,
+                contentScale = if (wide) ContentScale.Fit else ContentScale.Crop,
                 onSuccess = { loaded = true }, onError = { loaded = false },
                 modifier = Modifier.fillMaxSize().then(if(loaded) Modifier.testTag(tag) else Modifier))
         } else if (source.uri != null) {
@@ -500,7 +521,9 @@ private fun HistoryThumbnail(record: TransferHistory.Entry, source: HistorySourc
                     frame?.asImageBitmap()
                 }
             }
-            bitmap?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().testTag(tag)) }
+            if (!wide || bitmap == null) HistoryKindGlyph(kind, glyphSize, plain)
+            bitmap?.let { Image(it, null, contentScale = if (wide) ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().testTag(tag)) }
         }
     }
 }

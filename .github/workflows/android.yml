@@ -892,6 +892,12 @@ jobs:
               return apk.resolve()
           old=verify(os.environ['RUNNER_TEMP']+'/previous','0.13.38',86,'d2418c55be8078966b74bec18fbb6317008fc55a9ef0e3f038f22b12561ae72b')
           new=verify('candidate-signed','0.13.39',87)
+          provenance=list(pathlib.Path('candidate-signed').rglob('SOURCE_REVISION.json'))
+          assert len(provenance)==1,provenance
+          source=json.loads(provenance[0].read_text())
+          assert source['product_source_sha']=='41b47ae0c40b91e2cd65908a1174afecb6be1529'
+          assert source['workflow_sha']==os.environ['GITHUB_SHA']
+          assert source['run_id']==os.environ['GITHUB_RUN_ID'] and source['run_attempt']==os.environ['GITHUB_RUN_ATTEMPT']
           with open(os.environ['GITHUB_ENV'],'a') as f:
               f.write('PREVIOUS_APK='+str(old)+'\nCANDIDATE_APK='+str(new)+'\n')
           PY
@@ -926,5 +932,6 @@ jobs:
           name: signed-v87-upgrade-${{ github.sha }}
           path: |
             signed-proof/
-            release-upgrade-failure/
+            release-emulator.log
+            release-emulator.png
           retention-days: 10

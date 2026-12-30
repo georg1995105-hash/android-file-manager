@@ -27,8 +27,14 @@ for step in range(34):
  print('capture-state',step,'ownerNodes',len(own),'qr',len(qr),'devices',devices,'tv',isTv,'labels',str(labels)[:400],flush=True)
  if qr and devices and isTv:
   time.sleep(0.6)
-  focus=adb('shell','dumpsys','window','windows')
-  assert any(('mCurrentFocus' in t or 'mFocusedApp' in t) and P in t for t in focus.splitlines()),'Lost app focus'
+  # 'dumpsys window windows' on TV 30 omits DisplayContent.mCurrentFocus.
+  # Observe the actual Activity record AND QR app hierarchy instead of that truncated dump.
+  window=adb('shell','dumpsys','window',chk=False)
+  acts=adb('shell','dumpsys','activity','activities',chk=False)
+  lines=[line.strip() for line in (window+'\n'+acts).splitlines() if any(k in line for k in ('mCurrentFocus=','mFocusedApp=','mResumedActivity','topResumedActivity','ResumedActivity:'))]
+  owned=[line for line in lines if P+'/' in line]
+  print('FOREGROUND',owned[:8],flush=True)
+  assert owned,'No resumed activity record for target package on TV: '+str(lines)[:1000]
   b=adb('exec-out','screencap','-p',txt=False);assert b.startswith(b'\x89PNG\r\n\x1a\n') and struct.unpack('>II',b[16:24])==(1920,1080)
   nextroot,raw2=tree()
   assert any(z.get('package')==P and 'QR подключения' in label(z) for z in nextroot.iter('node'))

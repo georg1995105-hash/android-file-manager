@@ -1,11 +1,11 @@
-name: transfer acceptance
+name: transfer reliability v87
 on:
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: transfer-${{ github.ref }}
+  group: transfer-reliability-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:
@@ -13,102 +13,90 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Restore original test identity
+      - name: Original test identity
         env:
           PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
         run: bash tools/restore_debug_keystore.sh
-      - name: Compile tests, unit checks, installable debug artifacts
+      - name: Compile all tests and run required unit and transport checks
         run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools -p 'test_*.py'
           bash tools/transfer-tests/run.sh
           node tools/transfer-tests/hash-check.js
           ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
           bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: Build with original release identity
-        env:
-          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
-          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
-          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
-          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
-        run: bash tools/build_signed_release.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: transfer-apks
+          name: reliability-apks-${{ github.sha }}
           path: |
             app/build/outputs/apk/debug/app-universal-debug.apk
             app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            dist/
-          retention-days: 14
+          if-no-files-found: error
+          retention-days: 10
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transfer-unit-reports
+          name: reliability-unit-reports-${{ github.sha }}
           path: app/build/reports/tests/
   devices:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: phone
-            api: 35
-            target: google_apis
-            arch: x86_64
-            profile: pixel_7
-          - name: tablet
-            api: 35
-            target: google_apis
-            arch: x86_64
-            profile: pixel_7
-          - name: tv
-            api: 30
-            target: android-tv
-            arch: x86
-            profile: tv_1080p
+          - {name: phone17, api: '37.0', target: google_apis, arch: x86_64, profile: pixel_6}
+          - {name: tv11, api: '30', target: android-tv, arch: x86, profile: tv_1080p}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: transfer-apks
-          path: artifacts
-      - name: Fetch verified synthetic test video
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh api repos/${GITHUB_REPOSITORY}/actions/artifacts/18191529550/zip > "$RUNNER_TEMP/files-video.zip"
-          printf '%s  %s\n' 96419224cf72b49a9bba3b0b55d29138ff03ccb9d83a27ee9f17be204b043bfb "$RUNNER_TEMP/files-video.zip" | sha256sum --strict -c -
-          unzip -p "$RUNNER_TEMP/files-video.zip" history-green.mp4 > "$RUNNER_TEMP/history-green.mp4"
-          printf '%s  %s\n' edc549bb8711b65fd4ed349a18d3c2c97bedd557611fdec63cd5504cca6f0f15 "$RUNNER_TEMP/history-green.mp4" | sha256sum --strict -c -
-      - name: Enable KVM
+          name: reliability-apks-${{ github.sha }}
+          path: reliability-apks
+      - name: Prepare KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        env:
-          TRANSFER_LAYOUT: ${{ matrix.name }}
+      - name: Android 17 tools
+        if: matrix.name == 'phone17'
+        run: |
+          set -euo pipefail
+          tool_root="$ANDROID_HOME/cmdline-tools"
+          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
+          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
+            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-reliability"
+            ln -s 22.0 "$tool_root/latest"
+          fi
+          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
+      - name: Actual external SEND, offline retry, closed Activity receive, trust and commit regressions
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
           arch: ${{ matrix.arch }}
           profile: ${{ matrix.profile }}
+          disk-size: 4096M
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash tools/transfer-tests/device.sh
+          script: bash tools/transfer-tests/v87-reliability-device.sh ${{ matrix.name }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: transfer-${{ matrix.name }}-evidence
+          name: reliability-${{ matrix.name }}-${{ github.sha }}
           path: |
-            transfer-instrumentation.log
-            transfer-logcat.txt
-            transfer-screen.png
+            reliability-instrumentation.log
+            reliability-logcat.txt
+            reliability-screen.png
+          retention-days: 10

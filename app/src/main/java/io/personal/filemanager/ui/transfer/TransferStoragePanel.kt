@@ -1,5 +1,7 @@
 package io.personal.filemanager.ui.transfer
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
@@ -137,9 +139,13 @@ fun TransferHistoryScreen() {
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val dates = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
         if (entries.isEmpty()) Text("Здесь появятся последние 50 переданных файлов.")
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(entries) { entry ->
-                val direction = if (entry.received) "Получено" else "Отправлено"
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            TransferReceivedPreview(history, onOpenAll = {}, standalone = true, onVerifyApk = ::inspect)
+            val sent = entries.filterNot { it.received }
+            if (sent.isNotEmpty()) Text("Отправленные файлы", style = MaterialTheme.typography.titleMedium)
+            sent.forEach { entry ->
+                val direction = "Отправлено"
                 val peer = if (entry.peer.isBlank()) "" else " · ${entry.peer}"
                 val hash = if (entry.verified) " · SHA-256 подтверждён" else ""
                 OutlinedButton(onClick = {

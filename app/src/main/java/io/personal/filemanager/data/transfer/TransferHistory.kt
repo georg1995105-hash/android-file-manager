@@ -117,15 +117,17 @@ internal class TransferHistory(private val context: Context) {
         // keeping all checks on the actual received path and any links below it.
         val base = listOf(context.filesDir, context.cacheDir).firstOrNull { file.toPath().startsWith(it.toPath()) }
         val path = if (base == null) file else File(base.canonicalFile, file.relativeTo(base).path)
-        add(Entry(System.currentTimeMillis(), peer.take(100), size, path.absolutePath, true, verified, apkHash))
+        add(Entry(System.currentTimeMillis(), peer.take(100), size, path.absolutePath, true, verified, apkHash,
+            sourceHash = if (verified) hash else ""))
     }
 
     @Synchronized
     /** Removes received files and their history rows. Returns how many files could not be deleted. */
     fun deleteReceived(entries: Collection<Entry>): Int {
-        val gone = entries.filter { entry ->
-            val file = File(entry.sourcePath.ifBlank { entry.path })
-            entry.received && (!file.exists() || (file.isFile && file.length() == entry.size && file.delete()))
+        val gone = entries.distinct().filter { entry ->
+            // Never delete a separately located source or a stale history selection.
+            entry.received && entry in records.value &&
+                ReceivedFileDeletion.remove(File(entry.path), entry.size, entry.sourceHash.ifBlank { entry.apkHash })
         }.toSet()
         persist(records.value.filterNot { it in gone })
         return entries.size - gone.size

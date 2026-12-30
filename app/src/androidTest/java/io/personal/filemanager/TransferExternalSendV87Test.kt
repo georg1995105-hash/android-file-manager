@@ -30,6 +30,8 @@ class TransferExternalSendV87Test {
 
     @Test fun externalContentSendAndSecondBatchReachTrustedPeerExactlyOnce() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
+        // Preserve the actual launcher signature (including categories) across ACTION_SEND.
+        val launchIntent = rule.runOnIdle { Intent(rule.activity.intent) }
         val context = instrumentation.targetContext
         val fixture = TransferManager(context.createDeviceProtectedStorageContext())
         val manager = (rule.activity.application as FileManagerApp).container.transfer
@@ -125,13 +127,13 @@ class TransferExternalSendV87Test {
                 assertFalse("Delivered while Activity stopped",
                     rule.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
                 instrumentation.runOnMainSync {
-                    context.startActivity(Intent(context, MainActivity::class.java).apply {
-                        action = Intent.ACTION_MAIN
+                    context.startActivity(Intent(launchIntent).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     })
                 }
                 rule.waitUntil(10_000) {
-                    rule.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    rule.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        launchIntent.filterEquals(rule.activity.intent)
                 }
             }
             rule.waitUntil(45_000) {

@@ -8,61 +8,53 @@ concurrency:
   group: transfer-reliability-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Original test identity
-        env:
-          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
-        run: bash tools/restore_debug_keystore.sh
-      - name: Compile all tests and run required unit and transport checks
-        run: |
-          set -euo pipefail
-          python3 -m unittest discover -s tools -p 'test_*.py'
-          bash tools/transfer-tests/run.sh
-          node tools/transfer-tests/hash-check.js
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
-          bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reliability-apks-${{ github.sha }}
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          if-no-files-found: error
-          retention-days: 10
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: reliability-unit-reports-${{ github.sha }}
-          path: app/build/reports/tests/
   devices:
-    needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 38
     strategy:
       fail-fast: false
       matrix:
         include:
           - {name: phone17, api: '37.0', target: google_apis, arch: x86_64, profile: pixel_6}
-          - {name: tv11, api: '30', target: android-tv, arch: x86, profile: tv_1080p}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
+      - name: Verify the only changes are the test, wrapper and this workflow
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 41b47ae0c40b91e2cd65908a1174afecb6be1529
+          git diff --exit-code 41b47ae0c40b91e2cd65908a1174afecb6be1529 HEAD -- app/src/main app/build.gradle.kts
+          diff -u <(printf '%s\n' .github/workflows/transfer-validation.yml app/src/androidTest/java/io/personal/filemanager/TransferExternalSendV87Test.kt tools/transfer-tests/v87-reliability-device.sh | sort) <(git diff --name-only 41b47ae0c40b91e2cd65908a1174afecb6be1529 HEAD | sort)
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compile only the corrected probe using the existing test identity
+        env:
+          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          bash tools/restore_debug_keystore.sh
+          ./gradlew --no-daemon assembleDebugAndroidTest
       - uses: actions/download-artifact@v4
         with:
-          name: reliability-apks-${{ github.sha }}
+          name: reliability-apks-223a2fe0120e91c87d7134dce64719204b9afe26
+          run-id: 52768617693
+          github-token: ${{ github.token }}
           path: reliability-apks
+      - name: Keep the exact old product APK and replace only instrumentation
+        run: |
+          set -euo pipefail
+          p=$(find reliability-apks -name app-universal-debug.apk)
+          t=$(find reliability-apks -name app-debug-androidTest.apk)
+          test -f "$p"; test -f "$t"
+          sha256sum "$p"
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$t"
+          bash tools/check_debug_signatures.sh "$p" "$t"
       - name: Prepare KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

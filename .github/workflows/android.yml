@@ -1,293 +1,35 @@
-name: android
-
+name: Resume exact signed OTA acceptance v83
 on:
-  push:
-    branches:
-      - '**'
-      - '!apk-downloads'
-      - '!ci-screenshots'
-      - '!ci-device-shots'
-      - '!ci-device-shots-tablet'
-    paths-ignore:
-      # CI-policy-only changes must not rebuild or republish an unchanged version.
-      - 'AGENTS.md'
-      - '.github/workflows/android.yml'
-      - '.github/workflows/tv-acceptance.yml'
-      - '.github/workflows/release-preflight.yml'
-      - '.github/workflows/release-key-setup.yml'
-      - '.github/workflows/release.yml'
-  workflow_dispatch:
-    inputs:
-      device_tests:
-        description: 'Run full Android emulator UI checks (phone + tablet)'
-        type: boolean
-        default: false
-
+  workflow_dispatch: {}
 permissions:
-  contents: write
   actions: read
-
+  contents: write
 concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
-
+  group: transfer-ota-resume-v83
+  cancel-in-progress: false
 jobs:
-  build:
-    if: "!contains(github.event.head_commit.message || '', '[device-only]')"
+  accept-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      # Release-подпись включается, только когда владелец добавил секреты (см. docs/SIGNING.md).
-      HAS_RELEASE_KEY: ${{ secrets.PFM_KEYSTORE_B64 != '' }}
-      # Public native OAuth client identifier; the credential stays in Actions secrets.
-      PFM_DRIVE_ENABLED: 'false'
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
-      - uses: gradle/actions/wrapper-validation@v4
-
-      - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: '21'
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Release and signing regression tests
-        run: python3 -m unittest discover -s tools -p 'test_*.py'
-
-      # Существующий ключ не пересоздаётся: cache miss/чужой сертификат останавливают сборку.
-      - name: Restore existing debug keystore cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: pfm-debug-keystore-v1
-      - name: Restore debug keystore
-        env:
-          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
-        run: bash tools/restore_debug_keystore.sh
-
-      # Robolectric скачивает android-all один раз; кэшируем между запусками.
-      - name: Cache Robolectric
-        uses: actions/cache@v4
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
-
-      - name: Unit tests and debug APK
-        run: |
-          set -o pipefail
-          tasks=(testDebugUnitTest assembleDebug)
-          if { [[ "$GITHUB_REF" == "refs/heads/ui/nexus-fluid-20261225" ]] && grep -Eq '^val appVersionCode = (70|71)$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v72-fast-trusted-reconnect" ]] && grep -Eq '^val appVersionCode = 72$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v73-tv-receive" ]] && grep -Eq '^val appVersionCode = 73$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v75-trusted-send" ]] && grep -Eq '^val appVersionCode = 75$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/agent/transfer-v77-mutual" ]] && grep -Eq '^val appVersionCode = 77$' app/build.gradle.kts; } || { [[ "$GITHUB_REF" == "refs/heads/fix/files-transfer-01335-15821" ]] && grep -Eq '^val appVersionCode = 83$' app/build.gradle.kts; }; then
-            tasks+=(assembleDebugAndroidTest)
-          fi
-          ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee build.log
-
-      - name: Screenshots (manual full-check only)
-        if: github.event_name == 'workflow_dispatch' && inputs.device_tests
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          ./gradlew --no-daemon testDebugUnitTest -Pscreenshots --tests "*ScreenshotTest" 2>&1 | tee screenshots.log || {
-            echo "===== SCREENSHOT ERRORS ====="
-            grep -E '^e: |FAILED|Exception|Caused by|^\s+at (org.robolectric|androidx.compose)' screenshots.log | head -120
-            exit 1
-          }
-
-      # Краткая сводка ошибок в конце лога (для удалённого разбора без полного лога).
-      - name: Error summary
-        if: failure()
-        run: |
-          echo "===== COMPILER ERRORS ====="
-          grep -E '^e: ' build.log | head -80 || true
-          echo "===== FAILED TESTS ====="
-          grep -E 'FAILED|Test.*>.*FAILED|AssertionError|expected:' build.log | head -60 || true
-          echo "===== WHAT WENT WRONG ====="
-          grep -A8 'What went wrong' build.log | head -60 || true
-
-      - name: Inspect APK
-        id: apk
-        run: |
-          set -euo pipefail
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          SHORT=$(echo "$GITHUB_SHA" | cut -c1-7)
-          # dist/ — только то, что ставит пользователь (подписанный RELEASE universal, шаг ниже).
-          # DEBUG-сборка проверяется здесь и кладётся в debug-dist/ только для служебного пререлиза [apk].
-          mkdir -p debug-dist
-          for SRC in app/build/outputs/apk/debug/*universal*.apk; do
-            ABI=universal
-            "$BT/aapt2" dump badging "$SRC" > badging.txt
-            VN=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" badging.txt | head -1)
-            VC=$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" badging.txt | head -1)
-            PKG=$(sed -n "s/package: name='\([^']*\)'.*/\1/p" badging.txt | head -1)
-            OUT="debug-dist/personal-file-manager-${VN}-vc${VC}-${ABI}-${SHORT}.apk"
-            cp "$SRC" "$OUT"
-            echo "===== $OUT"
-            echo "package: $PKG  versionName: $VN  versionCode: $VC  size: $(stat -c %s "$OUT")"
-            grep "uses-permission" badging.txt || true
-            bash tools/check_debug_signatures.sh "$OUT"
-            "$BT/zipalign" -c -P 16 4 "$OUT" && echo "zipalign -P 16: OK" || echo "zipalign -P 16: FAIL"
-            python3 tools/check_16k.py "$OUT" || true
-          done
-          (cd debug-dist && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          {
-            echo "name=personal-file-manager-${VN%-debug}-vc${VC}-${SHORT}"
-            echo "version_name=$VN"
-            echo "version_code=$VC"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Verify focused v70 instrumentation identity
-        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75') || (github.ref == 'refs/heads/agent/transfer-v77-mutual' && steps.apk.outputs.version_code == '77') || (github.ref == 'refs/heads/fix/files-transfer-01335-15821' && steps.apk.outputs.version_code == '83')
-        run: bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - name: Preserve exact declared QR runtime for scoped v82 test
-        if: github.ref == 'refs/heads/fix/files-transfer-01335-15821'
-        run: |
-          set -euo pipefail
-          mapfile -t j < <(find "$HOME/.gradle/caches/modules-2/files-2.1/com.google.zxing/core/3.5.3" -mindepth 2 -maxdepth 2 -type f -name core-3.5.3.jar)
-          test "${#j[@]}" -eq 1
-          got=$(sha1sum "${j[0]}" | cut -d' ' -f1)
-          test "$got" = "$(basename "$(dirname "${j[0]}")")"
-          mkdir -p qa-v82-runtime
-          cp "${j[0]}" qa-v82-runtime/core-3.5.3.jar
-          printf '%s\n' "$got" > qa-v82-runtime/core-3.5.3.sha1
-      - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/fix/files-transfer-01335-15821'
-        with:
-          name: scoped-v83-qr-runtime
-          path: qa-v82-runtime/
-          if-no-files-found: error
-          retention-days: 10
-      - uses: actions/upload-artifact@v4
-        if: (github.ref == 'refs/heads/ui/nexus-fluid-20261225' && (steps.apk.outputs.version_code == '70' || steps.apk.outputs.version_code == '71')) || (github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && steps.apk.outputs.version_code == '72') || (github.ref == 'refs/heads/agent/transfer-v73-tv-receive' && steps.apk.outputs.version_code == '73') || (github.ref == 'refs/heads/agent/transfer-v75-trusted-send' && steps.apk.outputs.version_code == '75') || (github.ref == 'refs/heads/agent/transfer-v77-mutual' && steps.apk.outputs.version_code == '77') || (github.ref == 'refs/heads/fix/files-transfer-01335-15821' && steps.apk.outputs.version_code == '83')
-        with:
-          name: transfer-batch-tests-${{ github.sha }}
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          if-no-files-found: error
-          retention-days: 10
-
-      # Release-сборка: с ключом владельца — подписанная (для постоянной установки и обновлений);
-      # без ключа — только проверка, что R8 и lint проходят (такой APK не устанавливается).
-      - name: Verify registered TV OAuth endpoint
-        if: env.HAS_RELEASE_KEY == 'true'
-        env:
-          PFM_DRIVE_TV_CLIENT_ID: '660764622565-jbchfv4s4sddd4ps6dnaa384a9tns249.apps.googleusercontent.com'
-          PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
-        run: python3 tools/verify_drive_oauth.py
-
-      # The ordinary release publisher below is unchanged. For protected Nexus identities, an exact
-      # accepted candidate is required when the production source advances.
-      - name: Resolve exact signed Nexus candidate
-        id: promotion
-        if: github.ref == 'refs/heads/feature/compact-create-files-20261110' && github.event_name == 'push'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published predecessor and actual accepted exact candidate/proofs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/promote_signed_candidate.py
-
-      - name: Release APK
-        if: steps.promotion.outputs.reuse != 'true'
-        continue-on-error: ${{ env.HAS_RELEASE_KEY != 'true' }}
-        env:
-          PFM_KEYSTORE_B64: ${{ secrets.PFM_KEYSTORE_B64 }}
-          PFM_STORE_PASSWORD: ${{ secrets.PFM_STORE_PASSWORD }}
-          PFM_KEY_ALIAS: ${{ secrets.PFM_KEY_ALIAS }}
-          PFM_KEY_PASSWORD: ${{ secrets.PFM_KEY_PASSWORD }}
-          PFM_DRIVE_ENABLED: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET != '' }}
-          PFM_DRIVE_TV_CLIENT_ID: '660764622565-jbchfv4s4sddd4ps6dnaa384a9tns249.apps.googleusercontent.com'
-          PFM_DRIVE_TV_CLIENT_SECRET: ${{ secrets.PFM_DRIVE_TV_CLIENT_SECRET }}
         run: |
-          set -euo pipefail
-          if [ "$HAS_RELEASE_KEY" = "true" ]; then
-            bash tools/build_signed_release.sh 2>&1 | tee release.log
-          else
-            ./gradlew --no-daemon --no-configuration-cache assembleRelease 2>&1 | tee release.log
-          fi
-
-      # Скриншоты экранов (тестовые образцы, без личных данных) — в отдельную ветку для сверки с макетом.
-      - name: Publish screenshots
-        if: always() && hashFiles('app/build/screenshots/*.png') != ''
-        run: |
-          set -euo pipefail
-          cd app/build/screenshots
-          git init -q -b ci-screenshots
-          git config user.name "ci"
-          git config user.email "ci@users.noreply.github.com"
-          git add .
-          git commit -qm "Скриншоты для ${GITHUB_SHA::7}"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-screenshots
-
-      - name: Upload signed APK artifact
-        id: upload_signed_apk
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.apk.outputs.name }}
-          path: dist/
-          retention-days: 30
-
-      - name: Prepare signed OTA upgrade acceptance
-        if: env.HAS_RELEASE_KEY == 'true' && github.ref == 'refs/heads/feature/compact-create-files-20261110' && github.event_name == 'push'
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/boost /opt/hostedtoolcache/CodeQL || true
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Verify signed in-place upgrade before OTA publication
-        if: env.HAS_RELEASE_KEY == 'true' && github.ref == 'refs/heads/feature/compact-create-files-20261110' && github.event_name == 'push'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          arch: x86
-          target: android-tv
-          profile: tv_1080p
-          disk-size: 4096M
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: bash tools/verify_ota_candidate.sh
-      - name: Prepare Android 17 command-line tools
-        if: env.HAS_RELEASE_KEY == 'true' && github.ref == 'refs/heads/feature/compact-create-files-20261110' && github.event_name == 'push'
-        run: |
-          set -euo pipefail
-          tool_root="$ANDROID_HOME/cmdline-tools"
-          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
-          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
-            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-proof"
-            ln -s 22.0 "$tool_root/latest"
-          fi
-          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
-      - name: Verify signed Android 17 update and real note persistence
-        if: env.HAS_RELEASE_KEY == 'true' && github.ref == 'refs/heads/feature/compact-create-files-20261110' && github.event_name == 'push'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: '37.0'
-          arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          disk-size: 4096M
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: bash tools/verify_ota_candidate.sh phone
-      - name: Preserve signed upgrade proof
-        if: always() && github.ref == 'refs/heads/feature/compact-create-files-20261110'
-        uses: actions/upload-artifact@v4
-        with:
-          name: signed-ota-upgrade-proof
-          path: |
-            dist/RELEASE_UPGRADE.json
-            ota-activity.txt
-            ota-screen.png
-            release-emulator.log
-            release-emulator.png
-            release-emulator.xml
-          if-no-files-found: warn
-      # The signed RELEASE is also published to a plain Git branch.
-      # This avoids GitHub Release API permission failures and gives Android a stable direct APK URL.
+          set -Eeuo pipefail
+          test "$GITHUB_REF" = refs/tags/release/ota-resume-v83-20261230
+          test "$(git rev-parse HEAD^)" = 515e8c25a6bae1307ae6464c8f1d69c671f9d84d
+          while IFS= read -r f; do
+            case "$f" in .github/workflows/android.yml|tools/transfer-tests/v83_ota_publish_proof.py) ;; *) echo "Unexpected release resume source diff: $f"; exit 1 ;; esac
+          done < <(git diff --name-only HEAD^ HEAD)
+          python3 tools/transfer-tests/v83_ota_publish_proof.py
       - name: Publish verified signed APK to direct-download branch
-        # Manual regression runs must never republish the same signed version.
-        if: env.HAS_RELEASE_KEY == 'true' && github.ref == 'refs/heads/feature/compact-create-files-20261110' && github.event_name == 'push'
+        # Explicit owner-authorized resume of one exact accepted candidate only.
+        # All original mandatory native proofs were authenticated above; no new signing.
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -295,6 +37,8 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum -c SHA256SUMS.txt
+          signer=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs personal-file-manager-0.13.35-release-vc83-universal.apk | grep -Fiq 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7' 
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/aapt2" dump badging ./*universal*.apk > /tmp/pfm-signed-badging.txt
           grep -Fx "application-label:'Передача'" /tmp/pfm-signed-badging.txt
@@ -326,6 +70,11 @@ jobs:
             git checkout --quiet --orphan apk-downloads
             git rm -rf . >/dev/null 2>&1 || true
           fi
+
+          # Preserve the exact old version and require the expected live ref.
+          test "$(git rev-parse HEAD)" = 76553be315f56c3aee0879be3a5b7cceefd6cadf
+          printf '%s  %s\n' 'd06006941980904b41029a9f50b0da3167cdd5da2b44dc4f7cc9357f41ae8a46' personal-file-manager-0.13.32-release-vc80-universal.apk | sha256sum -c -
+          old_blob=$(git rev-parse HEAD:personal-file-manager-0.13.32-release-vc80-universal.apk)
 
           # Release APK names and versionCodes are immutable. Never replace bytes of a
           # previously published version: clients may have pinned its SHA-256, and
@@ -379,459 +128,70 @@ jobs:
             echo "Direct-download branch already contains this signed APK."
             exit 0
           fi
-          git commit -m "Publish signed APK for ${GITHUB_SHA::7}"
-          git push --quiet origin apk-downloads
+          git commit -m "Publish signed APK for 515e8c2"
+          test "$(git rev-parse HEAD:personal-file-manager-0.13.32-release-vc80-universal.apk)" = "$old_blob"
+          # Both source and OTA advance together, without force or workflow-triggered rebuild.
+          # The owner authorized this exact candidate; any concurrent change or protection rejects all refs.
+          git fetch --quiet origin fix/files-transfer-01335-15821
+          test "$(git rev-parse FETCH_HEAD)" = 515e8c25a6bae1307ae6464c8f1d69c671f9d84d
+          git merge-base --is-ancestor acc80cecbc37ca4c542efa9c7b2ef8ee9568fb30 515e8c25a6bae1307ae6464c8f1d69c671f9d84d
+          test "$(git ls-remote origin refs/heads/feature/compact-create-files-20261110 | cut -f1)" = acc80cecbc37ca4c542efa9c7b2ef8ee9568fb30
+          test "$(git ls-remote origin refs/heads/apk-downloads | cut -f1)" = 76553be315f56c3aee0879be3a5b7cceefd6cadf
+          git push --atomic --quiet origin 515e8c25a6bae1307ae6464c8f1d69c671f9d84d:refs/heads/feature/compact-create-files-20261110 HEAD:refs/heads/apk-downloads
+          printf 'OTA_COMMIT=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "Atomic OTA and exact source advanced; old versioned APK retained"
 
-      - name: Test reports
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-reports
-          path: app/build/reports/tests/
-          retention-days: 7
-
-  # Full device suites run only when explicitly requested. Normal commits build, unit-test and sign APK.
-  # Avoid 2 large emulator runs for each tiny UI correction; keep regressions available on demand.
-  device-tests:
-    if: (github.event_name == 'workflow_dispatch' && inputs.device_tests) || github.ref == 'refs/heads/release/file-pro-rustore'
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - device: phone
-            profile: pixel_7
-            shots-branch: ci-device-shots
-          - device: tablet
-            profile: pixel_tablet
-            shots-branch: ci-device-shots-tablet
-    steps:
-      # Эмулятору нужно ~7.4 ГБ под userdata; на стандартном раннере свободно меньше.
-      # Удаляем предустановленные SDK, не нужные проекту (Java и Android SDK не трогаем).
-      - name: Free disk space
-        run: |
-          df -h / | tail -1
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
-            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/julia* /usr/local/share/powershell \
-            /usr/local/share/chromium /usr/local/lib/node_modules || true
-          sudo docker image prune -af >/dev/null 2>&1 || true
-          df -h / | tail -1
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Restore existing debug keystore cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: pfm-debug-keystore-v1
-      - name: Restore debug keystore
-        env:
-          PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
-        run: bash tools/restore_debug_keystore.sh
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Build app and test APKs
-        run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
-      - name: Fixtures
-        run: |
-          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
-          python3 tools/make_fixtures.py fixtures
-      - name: Emulator tests
+      - name: Verify actual anonymous live OTA manifest, stable alias and full APK bytes
         env:
           GH_TOKEN: ${{ github.token }}
-          DEVICE: ${{ matrix.device }}
-          AVD_PROFILE: ${{ matrix.profile }}
-        run: bash tools/start-android17-store.sh
-      - name: Upload device screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: File-Pro-${{ matrix.device }}-screenshots
-          path: device-shots/
-          if-no-files-found: error
-
-  reconnect-v72:
-    if: github.ref == 'refs/heads/agent/transfer-v72-fast-trusted-reconnect' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Fetch candidate signed and instrumentable APKs from this build
-        uses: actions/download-artifact@v4
-        with:
-          path: qa/new
-      - name: Fetch exact baseline signed artifact
-        uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51840562117
-          name: personal-file-manager-0.13.23-vc71-28babb7
-          path: qa/old-signed
-      - name: Fetch companion from same baseline run
-        uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51840562117
-          name: transfer-batch-tests-28babb7b2459c969cf93e526ca1d61759c6d38c4
-          path: qa/old-debug
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Transfer on one disposable API35 AVD, exact baseline and candidate
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7
-          disk-size: 4096M
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
-          disable-animations: true
-          script: bash tools/transfer-v72/device.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: reconnect-evidence-${{ github.sha }}
-          path: transfer-v72-evidence/
-          retention-days: 10
-
-  tv-receive-v73:
-    if: github.ref == 'refs/heads/agent/transfer-v73-tv-receive'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: transfer-batch-tests-${{ github.sha }}
-          path: tv-build
-      - name: Restore exact tested APK paths and prepare fixtures
-        run: |
-          set -euo pipefail
-          mkdir -p app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug
-          cp "$(find tv-build -type f -name app-universal-debug.apk -print -quit)" app/build/outputs/apk/debug/
-          cp "$(find tv-build -type f -name app-debug-androidTest.apk -print -quit)" app/build/outputs/apk/androidTest/debug/
-          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y ffmpeg; fi
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Actual Android TV 9 transfer and media D-pad
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 28
-          arch: x86
-          target: android-tv
-          profile: tv_1080p
-          disk-size: 4096M
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: API_LEVEL=28 TV_TEST_CLASSES=io.personal.filemanager.TransferUiTest,io.personal.filemanager.TvMediaTest,io.personal.filemanager.TvNavigationTest#tvLauncherAndTopTabsRespondToRemote,io.personal.filemanager.ui.hub.NexusStorageDashboardTest#tvUsesCompactRecentDestination bash tools/tv_acceptance.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: tv-receive-v73-proof-${{ github.sha }}
-          path: |
-            tv-test.log
-            tv-activity.txt
-            tv-screen.png
-            tv-logcat.txt
-          retention-days: 10
-
-  sender-recovery-v75:
-    if: github.ref == 'refs/heads/agent/transfer-v75-trusted-send'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions: {contents: read, actions: read}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: transfer-batch-tests-${{ github.sha }}
-          path: candidate-debug
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: personal-file-manager-0.13.27-vc75-*
-          path: candidate-signed
-      - name: Pin APK paths and enable KVM
-        run: |
-          set -euo pipefail
-          debug=$(find "$PWD/candidate-debug" -name app-universal-debug.apk -type f -print -quit)
-          testapk=$(find "$PWD/candidate-debug" -name app-debug-androidTest.apk -type f -print -quit)
-          signed=$(find "$PWD/candidate-signed" -name personal-file-manager-0.13.27-release-vc75-universal.apk -type f -print -quit)
-          test -f "$debug" && test -f "$testapk" && test -f "$signed"
-          printf 'APP_APK=%s\nTEST_APK=%s\nSIGNED_APK=%s\n' "$debug" "$testapk" "$signed" >> "$GITHUB_ENV"
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Actual stale trusted receiver recovery, mixed files, large stream and exact signed APK
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_7
-          disk-size: 6144M
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: bash tools/transfer-tests/v75-sender.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: sender-v75-proof-${{ github.sha }}
-          path: sender-v75-proof/
-          retention-days: 10
-
-  browser-recovery-v75:
-    if: github.ref == 'refs/heads/agent/transfer-v75-trusted-send'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions: {contents: read}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Real browser interruption and exact large upload/download
-        run: bash tools/transfer-tests/v75-browser.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: browser-v75-proof-${{ github.sha }}
-          path: browser-v75-proof/
-          retention-days: 10
-
-  native-expiry-v77:
-    if: github.ref == 'refs/heads/agent/transfer-v77-mutual'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions: {contents: read, actions: read}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: transfer-batch-tests-${{ github.sha }}
-          path: candidate-debug
-      - name: Pin APK paths and enable KVM
-        run: |
-          set -euo pipefail
-          debug=$(find "$PWD/candidate-debug" -name app-universal-debug.apk -type f -print -quit)
-          testapk=$(find "$PWD/candidate-debug" -name app-debug-androidTest.apk -type f -print -quit)
-          test -f "$debug" && test -f "$testapk"
-          printf 'APP_APK=%s\nTEST_APK=%s\n' "$debug" "$testapk" >> "$GITHUB_ENV"
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Native receiver, mutual proof, typed expiry, resume receipts, and actual user send UI
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_7
-          disk-size: 6144M
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: bash tools/transfer-tests/v77-native.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: native-expiry-v77-proof-${{ github.sha }}
-          path: native-expiry-v77-proof/
-          retention-days: 10
-
-  tv-zoom-v77:
-    if: github.ref == 'refs/heads/agent/transfer-v77-mutual'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions: {contents: read, actions: read}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: personal-file-manager-0.13.29-vc77-*
-          path: candidate-signed
-      - uses: actions/download-artifact@v4
-        with:
-          name: personal-file-manager-0.13.28-vc76-e593eca
-          run-id: 52163638724
-          github-token: ${{ github.token }}
-          path: prior-signed
-      - name: Verify the exact prior APK and both release certificate identities
-        run: |
-          set -euo pipefail
-          new=$(find "$PWD/candidate-signed" -type f -name personal-file-manager-0.13.29-release-vc77-universal.apk -print -quit)
-          old=$(find "$PWD/prior-signed" -type f -name personal-file-manager-0.13.28-release-vc76-universal.apk -print -quit)
-          test -f "$new" && test -f "$old"
-          echo '3a01cb593eded53e1eb93139650517dcc8813d96bf8fa614c2c9ab6f9534d414  '"$old" | sha256sum -c
-          verifier=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -printf '%p\n' | sort -V | tail -1)
-          mkdir -p tv-zoom-proof
-          for pair in "old:$old" "new:$new"; do
-            label=${pair%%:*}; apk=${pair#*:}
-            "$verifier" verify --min-sdk-version 28 --print-certs "$apk" > "tv-zoom-proof/$label-sig.txt"
-            grep -q 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7' "tv-zoom-proof/$label-sig.txt"
-          done
-          sha256sum "$new" | tee tv-zoom-proof/new-sha256.txt
-          printf 'NEW_APK=%s\nOLD_APK=%s\n' "$new" "$old" >> "$GITHUB_ENV"
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Prepare hosted screenshot pixel decoder
-        run: |
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
-          ffmpeg -version | head -1
-      - name: Android TV 9 signed in-place install and actual D-pad photo zoom
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 28
-          arch: x86
-          target: android-tv
-          profile: tv_1080p
-          disk-size: 4096M
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: true
-          script: bash tools/transfer-tests/v77-tv.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: tv-zoom-v77-proof-${{ github.sha }}
-          path: tv-zoom-proof/
-          retention-days: 10
-
-
-  transfer-history-v83:
-    if: github.ref == 'refs/heads/fix/files-transfer-01335-15821'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    permissions: {contents: read, actions: read}
-    strategy:
-      fail-fast: false
-      matrix:
-        device: [phone, tv]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: transfer-batch-tests-${{ github.sha }}
-          path: candidate-debug
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: personal-file-manager-0.13.35-vc83-*
-          merge-multiple: true
-          path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: scoped-v83-qr-runtime
-          path: qa-v82-runtime
-      - uses: actions/download-artifact@v4
-        if: matrix.device == 'phone'
-        with:
-          name: personal-file-manager-0.13.33-vc81-205a475
-          github-token: ${{ github.token }}
-          run-id: 52593297230
-          path: previous-signed
-      - uses: actions/download-artifact@v4
-        with:
-          name: v82-synthetic-video
-          github-token: ${{ github.token }}
-          run-id: 52632672649
-          path: fixture
-      - uses: actions/download-artifact@v4
-        if: matrix.device == 'phone'
-        with:
-          name: transfer-batch-tests-b58c9a8fa0845350bae5efd21d0429d0b641f88a
-          github-token: ${{ github.token }}
-          run-id: 52630547946
-          path: baseline34-debug
-      - name: Validate exact test and signed artifacts; prepare KVM
         run: |
           set -Eeuo pipefail
-          trap 'echo "v83 preflight failed on line $LINENO" >&2' ERR
-          sha256sum -c fixture/VIDEO_SHA256
-          printf '%s  %s\n' 'edc549bb8711b65fd4ed349a18d3c2c97bedd557611fdec63cd5504cca6f0f15' "$PWD/fixture/history-green.mp4" | sha256sum -c -
-          printf 'HISTORY_VIDEO_FIXTURE=%s\n' "$PWD/fixture/history-green.mp4" >> "$GITHUB_ENV"
-          bash -n tools/transfer-tests/v83-history-device.sh
-          if [[ '${{ matrix.device }}' == phone ]]; then
-            baseline=$(find "$PWD/baseline34-debug" -name app-universal-debug.apk -type f -print -quit)
-            printf '%s  %s\n' '8df720584031a59c129d8c6810c43405268348b9c29ec0ee0e45d7445f5fecd3' "$baseline" | sha256sum -c -
-            printf 'BASELINE_DEBUG=%s\n' "$baseline" >> "$GITHUB_ENV"
-          fi
-          debug=$(find "$PWD/candidate-debug" -name app-universal-debug.apk -type f -print -quit)
-          testapk=$(find "$PWD/candidate-debug" -name app-debug-androidTest.apk -type f -print -quit)
-          test -s "$debug" && test -s "$testapk"
-          bash tools/check_debug_signatures.sh "$debug" "$testapk"
-          a=$(python3 - <<'PY2'
-          import json,hashlib,pathlib
-          d=pathlib.Path('dist')
-          m,=json.loads((d/'RELEASE_IDENTITY.json').read_text())
-          p=d/m['file']
-          assert m['version_code']==83 and m['version_name']=='0.13.35'
-          assert m['signature_verified'] and not m['debuggable'] and m['certificate_sha256']=='d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
-          assert hashlib.sha256(p.read_bytes()).hexdigest()==m['sha256']
-          print(p.resolve())
-          PY2
+          trap 'echo "Public verification failed on line $LINENO" >&2' ERR
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/feature/compact-create-files-20261110" --jq .object.sha)" = 515e8c25a6bae1307ae6464c8f1d69c671f9d84d
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/apk-downloads" --jq .object.sha)" = "$OTA_COMMIT"
+          base="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/apk-downloads"
+          mkdir -p public-ota-proof
+          # Actual app channel, no query-string bypass. Bounded refresh only if CDN is stale.
+          ok=false
+          for i in {1..9}; do
+            if curl -fsSL --connect-timeout 8 --max-time 30 -H 'Cache-Control: no-cache' "$base/RELEASE_IDENTITY.json" -o public-ota-proof/RELEASE_IDENTITY.json &&
+               cmp -s public-ota-proof/RELEASE_IDENTITY.json dist/RELEASE_IDENTITY.json; then ok=true; break; fi
+            sleep 5
+          done
+          test "$ok" = true
+          apk=personal-file-manager-0.13.35-release-vc83-universal.apk
+          old=personal-file-manager-0.13.32-release-vc80-universal.apk
+          curl -fsSL --connect-timeout 8 --max-time 90 "$base/$apk" -o "public-ota-proof/$apk"
+          curl -fsSL --connect-timeout 8 --max-time 90 "$base/file-manager-stable.apk" -o public-ota-proof/file-manager-stable.apk
+          curl -fsSL --connect-timeout 8 --max-time 90 "$base/$old" -o "public-ota-proof/$old"
+          curl -fsSL --connect-timeout 8 --max-time 30 "$base/SHA256SUMS.txt" -o public-ota-proof/SHA256SUMS.txt
+          (
+            cd public-ota-proof
+            sha256sum --strict -c SHA256SUMS.txt
+            printf '%s  %s\n' '5e6743cad47365ae6279abf65c0006e3d95ac2bbf7cb4db93be04f6190bfa41e' "$apk" | sha256sum -c -
+            printf '%s  %s\n' 'd06006941980904b41029a9f50b0da3167cdd5da2b44dc4f7cc9357f41ae8a46' "$old" | sha256sum -c -
+            cmp "$apk" file-manager-stable.apk
+            test "$(stat -c%s "$apk")" = 6316643
+            bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+            "$bt/apksigner" verify --print-certs "$apk" > public-cert.txt
+            grep -Fiq 'd282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7' public-cert.txt
+            "$bt/aapt2" dump badging "$apk" > public-badging.txt
+            grep -E "^package: name='io.personal.filemanager' versionCode='83' versionName='0.13.35'" public-badging.txt
+            grep -Fx "application-label:'Передача'" public-badging.txt
           )
-          printf 'APP_APK=%s\nTEST_APK=%s\nCANDIDATE_APK=%s\nQA_ZXING=%s\nQA_ZXING_SHA1=%s\n' "$debug" "$testapk" "$a" "$PWD/qa-v82-runtime/core-3.5.3.jar" "$(cat qa-v82-runtime/core-3.5.3.sha1)" >> "$GITHUB_ENV"
-          if [[ '${{ matrix.device }}' == phone ]]; then
-            old=$(find "$PWD/previous-signed" -name personal-file-manager-0.13.33-release-vc81-universal.apk -type f -print -quit)
-            printf '%s  %s\n' '1c7b4f60dccb1b013f2f1857ee33e9fd3e9efb881965192269497112e229017f' "$old" | sha256sum -c -
-            printf 'PREVIOUS_APK=%s\n' "$old" >> "$GITHUB_ENV"
-          fi
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Actual focused history UI and signed device checks
-        run: bash tools/transfer-tests/v83-history-device.sh "${{ matrix.device }}"
+          printf 'OTA_COMMIT=%s\nLIVE_URL=%s/%s\nALIAS_URL=%s/file-manager-stable.apk\nVERSION=0.13.35 (83)\nSHA256=5e6743cad47365ae6279abf65c0006e3d95ac2bbf7cb4db93be04f6190bfa41e\nPUBLIC_PREDECESSOR_PRESERVED=0.13.32 (80)\n' "$OTA_COMMIT" "$base" "$apk" "$base" | tee public-ota-proof/receipt.txt
+          echo 'PASS actual anonymous full GET, version/package/cert/hash and old rollback file'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: focused-v83-${{ matrix.device }}-${{ github.sha }}
+          name: v83-ota-publication-receipt
           path: |
-            focused-proof/
+            accepted-v83-proof.json
             dist/RELEASE_UPGRADE.json
-          if-no-files-found: ignore
-          retention-days: 10
+            public-ota-proof/RELEASE_IDENTITY.json
+            public-ota-proof/SHA256SUMS.txt
+            public-ota-proof/public-cert.txt
+            public-ota-proof/public-badging.txt
+            public-ota-proof/receipt.txt
+          if-no-files-found: warn
+          retention-days: 30

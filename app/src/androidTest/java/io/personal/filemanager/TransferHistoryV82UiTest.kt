@@ -394,6 +394,61 @@ class TransferHistoryV82UiTest {
         }
     }
 
+    /** Operate on two synthetic remembered peers from the real screen; do not touch any owner state. */
+    @Test fun v88DeviceCollapsePersistsAndExactForgetIsReachable() {
+        val ctx = app
+        val names = ctx.getSharedPreferences("transfer-trusted-certificates",Context.MODE_PRIVATE)
+        val ui = ctx.getSharedPreferences("transfer-ui",Context.MODE_PRIVATE)
+        assertTrue("Pristine QA pairing store required",names.all.isEmpty())
+        fun randChar() = UUID.randomUUID().toString().replace("-","")
+        fun pin() = randChar().plus(randChar()).chunked(2).joinToString(":").uppercase(java.util.Locale.ROOT)
+        fun secret() = randChar()+randChar()
+        val a = pin(); val b = pin()
+        val stored = ui.getBoolean("devicesExpanded",true);val priorPref=ui.contains("devicesExpanded")
+        val dir=File(app.cacheDir,"devices-v88-proof");check(dir.isDirectory || dir.mkdirs())
+        fun capture(name:String) {
+            val bmp=requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try { File(dir,"$name.png").outputStream().use { assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) } }
+            finally { bmp.recycle() }
+        }
+        fun button(p:String)=rule.onNodeWithTag("transfer.forget.$p")
+        fun present(p:String)=rule.onAllNodesWithTag("transfer.forget.$p").fetchSemanticsNodes().isNotEmpty()
+        try {
+            assertTrue(ui.edit().putBoolean("devicesExpanded",true).commit())
+            val prefs=ctx.getSharedPreferences("transfer-outbound",Context.MODE_PRIVATE)
+            val aKey=secret();val bKey=secret()
+            assertTrue(prefs.edit().putString(a,aKey).putString(b,bKey).commit())
+            io.personal.filemanager.data.transfer.TransferMutualConsent.acceptOutbound(ctx,a,"QA телевизор",secret(),null,secret(),fromQr=true)
+            io.personal.filemanager.data.transfer.TransferMutualConsent.acceptOutbound(ctx,b,"QA телевизор",secret(),null,secret(),fromQr=true)
+            enterTransfer()
+            rule.waitUntil(12_000) { present(a) && present(b) }
+            val collapse=rule.onNodeWithTag("transfer.devices.expand")
+            activate(collapse);rule.waitUntil(6_000){!present(a)&&!present(b)}
+            assertFalse(ui.getBoolean("devicesExpanded",true))
+            assertTrue(a in names.all.values && b in names.all.values)
+            capture("collapsed")
+            rule.activityRule.scenario.recreate();enterTransfer()
+            assertFalse(ui.getBoolean("devicesExpanded",true));button(a).assertDoesNotExist()
+            activate(rule.onNodeWithTag("transfer.devices.expand"))
+            rule.waitUntil(12_000) { present(a)&&present(b) }
+            capture("expanded")
+            activate(button(a));rule.onNodeWithTag("transfer.forget.confirm").assertIsDisplayed()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            assertTrue(a in names.all.values && b in names.all.values)
+            activate(button(a));activate(rule.onNodeWithTag("transfer.forget.confirm"))
+            rule.waitUntil(12_000){!present(a) && present(b) && a !in names.all.values}
+            assertTrue(b in names.all.values)
+            assertTrue(io.personal.filemanager.data.transfer.TransferMutualConsent.requiresScan(ctx,a))
+            capture("one-forgotten")
+            stage("v88-device-collapse-recreated-exact-forget-one-other-preserved-pass")
+        } finally {
+            // Only our two randomly allocated identities; no broad profile reset.
+            runCatching { app.container.transfer.forgetDevice(a) }
+            runCatching { app.container.transfer.forgetDevice(b) }
+            ui.edit().apply { if (priorPref) putBoolean("devicesExpanded",stored) else remove("devicesExpanded") }.commit()
+        }
+    }
+
     private fun addSent(manager: TransferManager, files: List<File>) {
         val selection = checkNotNull(runBlocking {
             withTimeout(20_000) { checkNotNull(manager.share(files)).await() }

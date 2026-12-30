@@ -43,6 +43,11 @@ jobs:
       PFM_DRIVE_ENABLED: 'false'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 41b47ae0c40b91e2cd65908a1174afecb6be1529
+          persist-credentials: false
+      - name: Require exact tested product source
+        run: test "$(git rev-parse HEAD)" = 41b47ae0c40b91e2cd65908a1174afecb6be1529
 
       - uses: gradle/actions/wrapper-validation@v4
 
@@ -216,6 +221,16 @@ jobs:
           git add .
           git commit -qm "Скриншоты для ${GITHUB_SHA::7}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-screenshots
+
+      - name: Record actual product source in signed artifact
+        run: |
+          test "$(git rev-parse HEAD)" = 41b47ae0c40b91e2cd65908a1174afecb6be1529
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path('dist')
+          if p.exists():
+              (p/'SOURCE_REVISION.json').write_text(json.dumps({'product_source_sha':'41b47ae0c40b91e2cd65908a1174afecb6be1529','workflow_sha':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':os.environ['GITHUB_RUN_ATTEMPT']})+'\n')
+          PY
 
       - name: Upload signed APK artifact
         id: upload_signed_apk
@@ -834,4 +849,82 @@ jobs:
             focused-proof/
             dist/RELEASE_UPGRADE.json
           if-no-files-found: ignore
+          retention-days: 10
+
+  v87-signed-upgrade:
+    name: .38 to .39 original signature and retained data on Android 17
+    if: github.ref == 'refs/heads/qa/transfer-v87-signed-upgrade-20261230' && github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 41b47ae0c40b91e2cd65908a1174afecb6be1529
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: personal-file-manager-0.13.39-vc87-*
+          path: candidate-signed
+      - name: Pin previous owner APK and require exact signed candidate identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p signed-proof
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18246710506" | jq -e '.expired==false and .workflow_run.id==52761771205 and .workflow_run.head_sha=="15cd681536631f032116e3b207b963b9f22418d1" and .digest=="sha256:e5ac1954bf706a419124f6077f5fdc22ce0bfa5ae6fdf87aba984604cd4c9e66"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18246710506/zip" > "$RUNNER_TEMP/previous.zip"
+          printf '%s  %s\n' e5ac1954bf706a419124f6077f5fdc22ce0bfa5ae6fdf87aba984604cd4c9e66 "$RUNNER_TEMP/previous.zip" | sha256sum --strict -c -
+          mkdir -p "$RUNNER_TEMP/previous"
+          unzip -q "$RUNNER_TEMP/previous.zip" -d "$RUNNER_TEMP/previous"
+          python3 - <<'PY'
+          import json,hashlib,os,pathlib
+          cert='d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7'
+          def verify(root,version,code,expected=None):
+              paths=list(pathlib.Path(root).rglob('RELEASE_IDENTITY.json'))
+              assert len(paths)==1,paths
+              row,=json.loads(paths[0].read_text())
+              assert (row['package'],row['version_name'],row['version_code'],row['certificate_sha256'],row['signature_verified'],row['debuggable'])==('io.personal.filemanager',version,code,cert,True,False)
+              name=row['file'];assert pathlib.Path(name).name==name and name.endswith('.apk')
+              apk=paths[0].parent/name
+              assert hashlib.sha256(apk.read_bytes()).hexdigest()==row['sha256']
+              assert expected is None or row['sha256']==expected
+              return apk.resolve()
+          old=verify(os.environ['RUNNER_TEMP']+'/previous','0.13.38',86,'d2418c55be8078966b74bec18fbb6317008fc55a9ef0e3f038f22b12561ae72b')
+          new=verify('candidate-signed','0.13.39',87)
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write('PREVIOUS_APK='+str(old)+'\nCANDIDATE_APK='+str(new)+'\n')
+          PY
+      - name: Android 17 tools and KVM
+        run: |
+          set -euo pipefail
+          tool_root="$ANDROID_HOME/cmdline-tools"
+          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
+          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
+            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-upgrade"
+            ln -s 22.0 "$tool_root/latest"
+          fi
+          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Actual signed install over .38 with retained note and UID
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: '37.0'
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 tools/release_upgrade.py --previous "$PREVIOUS_APK" --next "$CANDIDATE_APK" --certificate-file tools/release-signing.sha256 --report signed-proof/RELEASE_UPGRADE.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-v87-upgrade-${{ github.sha }}
+          path: |
+            signed-proof/
+            release-upgrade-failure/
           retention-days: 10

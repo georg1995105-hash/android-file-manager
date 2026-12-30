@@ -295,20 +295,37 @@ class TransferHistoryV82UiTest {
         val footerRect = footer.fetchSemanticsNode().boundsInRoot
         screenshot("Peredacha-TV-empty")
         stage("v86-TV-geometry QR=$emptyQr UPPER=$upperRect FOOTER=$footerRect")
-        assertTrue("QR must be appropriate and square: $emptyQr",
-            emptyQr.width in 420f..500f && kotlin.math.abs(emptyQr.width-emptyQr.height)<3f)
+        assertTrue("QR must be mock-sized and square: $emptyQr",
+            emptyQr.width in 470f..505f && kotlin.math.abs(emptyQr.width-emptyQr.height)<3f)
         assertTrue("QR must sit in right upper panel", emptyQr.left >= upperRect.center.x)
         assertTrue("Full-width history must sit below QR", footerRect.top >= emptyQr.bottom - 2f)
-        // Exact 320dpi Android TV: the outer footer intentionally includes 20dp on each side.
-        // Verify both safe margins AND 95% of the complete upper width, rather than comparing padded vs unpadded nodes.
-        assertTrue("Full-width history must preserve both 40px gutters: $footerRect vs $upperRect",
-            kotlin.math.abs(footerRect.left - upperRect.left - 40f) <= 2f &&
-                kotlin.math.abs(upperRect.right - footerRect.right - 40f) <= 2f &&
-                footerRect.width >= upperRect.width * .95f)
+        // Approved mock: 22dp TV safe gutters, 12dp panel gap, 45/55 adapted partition.
         val qrPanel = rule.onNodeWithTag("transfer.tv.qr.panel", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
-        val divider = (qrPanel.left - upperRect.left) / upperRect.width
-        assertTrue("TV upper zones should be 45/55: $divider", divider in .43f.. .47f)
+        val devicesPanel = rule.onNodeWithTag("transfer.tv.devices.panel", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val ratio = devicesPanel.width / (devicesPanel.width + qrPanel.width)
+        stage("v86-TV-approved-panels LEFT=$devicesPanel RIGHT=$qrPanel QR=$emptyQr FOOTER=$footerRect ratio=$ratio")
+        assertTrue("Both TV panels must be aligned with the approved mock and safe margins",
+            devicesPanel.top in 145f..185f && devicesPanel.bottom in 660f..705f &&
+                kotlin.math.abs(devicesPanel.top-qrPanel.top)<2f &&
+                kotlin.math.abs(devicesPanel.bottom-qrPanel.bottom)<2f &&
+                kotlin.math.abs(devicesPanel.left-upperRect.left-44f)<=3f &&
+                kotlin.math.abs(upperRect.right-qrPanel.right-44f)<=3f &&
+                kotlin.math.abs(qrPanel.left-devicesPanel.right-24f)<=3f && ratio in .44f.. .46f)
+        assertTrue("Full-width history must align with outer panels and follow them",
+            kotlin.math.abs(footerRect.left-devicesPanel.left)<=2f &&
+                kotlin.math.abs(footerRect.right-qrPanel.right)<=2f &&
+                footerRect.width >= upperRect.width*.95f && footerRect.top >= devicesPanel.bottom)
+        assertTrue("QR must be completely inside its right panel",
+            emptyQr.left >= qrPanel.left && emptyQr.right <= qrPanel.right &&
+                emptyQr.top >= qrPanel.top && emptyQr.bottom <= qrPanel.bottom)
+        val ownStatus = rule.onNodeWithTag("transfer.own.availability", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val more = rule.onNodeWithTag("transfer.more", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Real receiver status and options belong inside the QR panel",
+            ownStatus.left >= qrPanel.left && ownStatus.right <= qrPanel.right &&
+                ownStatus.top >= qrPanel.top && ownStatus.bottom <= qrPanel.bottom &&
+                more.left >= qrPanel.left && more.right <= qrPanel.right && more.top >= qrPanel.top && more.bottom <= qrPanel.bottom)
         val dir = File(app.filesDir.canonicalFile, "received")
         check(dir.isDirectory || dir.mkdirs())
         val first = File(dir, "Фото.jpg")
@@ -361,7 +378,11 @@ class TransferHistoryV82UiTest {
         stage("v86-TV-cards-geometry $bounds")
         assertTrue("Five compact cards must be horizontal and below the upper panel",
             bounds.zipWithNext().all { (a,b) -> a.right < b.left && kotlin.math.abs(a.top-b.top)<2f } &&
-                bounds.all { it.top >= footerRect.top && it.width > 200f && it.height > 150f })
+                bounds.all { it.top >= footerRect.top && it.bottom <= footerRect.bottom + 2f &&
+                    it.width in 300f..390f && it.height in 225f..295f })
+        val mediaBounds = preview(entries[0]).fetchSemanticsNode().boundsInRoot
+        assertTrue("TV media preview should retain useful height at five columns: $mediaBounds",
+            mediaBounds.height in 150f..185f)
         // Actual remote focus movement, including scroll to cards initially beyond the viewport.
         for (i in 0 until entries.lastIndex) {
             row(entries[i]).performKeyInput { pressKey(Key.DirectionRight) }
@@ -400,6 +421,85 @@ class TransferHistoryV82UiTest {
         assertFalse(first.exists()); assertFalse(second.exists())
         assertTrue(files.drop(2).all { it.exists() })
         stage("v86-TV-layout-QR-stable-five-compact-real-cards-list-DPAD-open-select-delete-PASS")
+
+        // Approved-mock visual proof on the same disposable installation. Use real prefs, real files
+        // and the production renderer. Three deliberately unreachable saved test devices cannot claim online.
+        val trust = app.getSharedPreferences("transfer-trusted-certificates", Context.MODE_PRIVATE)
+        val saved = listOf("Тестовый телефон" to "1".repeat(64), "Тестовый планшет" to "2".repeat(64),
+            "Тестовый ТВ" to "3".repeat(64))
+        check(saved.none { trust.contains(it.first) })
+        val edit = trust.edit()
+        saved.forEach { (name,pin) -> edit.putString(name,pin) }
+        assertTrue(edit.commit())
+        val peerRows = saved.map { (_,pin) -> rule.onNodeWithTag("transfer-device-$pin") }
+        val honestStatus = hasText("Статус неизвестен", substring=true) or hasText("Не в сети", substring=true)
+        rule.waitUntil(20_000) {
+            peerRows.all { node -> runCatching { node.assertIsDisplayed().assert(honestStatus); true }.getOrDefault(false) }
+        }
+        // List was left active after deleting the two disposable functional fixtures.
+        activate(rule.onNodeWithTag("transfer.received.layout"))
+        fun visualFile(name: String): File = File(dir,name).also { check(!it.exists()) }
+        fun suppliedVisual(argument: String, file: File) {
+            val encoded = checkNotNull(InstrumentationRegistry.getArguments().getString(argument))
+            require(encoded.length in 100..32_768)
+            file.writeBytes(java.util.Base64.getDecoder().decode(encoded))
+        }
+        val photo = visualFile("Фото.jpg")
+        val video = visualFile("Видео.mp4")
+        suppliedVisual("mockPhotoBase64",photo)
+        suppliedVisual("mockVideoBase64",video)
+        assertNotNull(android.graphics.BitmapFactory.decodeFile(photo.path)?.also { it.recycle() })
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(video.path)
+            assertNotNull(retriever.getFrameAtTime(0L)?.also { it.recycle() })
+        } finally { retriever.release() }
+        val apk = visualFile("Приложение.apk")
+        File(app.applicationInfo.sourceDir).copyTo(apk)
+        val pdf = visualFile("Отчёт.pdf")
+        val document = android.graphics.pdf.PdfDocument()
+        try {
+            val page = document.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(300,440,1).create())
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize=20f; color=Color.BLACK }
+            page.canvas.drawText("Тестовый документ", 24f, 50f, paint)
+            document.finishPage(page)
+            pdf.outputStream().use { document.writeTo(it) }
+        } finally { document.close() }
+        val zip = visualFile("Архив-2.zip")
+        java.util.zip.ZipOutputStream(zip.outputStream()).use { archive ->
+            archive.putNextEntry(java.util.zip.ZipEntry("README.txt"))
+            archive.write("Disposable TV test archive".toByteArray())
+            archive.closeEntry()
+        }
+        val visualFiles = listOf(photo,video,apk,pdf,zip)
+        for (f in visualFiles.asReversed()) {
+            history.received(f,f.length(),sha(f),"QA mock fixture")
+            Thread.sleep(12)
+        }
+        val visualEntries = visualFiles.map { record(history,it,true) }
+        val visualRail = rule.onNodeWithTag("transfer.received.rail", useUnmergedTree=true)
+        visualRail.performScrollToIndex(0)
+        rule.waitUntil(20_000) {
+            visualEntries.all { row(it).isDisplayed() } &&
+                preview(visualEntries[0]).isDisplayed() && preview(visualEntries[1]).isDisplayed()
+        }
+        row(visualEntries[0]).performSemanticsAction(SemanticsActions.RequestFocus)
+        row(visualEntries[0]).assertIsFocused()
+        screenshot("Peredacha-TV-approved-filled")
+        // The photos/video must be decoded, colourful real preview pixels, not glyphs or test blocks.
+        for (entry in visualEntries.take(2)) {
+            val bitmap = preview(entry).captureToImage().toPixelMap()
+            val colours = mutableSetOf<Int>()
+            for (y in 0 until bitmap.height step 12) for (x in 0 until bitmap.width step 12) colours += bitmap[x,y].toArgb()
+            assertTrue("Natural synthetic media must render actual varied pixels", colours.size > 20)
+        }
+        assertEquals(emptyQr,qr.fetchSemanticsNode().boundsInRoot)
+        for (node in peerRows) node.assertIsDisplayed().assert(honestStatus)
+        activate(rule.onNodeWithTag("transfer.received.layout"))
+        row(visualEntries[0]).performSemanticsAction(SemanticsActions.RequestFocus)
+        row(visualEntries[0]).assertIsFocused()
+        screenshot("Peredacha-TV-approved-list")
+        stage("v86-TV-approved-mock-proof-PASS QR-stable panels-filled-real-media-and-honest-saved-devices")
     }
 
     @Test fun separatedJournalShowsRealMediaOpensFilesAndHandlesMissingWithoutReset() {

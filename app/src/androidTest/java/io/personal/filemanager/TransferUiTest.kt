@@ -25,10 +25,8 @@ class TransferUiTest {
         val isTv = rule.activity.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
         if (!isTv) {
             rule.onNodeWithContentDescription("QR подключения").assertDoesNotExist()
-            rule.onNodeWithTag("transfer.more").performSemanticsAction(SemanticsActions.RequestFocus)
-            rule.onNodeWithTag("transfer.more").performKeyInput { pressKey(Key.DirectionCenter) }
-            rule.waitUntil(15_000) { rule.onAllNodesWithText("Мой QR-код").fetchSemanticsNodes().isNotEmpty() }
-            rule.remoteCenter("Мой QR-код")
+            rule.onNodeWithTag("transfer.my.qr").assertIsDisplayed()
+            rule.onNodeWithTag("transfer.my.qr").performTouchInput { click() }
         }
         rule.waitUntil(15_000) {
             rule.onAllNodesWithContentDescription("QR подключения").fetchSemanticsNodes().isNotEmpty()
@@ -105,7 +103,19 @@ class TransferUiTest {
                 val entry = manager.history.entries.value.first { it.received && it.path == path }
                 return "transfer.history.received." + entry.time + "." + entry.path
             }
-            // All four real received files must have visible, scrollable rows without an expand action.
+            // Phone must not duplicate history, while all real downloaded bytes remain accessible in Storage.
+            rule.onNodeWithTag("transfer.sent").assertDoesNotExist()
+            val wide = isTv || rule.activity.resources.configuration.smallestScreenWidthDp >= 600
+            if (!wide) {
+                rule.onNodeWithTag("transfer.received").assertDoesNotExist()
+                rule.onNodeWithTag("transfer.recent").assertDoesNotExist()
+                for ((name,data) in payloads) {
+                    assertArrayEquals(data,requireNotNull(receivedPaths[name]).readBytes())
+                    assertTrue(manager.history.entries.value.any { it.received && it.name == name })
+                }
+                return
+            }
+            // All four received rows stay accessible on TV and tablet.
             for ((name, _) in payloads) {
                 val row = rule.onNodeWithTag(recordTag(requireNotNull(receivedPaths[name]).path))
                 row.assertExists()
@@ -115,8 +125,14 @@ class TransferUiTest {
             val last=requireNotNull(receivedPaths[payloads.last().first])
             val card=rule.onNodeWithTag(recordTag(last.path))
             card.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
-            card.performKeyInput { pressKey(Key.DirectionCenter) }
-            rule.onNodeWithTag("tv-media-surface").assertExists()
+            if (isTv) card.performKeyInput { pressKey(Key.DirectionCenter) }
+            else card.performTouchInput { click() }
+            rule.waitUntil(15_000) {
+                rule.onAllNodesWithTag("transfer.history.viewer.resumed", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty() &&
+                    rule.onAllNodesWithText(last.name, substring = false).fetchSemanticsNodes().isNotEmpty()
+            }
+            if (isTv) rule.onNodeWithTag("tv-media-surface").assertExists()
             rule.back()
             rule.onNodeWithTag(recordTag(last.path)).assertExists()
 
@@ -142,11 +158,16 @@ class TransferUiTest {
             }
             rule.waitUntil(10_000) { rule.onAllNodesWithTag("transfer.received.delete").fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithText("Выбрано: 1").assertExists()
-            rule.onNodeWithTag("transfer.received.delete").performScrollTo()
-                .performSemanticsAction(SemanticsActions.RequestFocus)
-            rule.onNodeWithTag("transfer.received.delete").performKeyInput { pressKey(Key.DirectionCenter) }
-            rule.onNodeWithTag("transfer.received.delete.confirm").performSemanticsAction(SemanticsActions.RequestFocus)
-            rule.onNodeWithTag("transfer.received.delete.confirm").performKeyInput { pressKey(Key.DirectionCenter) }
+            val delete = rule.onNodeWithTag("transfer.received.delete").performScrollTo()
+            if (isTv) {
+                delete.performSemanticsAction(SemanticsActions.RequestFocus)
+                delete.performKeyInput { pressKey(Key.DirectionCenter) }
+            } else delete.performTouchInput { click() }
+            val confirm = rule.onNodeWithTag("transfer.received.delete.confirm")
+            if (isTv) {
+                confirm.performSemanticsAction(SemanticsActions.RequestFocus)
+                confirm.performKeyInput { pressKey(Key.DirectionCenter) }
+            } else confirm.performTouchInput { click() }
             rule.waitUntil(15_000) { !safe.exists() && manager.history.entries.value.none { it.path == safe.path } }
             rule.onNodeWithTag(safeTag).assertDoesNotExist()
         } finally {

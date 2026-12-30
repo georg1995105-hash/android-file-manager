@@ -27,3 +27,9 @@ internal fun transferDeviceRows(
     if (selectedPin != null && selectedName.isNotBlank()) names.putIfAbsent(selectedPin, selectedName)
     return names.map { (pin, name) -> TransferDeviceRow(pin, name, endpoints[pin]?.minOrNull(), pin == selectedPin) }
 }
+
+/** Keep currently reachable or selected peers above a collapsed list of inactive remembered identities. */
+internal fun transferVisibleRows(rows: List<TransferDeviceRow>, showOffline: Boolean): List<TransferDeviceRow> {
+    val (active, inactive) = rows.partition { it.endpoint != null || it.selected }
+    return if (showOffline) active + inactive else active
+}

@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: transfer-${{ github.ref }}
   cancel-in-progress: false
@@ -60,6 +61,11 @@ jobs:
             target: google_apis
             arch: x86_64
             profile: pixel_7
+          - name: tablet
+            api: 35
+            target: google_apis
+            arch: x86_64
+            profile: pixel_7
           - name: tv
             api: 30
             target: android-tv
@@ -71,12 +77,24 @@ jobs:
         with:
           name: transfer-apks
           path: artifacts
+      - name: Fetch verified synthetic test video
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api repos/${GITHUB_REPOSITORY}/actions/artifacts/18191529550/zip > "$RUNNER_TEMP/files-video.zip"
+          printf '%s  %s\n' 96419224cf72b49a9bba3b0b55d29138ff03ccb9d83a27ee9f17be204b043bfb "$RUNNER_TEMP/files-video.zip" | sha256sum --strict -c -
+          unzip -p "$RUNNER_TEMP/files-video.zip" history-green.mp4 > "$RUNNER_TEMP/history-green.mp4"
+          printf '%s  %s\n' edc549bb8711b65fd4ed349a18d3c2c97bedd557611fdec63cd5504cca6f0f15 "$RUNNER_TEMP/history-green.mp4" | sha256sum --strict -c -
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          TRANSFER_LAYOUT: ${{ matrix.name }}
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}

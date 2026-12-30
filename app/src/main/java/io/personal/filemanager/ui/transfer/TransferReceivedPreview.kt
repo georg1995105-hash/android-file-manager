@@ -95,15 +95,12 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
     val records by history.entries.collectAsStateWithLifecycle()
     val operationsVersion by appContainer().operations.version.collectAsStateWithLifecycle()
     var revision by remember { mutableIntStateOf(0) }
-    var sentExpanded by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val sent = records.filterNot { it.received }
     val received = records.filter { it.received }
-    val sentRows = if (sentExpanded) sent else sent.take(3)
     val receivedRows = received
     val chosen = received.filter { historyId(it) in selected }
-    val visible = sentRows + receivedRows
+    val visible = receivedRows
     val nav = LocalNavigator.current
     val origin = LocalLifecycleOwner.current
     var opening by remember(origin) { mutableStateOf(false) }
@@ -125,11 +122,13 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
     }
     fun finishLookup() { locateTime = null; locatePath = null; locateReceived = null; localLocate = false }
     LifecycleResumeEffect(history) { revision++; onPauseOrDispose { } }
-    val available by produceState<Map<TransferHistory.Entry, HistorySource>>(emptyMap(), visible, operationsVersion, revision) {
+    val resolved by produceState<Map<TransferHistory.Entry, HistorySource>?>(null, visible, operationsVersion, revision) {
+        value = null
         value = withContext(Dispatchers.IO) {
             visible.mapNotNull { record -> readableSource(context, record)?.let { record to it } }.toMap()
         }
     }
+    val available = resolved.orEmpty()
     fun openSource(record: TransferHistory.Entry, source: HistorySource) {
         if (source.file != null) {
             nav.openFileFrom(origin, source.file, available.values.mapNotNull { it.file }.distinctBy { it.path })
@@ -227,7 +226,7 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
     inaccessible?.let { record ->
         AlertDialog(onDismissRequest = { inaccessible = null },
             title = { Text("Файл недоступен") },
-            text = { Text("Исходный файл перемещён, удалён или Android больше не даёт к нему доступа. Запись истории сохранена. Можно выбрать исходный файл заново.") },
+            text = { Text("Файл перемещён, удалён или недоступен. Можно найти его заново.") },
             confirmButton = {
                 TextButton(onClick = {
                     inaccessible = null
@@ -238,8 +237,6 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
             dismissButton = { TextButton(onClick = { inaccessible = null }, modifier = Modifier.tvRemoteFocus()) { Text("Закрыть") } })
     }
     Column(Modifier.fillMaxWidth().testTag("transfer.recent"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        HistorySection("Отправленные файлы", "transfer.sent", sentRows, sent.size, sentExpanded,
-            { sentExpanded = !sentExpanded }, available, isTv, ::open)
         if (chosen.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Выбрано: ${chosen.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = { confirmDelete = true },
@@ -247,7 +244,8 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
             TextButton(onClick = { selected = emptySet() }, modifier = Modifier.tvRemoteFocus()) { Text("Отмена") }
         }
         HistorySection("Полученные файлы", "transfer.received", receivedRows, received.size, true,
-            {}, available, isTv, { if (chosen.isEmpty()) open(it) else toggle(it) }, selected, ::toggle)
+            {}, available, isTv, { if (chosen.isEmpty()) open(it) else toggle(it) }, selected, ::toggle,
+            sourcesResolved = resolved != null)
     }
 }
 
@@ -261,6 +259,7 @@ private fun HistorySection(
     open: (TransferHistory.Entry)->Unit,
     selected: Set<String> = emptySet(),
     select: ((TransferHistory.Entry)->Unit)? = null,
+    sourcesResolved: Boolean = false,
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(12.dp)
@@ -301,6 +300,8 @@ private fun HistorySection(
                 Column(Modifier.weight(1f)) {
                     Text(record.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium)
+                    if (sourcesResolved && source == null) Text("Файл недоступен",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
                     Text(listOf(record.peer, formatSize(record.size), whenSent)
                         .filter { it.isNotBlank() }.joinToString(" · "), maxLines = 2,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,

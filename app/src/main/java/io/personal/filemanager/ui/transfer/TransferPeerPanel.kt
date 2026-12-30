@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.foundation.clickable
@@ -665,20 +666,27 @@ internal fun TransferPeerPanel(
     var dismissPending by remember { mutableStateOf<TransferQueue?>(null) }
     val selectedPin = if (connected) normalizeTransferPin(currentPeer?.pin) else null
     val rows = transferDeviceRows(knownPins, verifiedNearby, observed, selectedPin?.takeIf { it in knownPins.values }, connectedName)
+    var offlineExpanded by rememberSaveable { mutableStateOf(false) }
+    val offlineRows = rows.filter { it.endpoint == null && !it.selected }
+    val displayedRows = transferVisibleRows(rows, offlineExpanded)
     val choosingRecipient = externalUris.isNotEmpty() || (own.shared > 0 && session.hasSendConsent(manager.selectedFiles()))
     val unknownNearby = visible.filterNot { it.address in verifiedNearby }.distinctBy { it.address }
     val devices: @Composable () -> Unit = {
         val rowShape = RoundedCornerShape(12.dp)
         Column(Modifier.fillMaxWidth().testTag("transfer.devices"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Сохранённые устройства", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                Text("Устройства", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                Text("${rows.size}", style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (rows.isEmpty()) Text("Сохранённых устройств пока нет",
+            if (rows.isEmpty()) Text("Подключите устройство по QR-коду.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (rows.isNotEmpty()) {
+            else if (displayedRows.isEmpty()) Text("Нет доступных устройств",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (displayedRows.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().nexusMaterial(RoundedCornerShape(17.dp), NexusLayer.Tile)
                     .padding(horizontal = 6.dp, vertical = 3.dp)) {
-                    rows.forEachIndexed { index, row ->
+                    displayedRows.forEachIndexed { index, row ->
                         val (pin, name, endpoint, selected) = row
                         key(pin) {
                             val mayClick = canConnect
@@ -704,12 +712,12 @@ internal fun TransferPeerPanel(
                                 online -> "В сети · проверка"
                                 checking -> "Проверяем…"
                                 unseen -> "Статус неизвестен"
-                                else -> "Нет ответа"
+                                else -> "Не в сети"
                             }
                             Row(Modifier.fillMaxWidth().tvRemoteFocus(rowShape)
                                 .semantics { this.selected = selected }
                                 .testTag("transfer-device-$pin")
-                                .heightIn(min = if (wideLayout) 52.dp else 0.dp)
+                                .heightIn(min = if (wideLayout) 52.dp else 48.dp)
                                 .clickable(enabled = mayClick, role = Role.Button) {
                                     selectPeer(name, endpoint, pin, automaticKnown = true, externalTap = true)
                                 }
@@ -726,20 +734,29 @@ internal fun TransferPeerPanel(
                                 if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = "Выбранное устройство",
                                     tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
                             }
-                            if (index < rows.size - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
+                            if (index < displayedRows.size - 1) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
                         }
                     }
                 }
             }
-            Text("Устройства рядом", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            if (unknownNearby.isEmpty()) Text("Новых устройств рядом не найдено",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else unknownNearby.forEach { candidate ->
+            if (offlineRows.isNotEmpty()) {
+                TextButton(onClick = { offlineExpanded = !offlineExpanded },
+                    modifier = Modifier.fillMaxWidth().tvRemoteFocus().testTag("transfer.devices.offline")) {
+                    Text(if (offlineExpanded) "Свернуть недоступные" else "Недоступные (${offlineRows.size})",
+                        Modifier.weight(1f))
+                    Icon(if (offlineExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (offlineExpanded) "Свернуть" else "Развернуть")
+                }
+            }
+            if (unknownNearby.isNotEmpty()) {
+                Text("Устройства рядом", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                unknownNearby.forEach { candidate ->
                 key(candidate.address) {
                     val label = candidate.name.removePrefix("Мои файлы ").ifBlank { "Устройство рядом" }
                     OutlinedButton(enabled = canConnect, onClick = { selectDiscovered(candidate.address) },
                         modifier = Modifier.fillMaxWidth().tvRemoteFocus()) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
+            }
             }
         }
     }

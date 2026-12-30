@@ -35,4 +35,13 @@ class TransferDeviceRowsTest {
         assertEquals(listOf("a"),transferDeviceRows(known,emptyMap(),emptyList(),null,"").map { it.pin })
         assertEquals(mapOf("Дом" to "a"),known)
     }
+    @Test fun collapseOnlyInactivePeersNeverMergesDifferentPins() {
+        val rows = listOf(TransferDeviceRow("a","TV",null,false),
+            TransferDeviceRow("b","TV","https://verified",false),
+            TransferDeviceRow("c","Selected",null,true),
+            TransferDeviceRow("d","TV",null,false))
+        assertEquals(listOf("b","c"),transferVisibleRows(rows,false).map { it.pin })
+        assertEquals(listOf("b","c","a","d"),transferVisibleRows(rows,true).map { it.pin })
+        assertEquals(4,rows.size)
+    }
 }

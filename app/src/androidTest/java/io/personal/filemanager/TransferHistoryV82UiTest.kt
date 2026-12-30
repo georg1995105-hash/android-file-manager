@@ -158,10 +158,10 @@ class TransferHistoryV82UiTest {
             assertEquals("",unavailableSent.sourcePath)
             assertSections()
             stage("missing-sent-start")
-            assertUnavailable(unavailableSent)
+            row(unavailableSent).assertDoesNotExist()
             stage("missing-sent-returned")
             stage("missing-received-start")
-            assertUnavailable(unavailableReceived)
+            if (showReceived()) assertUnavailable(unavailableReceived) else row(unavailableReceived).assertDoesNotExist()
             stage("missing-received-returned")
             assertEquals(2,history.entries.value.size)
 
@@ -186,6 +186,11 @@ class TransferHistoryV82UiTest {
                 val fixture = "${if(received) "received" else "sent"}-${f.extension}"
                 stage("$fixture-row-start")
                 if (!received) assertEquals(f.canonicalPath,entry.sourcePath)
+                if (!received || !showReceived()) {
+                    row(entry).assertDoesNotExist()
+                    assertEquals(before,history.entries.value)
+                    continue
+                }
                 show(row(entry))
                 row(entry).assertHasClickAction()
                 // The preview child is tagged only after genuine media decoding.
@@ -202,7 +207,7 @@ class TransferHistoryV82UiTest {
                 }
                 assertEquals(before,history.entries.value)
                 stage("$fixture-history-retained")
-                if (f==sentPhoto) {
+                if (f==receivedPhoto) {
                     if (baselineProbe) {
                         stage("baseline-first-photo-returned-without-crash")
                         return
@@ -230,7 +235,8 @@ class TransferHistoryV82UiTest {
             assertEquals(before,TransferHistory(app).entries.value)
             listOf(sentPhoto,receivedPhoto).forEach { f ->
                 val entry = before.single { it.name == f.name }
-                show(row(entry));row(entry).assertHasClickAction()
+                if (entry.received && showReceived()) { show(row(entry));row(entry).assertHasClickAction() }
+                else row(entry).assertDoesNotExist()
             }
             stage("activity-recreate-and-persisted-history-verified")
         } catch (t: Throwable) {
@@ -284,7 +290,6 @@ class TransferHistoryV82UiTest {
                 rule.onAllNodesWithTag("transfer-local-picker",useUnmergedTree=true).fetchSemanticsNodes().isEmpty() &&
                 rule.onAllNodesWithText("Файл недоступен",substring=false).fetchSemanticsNodes().isEmpty() &&
                 rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() &&
-                rule.onAllNodesWithTag("transfer.sent",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() &&
                 rule.onAllNodesWithTag("transfer.received",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty() &&
                 rule.onAllNodesWithTag(rowTag(entry)).fetchSemanticsNodes().isNotEmpty()
         }
@@ -299,15 +304,16 @@ class TransferHistoryV82UiTest {
     private fun enterTransfer() {
         rule.waitUntil(20_000) { rule.onAllNodesWithTag("hub-tab-TRANSFER").fetchSemanticsNodes().isNotEmpty() }
         activate(rule.onNodeWithTag("hub-tab-TRANSFER"))
-        rule.waitUntil(15_000) { rule.onAllNodesWithTag("transfer.sent").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(15_000) { rule.onAllNodesWithTag("transfer.screen").fetchSemanticsNodes().isNotEmpty() }
     }
 
+    private fun showReceived() = rule.activity.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) ||
+        rule.activity.resources.configuration.smallestScreenWidthDp >= 600
+
     private fun assertSections() {
-        val sent = rule.onNodeWithTag("transfer.sent",useUnmergedTree=true)
+        rule.onNodeWithTag("transfer.sent",useUnmergedTree=true).assertDoesNotExist()
         val received = rule.onNodeWithTag("transfer.received",useUnmergedTree=true)
-        sent.assertExists();received.assertExists()
-        show(rule.onNodeWithText("Отправленные файлы", substring=false))
-        show(rule.onNodeWithText("Полученные файлы", substring=false))
+        if (showReceived()) received.assertExists() else received.assertDoesNotExist()
     }
 
     private fun show(node: SemanticsNodeInteraction) {

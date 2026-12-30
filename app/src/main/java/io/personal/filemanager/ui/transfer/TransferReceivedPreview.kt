@@ -10,6 +10,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.onFocusChanged
+import io.personal.filemanager.ui.components.tvFileRemoteClick
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
@@ -90,11 +96,13 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
     val operationsVersion by appContainer().operations.version.collectAsStateWithLifecycle()
     var revision by remember { mutableIntStateOf(0) }
     var sentExpanded by rememberSaveable { mutableStateOf(false) }
-    var receivedExpanded by rememberSaveable { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val sent = records.filterNot { it.received }
     val received = records.filter { it.received }
     val sentRows = if (sentExpanded) sent else sent.take(3)
-    val receivedRows = if (receivedExpanded) received else received.take(3)
+    val receivedRows = received
+    val chosen = received.filter { historyId(it) in selected }
     val visible = sentRows + receivedRows
     val nav = LocalNavigator.current
     val origin = LocalLifecycleOwner.current
@@ -194,6 +202,28 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
             }
         }
     }, close = ::finishLookup, openProvider = ::launchDocuments)
+    fun toggle(record: TransferHistory.Entry) {
+        val id = historyId(record)
+        selected = if (id in selected) selected - id else selected + id
+    }
+    BackHandler(enabled = chosen.isNotEmpty()) { selected = emptySet() }
+    if (confirmDelete && chosen.isNotEmpty()) AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        title = { Text("Удалить файлы: ${chosen.size}?") },
+        text = { Text("Файлы будут удалены с этого устройства без возможности восстановления.") },
+        confirmButton = {
+            TextButton(onClick = {
+                val doomed = chosen
+                confirmDelete = false
+                selected = emptySet()
+                scope.launch {
+                    val failed = withContext(Dispatchers.IO) { history.deleteReceived(doomed) }
+                    revision++
+                    if (failed > 0) FileActions.toast(context, "Не удалось удалить: $failed")
+                }
+            }, modifier = Modifier.tvRemoteFocus().testTag("transfer.received.delete.confirm")) { Text("Удалить") }
+        },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }, modifier = Modifier.tvRemoteFocus()) { Text("Отмена") } })
     inaccessible?.let { record ->
         AlertDialog(onDismissRequest = { inaccessible = null },
             title = { Text("Файл недоступен") },
@@ -210,29 +240,43 @@ internal fun TransferReceivedPreview(history: TransferHistory, onOpenAll: () -> 
     Column(Modifier.fillMaxWidth().testTag("transfer.recent"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         HistorySection("Отправленные файлы", "transfer.sent", sentRows, sent.size, sentExpanded,
             { sentExpanded = !sentExpanded }, available, isTv, ::open)
-        HistorySection("Полученные файлы", "transfer.received", receivedRows, received.size, receivedExpanded,
-            { receivedExpanded = !receivedExpanded }, available, isTv, ::open)
+        if (chosen.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Выбрано: ${chosen.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = { confirmDelete = true },
+                modifier = Modifier.tvRemoteFocus().testTag("transfer.received.delete")) { Text("Удалить") }
+            TextButton(onClick = { selected = emptySet() }, modifier = Modifier.tvRemoteFocus()) { Text("Отмена") }
+        }
+        HistorySection("Полученные файлы", "transfer.received", receivedRows, received.size, true,
+            {}, available, isTv, { if (chosen.isEmpty()) open(it) else toggle(it) }, selected, ::toggle)
     }
 }
 
+private fun historyId(record: TransferHistory.Entry) = "${record.time}.${record.path}"
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HistorySection(
     label: String, tag: String, rows: List<TransferHistory.Entry>, count: Int, expanded: Boolean,
     toggle: () -> Unit, available: Map<TransferHistory.Entry,HistorySource>, isTv: Boolean,
     open: (TransferHistory.Entry)->Unit,
+    selected: Set<String> = emptySet(),
+    select: ((TransferHistory.Entry)->Unit)? = null,
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            if (count > 3) TextButton(onClick = toggle, modifier = Modifier.tvRemoteFocus().testTag(tag + ".all")) {
+            if (select == null && count > 3) TextButton(onClick = toggle, modifier = Modifier.tvRemoteFocus().testTag(tag + ".all")) {
                 Text(if (expanded) "Свернуть" else "Все ($count)")
             }
         }
         if (rows.isEmpty()) Text("Пока нет файлов", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        rows.forEach { record ->
+        rows.forEach { record -> key(historyId(record)) {
+            var focused by remember { mutableStateOf(false) }
+            val marked = historyId(record) in selected
+            val onLong = select?.let { action -> { action(record) } }
             val source = available[record]
             val id = "${record.time}.${record.path}"
             val rowTag = "transfer.history." + (if(record.received) "received." else "sent.") + id
@@ -242,25 +286,30 @@ private fun HistorySection(
                 android.text.format.DateFormat.getDateFormat(context).format(value) + " " +
                     android.text.format.DateFormat.getTimeFormat(context).format(value)
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .tvRemoteFocus(shape).clickable(role = Role.Button, onClick = { open(record) })
-                .testTag(rowTag).padding(horizontal = 4.dp, vertical = if(isTv) 4.dp else 5.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = 72.dp)
+                .background(if (marked) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent, shape)
+                .onFocusChanged { focused = it.isFocused }
+                .tvRemoteFocus(shape)
+                .tvFileRemoteClick(isTv, { focused }, { open(record) }, onLong)
+                .combinedClickable(role = Role.Button, onClick = { open(record) }, onLongClick = onLong)
+                .testTag(rowTag).padding(horizontal = 4.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
                 val oldTag = source?.file?.takeIf { record.received }?.let { "transfer.received." + it.path }
                 Box(if(oldTag == null) Modifier else Modifier.testTag(oldTag)) {
-                    HistoryThumbnail(record, source, if(isTv) 38.dp else 42.dp, "transfer.history.preview." + id)
+                    HistoryThumbnail(record, source, 56.dp, "transfer.history.preview." + id)
                 }
                 Column(Modifier.weight(1f)) {
                     Text(record.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyLarge)
+                        style = MaterialTheme.typography.titleMedium)
                     Text(listOf(record.peer, formatSize(record.size), whenSent)
                         .filter { it.isNotBlank() }.joinToString(" · "), maxLines = 2,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (marked) Text("✓", style = MaterialTheme.typography.titleLarge)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha=.45f))
-        }
+        } }
     }
 }
 

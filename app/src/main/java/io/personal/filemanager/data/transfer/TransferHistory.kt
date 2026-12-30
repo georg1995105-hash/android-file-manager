@@ -121,6 +121,16 @@ internal class TransferHistory(private val context: Context) {
     }
 
     @Synchronized
+    /** Removes received files and their history rows. Returns how many files could not be deleted. */
+    fun deleteReceived(entries: Collection<Entry>): Int {
+        val gone = entries.filter { entry ->
+            val file = File(entry.sourcePath.ifBlank { entry.path })
+            entry.received && (!file.exists() || (file.isFile && file.length() == entry.size && file.delete()))
+        }.toSet()
+        persist(records.value.filterNot { it in gone })
+        return entries.size - gone.size
+    }
+
     private fun add(entry: Entry) {
         persist(listOf(entry) + records.value.take(49))
     }

@@ -203,7 +203,7 @@ private class TvFileRowFocus {
 // Handle a physical TV OK hold before combinedClickable sees the key.
 // Short click is dispatched on key-up; a long press fires once, never opens the file.
 @Composable
-private fun Modifier.tvFileRemoteClick(
+internal fun Modifier.tvFileRemoteClick(
     enabled: Boolean,
     focused: () -> Boolean,
     onClick: () -> Unit,

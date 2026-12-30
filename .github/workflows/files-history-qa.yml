@@ -20,7 +20,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 75d13cc9aa199aab7e6f6170c18c826fee3076cf
+          test "$(git rev-parse HEAD^)" = c7eac919bb278611c2fb7e8698d18e42e0b3c37f
           git diff --exit-code HEAD^ HEAD -- app
           git diff --check HEAD^ HEAD
           python3 -m py_compile tools/history_upgrade_qa.py
@@ -30,6 +30,18 @@ jobs:
           import hashlib,io,json,subprocess,zipfile
           def api(path):
               return subprocess.check_output(['gh','api','repos/georg1995105-hash/android-file-manager/actions/'+path])
+          previous=json.loads(api('runs/52806835469'))
+          assert previous['head_sha']=='c7eac919bb278611c2fb7e8698d18e42e0b3c37f' and previous['run_attempt']==1
+          phone=json.loads(api('jobs/163458225810'))
+          assert phone['run_id']==52806835469 and phone['conclusion']=='success'
+          signed=api('artifacts/18263592776/zip')
+          assert hashlib.sha256(signed).hexdigest()=='cc1420301df2f311626265776900630954fa3021921a7583fa78d8f97acc0e20'
+          report=json.loads(zipfile.ZipFile(io.BytesIO(signed)).read('focused-proof/RELEASE_UPGRADE.json'))
+          assert report['result']=='PASS' and report['same_uid'] and report['note_title_preserved'] and report['note_body_preserved']
+          assert not report['uninstall_performed'] and not report['data_clear_performed']
+          assert report['previous']['sha256']=='1c7b4f60dccb1b013f2f1857ee33e9fd3e9efb881965192269497112e229017f'
+          assert report['next']['sha256']=='5e6743cad47365ae6279abf65c0006e3d95ac2bbf7cb4db93be04f6190bfa41e'
+          print("Signed phone upgrade v81 -> v83 confirmed from run 52806835469/1")
           prior=json.loads(api('runs/52794064790'))
           assert prior['head_sha']=='75d13cc9aa199aab7e6f6170c18c826fee3076cf' and prior['run_attempt']==1
           jobs=json.loads(api('runs/52794064790/jobs'))['jobs']
@@ -60,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: [phone, tv]
+        device: [tv]
     steps:
       - uses: actions/checkout@v4
         with:

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Test exact signed candidate from dist, BEFORE publishing it.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "TV upgrade failed at line $LINENO" >&2' ERR
 PKG=io.personal.filemanager
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -28,16 +29,20 @@ cp "$PREVIOUS_APK" "$TMP/old.apk"
 echo "Verifying signed v81 -> v83 using pinned archives"
 printf '%s  %s\n' "${old[1]}" "$TMP/old.apk" | sha256sum -c -
 printf '%s  %s\n' "${new[1]}" "dist/${new[0]}" | sha256sum -c -
-APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -1)
-CERT=d282ae0bb49c30bd848fcae3ae02533ff446a12ef7e3691863af53c4aa0ecda7
-for f in "$TMP/old.apk" "dist/${new[0]}"; do
-  "$APKSIGNER" verify --print-certs "$f" | grep -Fix "Signer #1 certificate SHA-256 digest: $CERT"
-done
-if [[ "${1:-}" == "phone" ]]; then
-  test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 37
-  python3 tools/release_upgrade.py --previous "$TMP/old.apk" --next "dist/${new[0]}" --certificate-file tools/release-signing.sha256 --report dist/RELEASE_UPGRADE.json
-  exit 0
-fi
+test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+python3 - "$TMP/old.apk" "dist/${new[0]}" <<'PY'
+from pathlib import Path
+import sys
+from tools.release_signing import build_tools, inspect, pinned_certificate
+expected = pinned_certificate("tools/release-signing.sha256")
+tools = build_tools()
+for arg, code in zip(sys.argv[1:], (81, 83), strict=True):
+    print(f"Verifying TV APK {code} using {tools.name} on API 30", flush=True)
+    metadata = inspect(Path(arg), expected, tools)
+    if metadata["version_code"] != code:
+        raise ValueError(f"Unexpected version for TV APK {code}")
+    print(f"Verified package, pinned signature, alignment and version {code}", flush=True)
+PY
 adb install -r "$TMP/old.apk"
 oldInfo=$(adb shell dumpsys package "$PKG")
 grep -q "versionCode=${old[2]} " <<<"$oldInfo"
@@ -51,9 +56,13 @@ grep -q "versionCode=${new[2]} " <<<"$newInfo"
 uidNew=$(adb shell pm list packages -U "$PKG" | sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -1)
 test "$uidOld" = "$uidNew"
 adb shell am start -W -n "$PKG/.MainActivity"
-sleep 3
-adb shell dumpsys activity activities > ota-activity.txt
+for attempt in {1..15}; do
+  adb shell dumpsys activity activities > ota-activity.txt
+  if grep -Eq 'mResumedActivity:.*io\.personal\.filemanager/\.MainActivity|topResumedActivity=ActivityRecord.*io\.personal\.filemanager/\.MainActivity|ResumedActivity: ActivityRecord.*io\.personal\.filemanager/\.MainActivity' ota-activity.txt; then break; fi
+  sleep 1
+done
 grep -Eq 'mResumedActivity:.*io\.personal\.filemanager/\.MainActivity|topResumedActivity=ActivityRecord.*io\.personal\.filemanager/\.MainActivity|ResumedActivity: ActivityRecord.*io\.personal\.filemanager/\.MainActivity' ota-activity.txt
+sleep 2
 adb exec-out screencap -p > ota-screen.png
 python3 tools/transfer-tests/verify-inline-pairing.py tv "$TMP/transfer-proof"
 echo "PASS: verified signed candidate, upgraded vc${old[2]} -> vc${new[2]} without uninstall, same UID"

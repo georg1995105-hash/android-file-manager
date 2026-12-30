@@ -157,7 +157,16 @@ class TransferHistoryV82UiTest {
             emptyQr.width in 420f..500f && kotlin.math.abs(emptyQr.width-emptyQr.height)<3f)
         assertTrue("QR must sit in right upper panel", emptyQr.left >= upperRect.center.x)
         assertTrue("Full-width history must sit below QR", footerRect.top >= emptyQr.bottom - 2f)
-        assertTrue("Full-width history must align with upper row", footerRect.width >= upperRect.width - 4f)
+        // Exact 320dpi Android TV: the outer footer intentionally includes 20dp on each side.
+        // Verify both safe margins AND 95% of the complete upper width, rather than comparing padded vs unpadded nodes.
+        assertTrue("Full-width history must preserve both 40px gutters: $footerRect vs $upperRect",
+            kotlin.math.abs(footerRect.left - upperRect.left - 40f) <= 2f &&
+                kotlin.math.abs(upperRect.right - footerRect.right - 40f) <= 2f &&
+                footerRect.width >= upperRect.width * .95f)
+        val qrPanel = rule.onNodeWithTag("transfer.tv.qr.panel", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val divider = (qrPanel.left - upperRect.left) / upperRect.width
+        assertTrue("TV upper zones should be 45/55: $divider", divider in .43f.. .47f)
         val dir = File(app.filesDir.canonicalFile, "received")
         check(dir.isDirectory || dir.mkdirs())
         val first = File(dir, "Фото.jpg")

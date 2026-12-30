@@ -1,102 +1,92 @@
-name: transfer reliability v87
+name: Files v88 Home-only equal-card proof
 on:
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: transfer-reliability-${{ github.ref }}
+  group: files-v88-home-only
   cancel-in-progress: false
 jobs:
-  build:
+  phone-home:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70
           persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = f6cd98707e64058a5abfc77b4deb1a9bbbaa9a70
+      - uses: gradle/actions/wrapper-validation@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Original test identity
+      - name: Existing debug identity, compile only updated Home and instrumentation
         env:
           PFM_DEBUG_KEYSTORE_B64: ${{ secrets.PFM_DEBUG_KEYSTORE_B64 }}
-        run: bash tools/restore_debug_keystore.sh
-      - name: Compile all tests and run required unit and transport checks
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s tools -p 'test_*.py'
-          bash tools/transfer-tests/run.sh
-          node tools/transfer-tests/hash-check.js
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+          bash tools/restore_debug_keystore.sh
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
           bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: reliability-apks-${{ github.sha }}
-          path: |
-            app/build/outputs/apk/debug/app-universal-debug.apk
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          if-no-files-found: error
-          retention-days: 10
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: reliability-unit-reports-${{ github.sha }}
-          path: app/build/reports/tests/
-  devices:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {name: phone17, api: '37.0', target: google_apis, arch: x86_64, profile: pixel_6}
-          - {name: tv11, api: '30', target: android-tv, arch: x86, profile: tv_1080p}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: reliability-apks-${{ github.sha }}
-          path: reliability-apks
-      - name: Prepare KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Android 17 tools
-        if: matrix.name == 'phone17'
+      - name: Android 17 and focused test script
         run: |
           set -euo pipefail
           tool_root="$ANDROID_HOME/cmdline-tools"
           "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
           if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
-            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-reliability"
+            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-home"
             ln -s 22.0 "$tool_root/latest"
           fi
           printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
-      - name: Actual external SEND, offline retry, closed Activity receive, trust and commit regressions
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          cat > "$RUNNER_TEMP/homeqa.sh" <<'EOS'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          mkdir -p home-proof
+          trap 'adb logcat -d > home-proof/logcat.txt || true' EXIT
+          adb install -r app/build/outputs/apk/debug/app-universal-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell appops set --uid io.personal.filemanager MANAGE_EXTERNAL_STORAGE allow
+          adb shell pm grant io.personal.filemanager android.permission.POST_NOTIFICATIONS || true
+          run() {
+            local name=$1 method=$2
+            adb shell am instrument -w -r -e class "io.personal.filemanager.ui.hub.StorageRecentHome40Test#$method" io.personal.filemanager.test/androidx.test.runner.AndroidJUnitRunner | tee "home-proof/$name.log"
+            grep -Fq 'OK (1 test)' "home-proof/$name.log"
+            ! grep -q 'FAILURES!!!' "home-proof/$name.log"
+          }
+          adb shell wm size 1080x2400
+          adb shell wm density 440
+          adb shell settings put system font_scale 1.0
+          run ordinary liveHomeSelectCancelDeleteAndSharedLayout
+          adb shell wm size 720x1600
+          adb shell wm density 360
+          adb shell settings put system font_scale 1.5
+          run large-font compactCardsSamePhysicalHeightAt320LargeText
+          for f in compact recent_grid recent_list large_top large_bottom; do
+            adb pull "/sdcard/Download/.pfm-test-shots/storage40_home_${f}.png" "home-proof/storage40_home_${f}.png"
+            test "$(wc -c < "home-proof/storage40_home_${f}.png")" -gt 1000
+          done
+          EOS
+      - name: Verify ordinary and large-font Home cards on Android 17
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: ${{ matrix.api }}
-          target: ${{ matrix.target }}
-          arch: ${{ matrix.arch }}
-          profile: ${{ matrix.profile }}
+          api-level: '37.0'
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
           disk-size: 4096M
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash tools/transfer-tests/v87-reliability-device.sh ${{ matrix.name }}
+          script: bash "$RUNNER_TEMP/homeqa.sh"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: reliability-${{ matrix.name }}-${{ github.sha }}
-          path: |
-            reliability-instrumentation.log
-            reliability-logcat.txt
-            reliability-screen.png
+          name: v88-home-equal-${{ github.sha }}
+          path: home-proof/
           retention-days: 10

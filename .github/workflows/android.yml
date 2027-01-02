@@ -107,8 +107,8 @@ jobs:
           script: |
             adb install -t app/build/outputs/apk/debug/app-universal-debug.apk
             adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            timeout 150s adb shell am instrument -w -e class io.personal.filemanager.data.StorageRecoveryTest io.personal.filemanager.test/androidx.test.runner.AndroidJUnitRunner | tee storage-proof.txt
-            grep -F 'OK (3 tests)' storage-proof.txt
+            timeout 300s adb shell am instrument -w -e class io.personal.filemanager.data.StorageRecoveryTest,io.personal.filemanager.TransferIntegrationTest,io.personal.filemanager.TransferBatchLifecycleTest#lostCommitAckAndCancellationNeverReofferCommittedBytes io.personal.filemanager.test/androidx.test.runner.AndroidJUnitRunner | tee storage-proof.txt
+            grep -F 'OK (9 tests)' storage-proof.txt
 
       - name: Screenshots (manual full-check only)
         if: github.event_name == 'workflow_dispatch' && inputs.device_tests

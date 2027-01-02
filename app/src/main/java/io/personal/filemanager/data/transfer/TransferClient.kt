@@ -396,10 +396,11 @@ class TransferClient(address: String, internal val pin: String? = null,
     }
     suspend fun receive(file: JSONObject, manager: TransferManager, progress: (String) -> Unit) {
         val name = file.getString("name"); val size = file.getLong("size")
+        val expectedHash = file.getString("sha256")
         val target = manager.history.requireDestination()
         val staging = File(target, ".staging")
         target.mkdirs()
-        IncomingTransfer(staging.toPath(), target.toPath(), name, size, file.getString("sha256"), target.usableSpace - 64L * 1024 * 1024, true).renameOnConflict().use { receiver ->
+        IncomingTransfer(staging.toPath(), target.toPath(), name, size, expectedHash, target.usableSpace - 64L * 1024 * 1024, true).renameOnConflict().use { receiver ->
             val path = api("/ticket/${file.getString("id")}", "POST").getString("url")
             require(path.matches(Regex("/download/[a-f0-9]{64}")))
             val buffer = ByteArray(1024 * 1024)
@@ -446,10 +447,12 @@ class TransferClient(address: String, internal val pin: String? = null,
                     delay(retryDelay(failures - 1))
                 } finally { c.disconnect(); active = null }
             } while (true)
+            currentCoroutineContext().ensureActive()
             val saved = receiver.finish()
-            manager.history.received(saved.toFile(), size, file.getString("sha256"), peer = manager.peerSession.connectedName.ifBlank { host })
-            manager.rescan(saved.toString())
-            progress("Сохранено: ${saved.fileName} → ${saved.parent}")
+            val recorded = manager.recordReceived(saved.toFile(), size, expectedHash,
+                manager.peerSession.connectedName.ifBlank { host })
+            progress(if (recorded) "«${saved.fileName}» — в «Полученных файлах»"
+                else "Сохранено: ${saved.fileName} → ${saved.parent}. Не удалось сохранить историю")
         }
     }
 }

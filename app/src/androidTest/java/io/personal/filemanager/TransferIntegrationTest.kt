@@ -3,6 +3,7 @@ package io.personal.filemanager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.personal.filemanager.data.transfer.TransferClient
+import io.personal.filemanager.data.transfer.confirmedDelivery
 import io.personal.filemanager.data.transfer.TransferManager
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -13,9 +14,33 @@ import java.security.MessageDigest
 
 @RunWith(AndroidJUnit4::class)
 class TransferIntegrationTest {
-    @Test fun tlsPairingAndTwoWayTransfer() = runBlocking(Dispatchers.IO) {
+    private class FaultingHistory(base: android.content.Context) : android.content.ContextWrapper(base) {
+        @Volatile var failHistory = false
+        @Volatile var rejectCommit = false
+        override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+            val prefs = super.getSharedPreferences(name, mode)
+            if (name != "transfer-history") return prefs
+            return object : android.content.SharedPreferences by prefs {
+                override fun edit(): android.content.SharedPreferences.Editor {
+                    if (failHistory) throw java.io.IOException("synthetic history outage")
+                    val edit = prefs.edit()
+                    if (!rejectCommit) return edit
+                    return object : android.content.SharedPreferences.Editor by edit {
+                        override fun putString(key: String?, value: String?) = this
+                        override fun commit() = false
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun tlsPairingAndTwoWayTransfer() = tlsTransfer(false)
+    @Test fun savedPullSurvivesHistoryOutage() = tlsTransfer(true)
+
+    private fun tlsTransfer(failHistory: Boolean) = runBlocking(Dispatchers.IO) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val manager = TransferManager(context)
+        val faults = FaultingHistory(context)
+        val manager = TransferManager(faults)
         val fixtures = File(context.cacheDir, "transfer-integration-${System.nanoTime()}").apply { mkdirs() }
         val name = "fixture-${System.nanoTime()}"
         val copies = listOf(File(manager.receivedDirectory, "$name.apk"), File(manager.receivedDirectory, "$name (1).apk"))
@@ -39,11 +64,24 @@ class TransferIntegrationTest {
             val file = File(fixtures, "$name.apk").apply { writeBytes(data) }
             manager.share(listOf(file))
             withTimeout(15000) { while (manager.selectedFiles().isEmpty()) delay(100) }
+            faults.failHistory = failHistory
             val receipt = withTimeout(60000) { requireNotNull(client.send(manager.selectedFiles().single()) {}) }
             assertFalse(receipt.item.canDelete) // staging/cache is never a user original
 
+            for (method in listOf("POST", "GET")) {
+                val status = client.api("/upload/${receipt.key}", method)
+                assertTrue(confirmedDelivery(status, receipt.key, receipt.item.hash, receipt.item.size))
+            }
+            assertTrue(copies.first().isFile)
+            assertFalse(copies.last().exists())
             val remote = client.api("/files").getJSONArray("files").getJSONObject(0)
-            client.receive(remote, manager) {}
+            faults.failHistory = false
+            faults.rejectCommit = failHistory
+            var result = ""
+            client.receive(remote, manager) { result = it }
+            assertTrue(result, result.contains(copies.last().name))
+            assertEquals(failHistory, result.contains("Не удалось сохранить историю"))
+            assertFalse(File(manager.receivedDirectory, "$name (2).apk").exists())
             val results = copies.filter { it.isFile }
             assertEquals(2, results.size)
             results.forEach { assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(data), MessageDigest.getInstance("SHA-256").digest(it.readBytes())) }
@@ -55,9 +93,13 @@ class TransferIntegrationTest {
     }
 
     /** Exercise the exact HTTP endpoint encoded into the QR, not the separate TLS app transport. */
-    @Test fun qrBrowserUploadSavesExactBytes() = runBlocking(Dispatchers.IO) {
+    @Test fun qrBrowserUploadSavesExactBytes() = browserTransfer(false)
+    @Test fun repeatedCommitSurvivesHistoryOutage() = browserTransfer(true)
+
+    private fun browserTransfer(failHistory: Boolean) = runBlocking(Dispatchers.IO) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val manager = TransferManager(context)
+        val faults = FaultingHistory(context)
+        val manager = TransferManager(faults)
         val name = "qr-tv-test-${System.nanoTime()}.bin"
         val expected = ByteArray(128 * 1024 + 17) { (it % 251).toByte() }
         try {
@@ -97,7 +139,9 @@ class TransferIntegrationTest {
             val id = org.json.JSONObject(request("POST", "/offer", offer.toString().toByteArray(), auth)).getString("id")
             val uploaded = org.json.JSONObject(request("PUT", "/upload/$id", expected, auth + ("X-Offset" to "0")))
             assertEquals(expected.size.toLong(), uploaded.getLong("offset"))
+            faults.failHistory = failHistory
             assertFalse(org.json.JSONObject(request("POST", "/upload/$id", headers = auth)).has("sha256"))
+            assertEquals(failHistory, manager.state.value.receiveNotice?.text.orEmpty().contains("Не удалось сохранить историю"))
             // Retrying a lost completion acknowledgement must not publish a duplicate.
             request("POST", "/upload/$id", headers = auth)
             assertTrue(org.json.JSONObject(request("GET", "/upload/$id", headers = auth)).getBoolean("done"))

@@ -1082,7 +1082,6 @@ internal fun TransferPeerPanel(
                             OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().tvRemoteFocus(), onClick = {
                                 runTransfer {
                                     currentPeer.receive(file, manager) { message = it }
-                                    message = "«" + file.optString("name") + "» — в «Полученных файлах»"
                                 }
                             }) { Text("Скачать «" + file.optString("name") + "»") }
                         }

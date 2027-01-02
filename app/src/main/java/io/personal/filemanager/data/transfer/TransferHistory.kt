@@ -110,14 +110,16 @@ internal class TransferHistory(private val context: Context) {
     }
 
     /** Передавать SHA-256 только после проверенного приёма от приложения по TLS. */
-    fun received(file: File, size: Long, hash: String, peer: String = "") {
+    // Called on the transfer worker only. A failed disk commit does not undo
+    // the published file or the row already visible in this process.
+    fun received(file: File, size: Long, hash: String, peer: String = ""): Boolean {
         val verified = hash.matches(Regex("[a-f0-9]{64}"))
         val apkHash = if (verified && file.extension.equals("apk", true)) hash else ""
         // Android may alias /data/user/0 to /data/data. Resolve only the app-owned base,
         // keeping all checks on the actual received path and any links below it.
         val base = listOf(context.filesDir, context.cacheDir).firstOrNull { file.toPath().startsWith(it.toPath()) }
         val path = if (base == null) file else File(base.canonicalFile, file.relativeTo(base).path)
-        add(Entry(System.currentTimeMillis(), peer.take(100), size, path.absolutePath, true, verified, apkHash,
+        return add(Entry(System.currentTimeMillis(), peer.take(100), size, path.absolutePath, true, verified, apkHash,
             sourceHash = if (verified) hash else ""))
     }
 
@@ -143,19 +145,20 @@ internal class TransferHistory(private val context: Context) {
     }
 
     @Synchronized
-    private fun add(entry: Entry) {
-        persist(listOf(entry) + records.value.take(49))
-    }
+    private fun add(entry: Entry): Boolean =
+        persist(listOf(entry) + records.value.take(49), durable = entry.received)
 
-    private fun persist(next: List<Entry>) {
+    private fun persist(next: List<Entry>, durable: Boolean = false): Boolean {
         val array = JSONArray()
         for (e in next) array.put(JSONObject().put("time", e.time).put("peer", e.peer)
             .put("size", e.size).put("path", e.path).put("received", e.received)
             .put("verified", e.verified).put("apkHash", e.apkHash)
             .put("sourcePath", e.sourcePath).put("sourceUri", e.sourceUri)
             .put("sourceModified", e.sourceModified).put("sourceHash", e.sourceHash))
-        prefs.edit().putString("records", array.toString()).apply()
+        val edit = prefs.edit().putString("records", array.toString())
+        val saved = if (durable) edit.commit() else { edit.apply(); true }
         records.value = next
+        return saved
     }
 
     @Synchronized

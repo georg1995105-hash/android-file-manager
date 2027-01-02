@@ -74,6 +74,25 @@ class StorageRecoveryTest {
         assertEquals("old", File(dst, "moving/old").readText())
     }
 
+    @Test fun rescanFailureDoesNotInvalidateSavedHistory() {
+        val isolated = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int) =
+                super.getSharedPreferences(root.name + name, mode)
+        }
+        val manager = io.personal.filemanager.data.transfer.TransferManager(isolated)
+        val file = File(dst, "saved").apply { writeText("ok") }
+        var scans = 0
+        try {
+            assertTrue(manager.recordReceived(file, 2, "", "fixture") { scans++; throw SecurityException() })
+            assertEquals(1, scans)
+            assertEquals(file.name, TransferHistory(isolated).entries.value.single().name)
+            assertEquals("ok", file.readText())
+        } finally {
+            manager.stop()
+            isolated.getSharedPreferences("transfer-history", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
     @Test fun parallelHistoryIsCompleteAfterReopening() {
         val isolated = object : android.content.ContextWrapper(context) {
             override fun getSharedPreferences(name: String, mode: Int) =

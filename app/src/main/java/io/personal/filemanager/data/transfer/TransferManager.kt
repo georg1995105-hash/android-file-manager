@@ -82,6 +82,17 @@ class TransferManager(private val context: Context) {
         if (notice != null) scope.launch { delay(3000); acknowledgeReceiveNotice(notice.id) }
     }
     fun rescan(path: String) = android.media.MediaScannerConnection.scanFile(context, arrayOf(path), null, null)
+    // finish() has committed the file. Neither indexing nor the local history
+    // may turn that result into a failed transfer or a second download.
+    internal fun recordReceived(file: File, size: Long, hash: String, peer: String,
+                                scan: (String) -> Unit = ::rescan): Boolean {
+        val recorded = try { history.received(file, size, hash, peer) } catch (_: Exception) { false }
+        try { scan(file.absolutePath) } catch (_: Exception) {
+            // The file is already accessible by path. MediaStore can rescan it later.
+        }
+        return recorded
+    }
+
     // The automatic listener is local, foreground-only and accepts existing
     // trusted inbound identities. It neither enables a browser nor accepts
     // a new pairing. An explicit Receive/Send keeps the existing service mode.
@@ -693,12 +704,11 @@ class TransferManager(private val context: Context) {
                                     if (u.native && tls) u.identity?.let { identity ->
                                         runCatching { receiptLedger.remember(key, identity, u.hash, u.size) }
                                     }
-                                    partials.remove(u.resume)
-                                    // The commit has succeeded; expose one short
-                                    // service-scoped notice, never a permanent path.
-                                    refreshReceiving("Файл получен")
-                                    history.received(saved.toFile(), u.size, if (u.native && tls) u.hash else "", peer = session.name)
-                                    android.media.MediaScannerConnection.scanFile(context, arrayOf(saved.toString()), null, null)
+                                    runCatching { partials.remove(u.resume) }
+                                    val recorded = recordReceived(saved.toFile(), u.size,
+                                        if (u.native && tls) u.hash else "", session.name)
+                                    refreshReceiving(if (recorded) "Файл получен"
+                                        else "Файл получен. Не удалось сохранить историю")
                                 }
                             }
                             json(out, obj = status())

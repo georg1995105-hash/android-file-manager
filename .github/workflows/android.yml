@@ -83,6 +83,33 @@ jobs:
           fi
           ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee build.log
 
+      - name: Check transfer protocol and prepare storage regression tests
+        if: github.ref == 'refs/heads/codex/file-operations-20270102'
+        run: |
+          set -euo pipefail
+          bash tools/transfer-tests/run.sh
+          node tools/transfer-tests/hash-check.js
+          ./gradlew --no-daemon assembleDebugAndroidTest
+          bash tools/check_debug_signatures.sh app/build/outputs/apk/debug/app-universal-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          sudo chmod 666 /dev/kvm
+      - name: Check cancellation, concurrent move, trash and history on one phone
+        if: github.ref == 'refs/heads/codex/file-operations-20270102'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: |
+            adb install -t app/build/outputs/apk/debug/app-universal-debug.apk
+            adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            timeout 150s adb shell am instrument -w -e class io.personal.filemanager.data.StorageRecoveryTest io.personal.filemanager.test/androidx.test.runner.AndroidJUnitRunner | tee storage-proof.txt
+            grep -F 'OK (3 tests)' storage-proof.txt
+
       - name: Screenshots (manual full-check only)
         if: github.event_name == 'workflow_dispatch' && inputs.device_tests
         continue-on-error: true

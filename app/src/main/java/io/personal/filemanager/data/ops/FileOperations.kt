@@ -4,7 +4,9 @@ import io.personal.filemanager.data.FileSystemRepository
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import kotlin.random.Random
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 
 /** Что делать, если в папке назначения уже есть объект с тем же именем. */
 enum class ConflictPolicy { SKIP, RENAME, REPLACE }
@@ -76,12 +78,36 @@ class FileOperations(
     /** Корень носителя для пути; null — неизвестен (тогда носители считаются одинаковыми). */
     private val volumeRootOf: (File) -> String? = ::defaultVolumeRoot,
 ) {
+    private data class Stamp(val key: Any?, val size: Long, val modified: java.nio.file.attribute.FileTime, val directory: Boolean)
+
+    private fun stamp(file: File): Stamp {
+        val a = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (!a.isRegularFile && !a.isDirectory) throw IOException("Неподдерживаемый тип файла")
+        return Stamp(a.fileKey(), a.size(), a.lastModifiedTime(), a.isDirectory)
+    }
+
+    private data class Copied(val source: File, val before: Stamp, val destination: File, val after: Stamp)
+    private fun removeCopied(items: List<Copied>) {
+        // Do not enumerate the source again for deletion. A late arrival was
+        // never copied. Non-empty directories must survive a partial move.
+        if (items.any { stamp(it.source) != it.before || stamp(it.destination) != it.after })
+            throw IOException("Файлы изменились во время переноса. Оригиналы сохранены")
+        for (item in items) {
+            val current = stamp(item.source)
+            val intact = if (item.before.directory) current.directory && current.key == item.before.key
+                else current == item.before && stamp(item.destination) == item.after
+            if (!intact || !item.source.delete()) throw IOException("Копия создана, но оригинал удалить не удалось")
+        }
+    }
+
     private class Ctx(
         val totalBytes: Long,
         val totalItems: Int,
         val onProgress: (OpProgress) -> Unit,
         val isCancelled: () -> Boolean,
     ) {
+        var copied: MutableList<Copied>? = null
+        val published = mutableMapOf<String, Stamp>()
         var doneBytes = 0L
         var doneItems = 0
         var current = ""
@@ -187,7 +213,9 @@ class FileOperations(
                     }
                     ConflictPolicy.RENAME -> target = uniqueTarget(destDir, src.name)
                     ConflictPolicy.REPLACE -> {
-                        if (target.isDirectory && src.isDirectory && !move) {
+                        if (target.isFile && src.isFile) {
+                            // Keep the destination live until copyFile commits.
+                        } else if (target.isDirectory && src.isDirectory && !move) {
                             // Слияние папок: внутри заменяются только совпадающие файлы.
                         } else {
                             val moved = trash?.moveToTrash(target)
@@ -206,14 +234,11 @@ class FileOperations(
                     removed += src.absolutePath
                     moved += src.absolutePath to target.absolutePath
                 } else {
+                    ctx.copied = if (move) mutableListOf() else null
                     copyTree(src, target, ctx, policy, created)
                     if (move) {
-                        // Оригинал удаляется только после полной и проверенной копии.
-                        if (!src.deleteRecursively()) {
-                            failed += src.path to "Копия создана, но оригинал удалить не удалось"
-                            ctx.doneItems++
-                            continue
-                        }
+                        ctx.checkCancel()
+                        removeCopied(checkNotNull(ctx.copied))
                         removed += src.absolutePath
                         moved += src.absolutePath to target.absolutePath
                     }
@@ -235,14 +260,18 @@ class FileOperations(
         ctx.checkCancel()
         if (Files.isSymbolicLink(target.toPath())) throw IOException("Назначение является символической ссылкой")
         if (Files.isSymbolicLink(src.toPath())) throw IOException("Символическая ссылка не поддерживается: ${src.name}")
-        if (src.isDirectory) {
+        val before = stamp(src)
+        if (before.directory) {
             val createdHere = !target.exists()
             if (createdHere && !target.mkdir()) throw IOException("Не удалось создать папку «${target.name}»")
+            val start = created.size
             try {
                 val children = src.listFiles() ?: throw IOException("Не удалось прочитать папку «${src.name}»")
                 for (child in children) {
                     val childTarget = File(target, child.name)
-                    if (childTarget.exists() && !createdHere) {
+                    if (Files.isSymbolicLink(childTarget.toPath()) || Files.isSymbolicLink(child.toPath()))
+                        throw IOException("Символическая ссылка не поддерживается")
+                    if (childTarget.exists() && !createdHere && !(child.isFile && childTarget.isFile)) {
                         // Слияние в существующую папку (REPLACE): старый файл — в корзину.
                         if (childTarget.isDirectory && child.isDirectory) {
                             copyTree(child, childTarget, ctx, policy, created)
@@ -254,22 +283,36 @@ class FileOperations(
                     copyTree(child, childTarget, ctx, policy, created)
                 }
             } catch (e: Exception) {
-                if (createdHere) target.deleteRecursively()
+                if (createdHere) {
+                    // Only clean up our own finished children. A concurrent
+                    // writer may have placed additional data in this directory.
+                    for (i in start until created.size) {
+                        val child = File(created[i])
+                        val expected = ctx.published.remove(child.path) ?: continue
+                        val now = runCatching { stamp(child) }.getOrNull() ?: continue
+                        if (expected == now || (now.directory && expected.directory && now.key == expected.key))
+                            child.delete()
+                    }
+                    target.delete()
+                    created.subList(start, created.size).removeAll { !File(it).exists() }
+                }
                 throw e
             }
             target.setLastModified(src.lastModified())
             if (createdHere) created += target.absolutePath
         } else {
-            copyFile(src, target, ctx)
+            copyFile(src, target, ctx, before, policy)
             created += target.absolutePath
         }
+        val after = stamp(target)
+        ctx.published[target.absolutePath] = after
+        ctx.copied?.add(Copied(src, before, target, after))
     }
 
-    private fun copyFile(src: File, target: File, ctx: Ctx) {
+    private fun copyFile(src: File, target: File, ctx: Ctx, source: Stamp, policy: ConflictPolicy) {
         val dir = target.parentFile ?: throw IOException("Нет папки назначения")
-        val originalSize = src.length()
-        val originalModified = src.lastModified()
-        val tmp = File(dir, "$PARTIAL_PREFIX${target.name}-${Random.nextInt(0, Int.MAX_VALUE).toString(36)}")
+        val prior = if (policy == ConflictPolicy.REPLACE && target.isFile) stamp(target) else null
+        val tmp = File.createTempFile(PARTIAL_PREFIX, ".tmp", dir)
         try {
             src.inputStream().use { input ->
                 tmp.outputStream().use { out ->
@@ -284,11 +327,23 @@ class FileOperations(
                     out.fd.sync()
                 }
             }
-            if (tmp.length() != originalSize || src.length() != originalSize || src.lastModified() != originalModified)
-                throw IOException("Исходный файл изменился во время копирования: «${src.name}»")
+            fun checkSource() {
+                if (tmp.length() != source.size || stamp(src) != source)
+                    throw IOException("Исходный файл изменился во время копирования: «${src.name}»")
+            }
+            checkSource()
             tmp.setLastModified(src.lastModified())
-            if (target.exists()) throw IOException("«${target.name}» появился во время копирования — не перезаписан")
-            if (!tmp.renameTo(target)) throw IOException("Не удалось завершить запись «${target.name}»")
+            ctx.checkCancel()
+            if (prior == null) {
+                Files.move(tmp.toPath(), target.toPath())
+            } else {
+                val bin = trash ?: throw IOException("Корзина недоступна")
+                if (stamp(target) != prior) throw IOException("Файл назначения изменился")
+                bin.snapshot(target, ctx::checkCancel)
+                checkSource()
+                if (stamp(target) != prior) throw IOException("Файл назначения изменился")
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }
         } catch (e: Throwable) {
             tmp.delete()
             throw e

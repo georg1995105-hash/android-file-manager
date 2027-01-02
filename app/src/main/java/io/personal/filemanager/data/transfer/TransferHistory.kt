@@ -142,6 +142,7 @@ internal class TransferHistory(private val context: Context) {
         return entries.size - gone.size
     }
 
+    @Synchronized
     private fun add(entry: Entry) {
         persist(listOf(entry) + records.value.take(49))
     }

@@ -30,6 +30,39 @@ class TrashStore(private val trashRootFor: (File) -> File?) {
     fun isInTrash(file: File): Boolean = file.absolutePath.split('/').contains(TRASH_DIR)
 
     fun moveToTrash(file: File): Result<TrashItem> = runCatching {
+        archive(file) { target ->
+            if (!file.renameTo(target)) error("Не удалось переместить в корзину (другой носитель?)")
+        }
+    }
+
+    /** Keep the live name until the replacement is ready. Partial backups are
+     * never visible to list(), even if the process dies during the copy. */
+    internal fun snapshot(file: File, checkCancelled: () -> Unit): TrashItem {
+        require(file.isFile && !java.nio.file.Files.isSymbolicLink(file.toPath()))
+        return archive(file) { payload ->
+            val stage = File.createTempFile("copy-", ".tmp", payload.parentFile!!.parentFile)
+            try {
+                file.inputStream().use { input ->
+                    stage.outputStream().use { out ->
+                        val buffer = ByteArray(256 * 1024)
+                        while (true) {
+                            checkCancelled()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                        }
+                        out.fd.sync()
+                    }
+                }
+                checkCancelled()
+                check(stage.length() == file.length())
+                stage.setLastModified(file.lastModified())
+                check(stage.renameTo(payload)) { "Не удалось сохранить прежний файл в корзине" }
+            } finally { stage.delete() }
+        }
+    }
+
+    private fun archive(file: File, publish: (File) -> Unit): TrashItem {
         require(file.exists()) { "Файл не найден" }
         val root = trashRootFor(file) ?: error("Для этого носителя корзина недоступна")
         require(!isInTrash(file)) { "Файл уже в корзине" }
@@ -46,12 +79,21 @@ class TrashStore(private val trashRootFor: (File) -> File?) {
             isDirectory = file.isDirectory,
             size = if (file.isDirectory) treeSize(file) else file.length(),
         )
-        File(dir, META).writeText(json.encodeToString(TrashMeta.serializer(), meta))
-        if (!file.renameTo(File(payloadDir, file.name))) {
-            dir.deleteRecursively()
-            error("Не удалось переместить в корзину (другой носитель?)")
+        val metadata = File(dir, META)
+        try {
+            metadata.outputStream().use { out ->
+                out.write(json.encodeToString(TrashMeta.serializer(), meta).toByteArray())
+                out.fd.sync()
+            }
+            publish(File(payloadDir, file.name))
+        } catch (failure: Throwable) {
+            if (payloadDir.delete()) {
+                metadata.delete()
+                dir.delete()
+            }
+            throw failure
         }
-        TrashItem(id, dir, meta)
+        return TrashItem(id, dir, meta)
     }
 
     fun list(roots: Collection<File>): List<TrashItem> = roots.flatMap { root ->

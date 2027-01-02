@@ -2,6 +2,10 @@ package io.personal.filemanager
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.personal.filemanager.data.transfer.DeliveryJournal
+import io.personal.filemanager.data.transfer.IncomingTransfer
+import io.personal.filemanager.data.transfer.TransferHistory
+import io.personal.filemanager.data.transfer.TransferReceiptLedger
 import io.personal.filemanager.data.transfer.TransferClient
 import io.personal.filemanager.data.transfer.confirmedDelivery
 import io.personal.filemanager.data.transfer.TransferManager
@@ -31,6 +35,42 @@ class TransferIntegrationTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test fun interruptedPublicationRecoversOnceAndRejectsChangedBytes() {
+        val ctx = FaultingHistory(InstrumentationRegistry.getInstrumentation().targetContext)
+        val root = File(ctx.filesDir.canonicalFile, "delivery-" + java.util.UUID.randomUUID())
+        val history = TransferHistory(ctx)
+        val receipts = TransferReceiptLedger(ctx)
+        val journal = DeliveryJournal(ctx, history, receipts)
+        val bytes = "complete".toByteArray()
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val identity = "c".repeat(64)
+        try {
+            for ((i, key) in listOf("a".repeat(64), "b".repeat(64)).withIndex()) {
+                val receiver = IncomingTransfer(root.toPath(), root.toPath(), "result$i",
+                    bytes.size.toLong(), hash, 1024L, true)
+                receiver.append(0L, bytes.size, hash, bytes.inputStream())
+                val published = journal.publish(receiver, bytes.size.toLong(), hash, "test", key, identity)
+                assertTrue(published.file.exists())
+                ctx.failHistory = true
+                assertFalse(published.complete {})
+                ctx.failHistory = false
+                if (i == 1) published.file.writeBytes("tampered".toByteArray())
+            }
+            val fresh = TransferHistory(ctx)
+            val reopened = DeliveryJournal(ctx, fresh, receipts)
+            repeat(2) { reopened.recover {} }
+            val restored = fresh.entries.value.filter { it.path.startsWith(root.path + "/") }
+            assertEquals(1, restored.size)
+            assertEquals("result0", restored.single().name)
+            assertEquals(hash, restored.single().sourceHash)
+            assertArrayEquals("tampered".toByteArray(), File(root, "result1").readBytes())
+            assertNotNull(receipts.lookup("a".repeat(64), identity))
+            assertNull(receipts.lookup("a".repeat(64), "d".repeat(64)))
+        } finally {
+            root.deleteRecursively()
         }
     }
 

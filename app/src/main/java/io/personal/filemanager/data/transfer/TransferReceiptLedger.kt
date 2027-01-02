@@ -17,7 +17,7 @@ internal class TransferReceiptLedger(context: Context) {
         val old = store.all
         val edit = store.edit()
         if (!old.containsKey(id) && old.size >= 512) {
-            old.entries.sortedBy { entry ->
+            old.entries.filter { it.key != "generation" }.sortedBy { entry ->
                 runCatching { JSONObject(entry.value as String).getLong("time") }.getOrDefault(0)
             }.take(old.size - 511).forEach { edit.remove(it.key) }
         }
@@ -39,5 +39,11 @@ internal class TransferReceiptLedger(context: Context) {
         }.getOrNull()
     }
 
-    @Synchronized fun clear(): Boolean = store.edit().clear().commit()
+    fun generation(): String = store.getString("generation", "").orEmpty()
+
+    @Synchronized fun rememberIfCurrent(epoch: String, id: String, identity: String, hash: String, size: Long) =
+        epoch != generation() || remember(id, identity, hash, size)
+
+    @Synchronized fun clear(): Boolean = store.edit().clear()
+        .putString("generation", java.util.UUID.randomUUID().toString()).commit()
 }

@@ -34,6 +34,7 @@ class TransferManager(private val context: Context) {
     internal val access = TransferAccess(context)
     private val partials = TransferPartials(context)
     private val receiptLedger = TransferReceiptLedger(context)
+    internal val deliveries by lazy { DeliveryJournal(context, history, receiptLedger) }
     private data class Upload(val owner: String, val name: String, val size: Long, val hash: String, val batch: String,
         val native: Boolean, val resume: String?, val peer: String, val identity: String?, var saved: File? = null,
         @Volatile var receiver: IncomingTransfer? = null, @Volatile var done: Boolean = false,
@@ -102,6 +103,7 @@ class TransferManager(private val context: Context) {
     private var explicitRequested = false
 
     init {
+        scope.launch { deliveries.recover(::rescan) }
         scope.launch {
             discovery.epoch.collect {
                 synchronized(lock) {
@@ -695,18 +697,14 @@ class TransferManager(private val context: Context) {
                                 if (!u.done) {
                                     if (!access.live(token)) throw TransferSessionExpiredException()
                                     require(!u.cancelled && uploads[key] === u)
-                                    val saved = receiver.finish()
-                                    if (u.native && tls) u.saved = saved.toFile()
+                                    val verified = u.native && tls
+                                    val delivery = deliveries.publish(receiver, u.size,
+                                        if (verified) u.hash else "", session.name, key,
+                                        if (verified) u.identity.orEmpty() else "")
+                                    if (verified) u.saved = delivery.file
                                     u.finishedAt = now(); u.done = true
-                                    // The atomic file commit already succeeded.
-                                    // If persistence fails, keep the in-memory
-                                    // receipt; later missing evidence stays unknown.
-                                    if (u.native && tls) u.identity?.let { identity ->
-                                        runCatching { receiptLedger.remember(key, identity, u.hash, u.size) }
-                                    }
                                     runCatching { partials.remove(u.resume) }
-                                    val recorded = recordReceived(saved.toFile(), u.size,
-                                        if (u.native && tls) u.hash else "", session.name)
+                                    val recorded = delivery.complete(::rescan)
                                     refreshReceiving(if (recorded) "Файл получен"
                                         else "Файл получен. Не удалось сохранить историю")
                                 }

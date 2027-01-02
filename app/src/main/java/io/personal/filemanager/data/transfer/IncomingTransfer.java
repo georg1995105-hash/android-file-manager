@@ -135,16 +135,21 @@ public final class IncomingTransfer implements AutoCloseable {
     /** Verify the entire file before publishing. A new directory isolates each accepted file;
      * a repeated filename cannot overwrite an earlier delivery. No archive extraction occurs.
      */
-    public synchronized Path finish() throws IOException {
+    public synchronized Path finish() throws IOException { return finish(null); }
+
+    public interface BeforePublish {
+        void prepare(Path source, Path target, byte[] digest) throws IOException;
+    }
+
+    public synchronized Path finish(BeforePublish journal) throws IOException {
         ensureOpen();
         if (offset != size || Files.size(staging) != size) throw new IOException("Incomplete file");
         // The whole-file SHA-256 was accumulated while receiving — no second pass over a large file.
-        if (expectedHash != null) {
-            // A failed filesystem publication may be retried; do not consume the verified digest.
-            try {
-                if (!MessageDigest.isEqual(expectedHash, ((MessageDigest) whole.clone()).digest())) throw new IOException("File hash mismatch");
-            } catch (CloneNotSupportedException e) { throw new IOException(e); }
-        }
+        final byte[] actual;
+        try { actual = ((MessageDigest) whole.clone()).digest(); }
+        catch (CloneNotSupportedException e) { throw new IOException(e); }
+        if (expectedHash != null && !MessageDigest.isEqual(expectedHash, actual))
+            throw new IOException("File hash mismatch");
         try (FileChannel channel = FileChannel.open(staging, StandardOpenOption.WRITE)) { channel.force(true); }
         Path delivery = grouped ? destination : Files.createDirectory(destination.resolve(UUID.randomUUID().toString()));
         Path file = delivery.resolve(name);
@@ -160,6 +165,7 @@ public final class IncomingTransfer implements AutoCloseable {
                 // Destination is app-private; serialize all publishers to avoid replacing duplicate paths.
                 if (renameOnConflict && Files.exists(file, LinkOption.NOFOLLOW_LINKS)) file = freeName(file);
                 if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(name);
+                if (journal != null) journal.prepare(staging, file, actual);
                 Files.move(staging, file, StandardCopyOption.ATOMIC_MOVE);
             }
         } catch (IOException e) {

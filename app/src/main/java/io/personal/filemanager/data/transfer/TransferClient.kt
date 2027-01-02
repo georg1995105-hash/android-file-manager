@@ -448,9 +448,10 @@ class TransferClient(address: String, internal val pin: String? = null,
                 } finally { c.disconnect(); active = null }
             } while (true)
             currentCoroutineContext().ensureActive()
-            val saved = receiver.finish()
-            val recorded = manager.recordReceived(saved.toFile(), size, expectedHash,
+            val delivery = manager.deliveries.publish(receiver, size, expectedHash,
                 manager.peerSession.connectedName.ifBlank { host })
+            val saved = delivery.file.toPath()
+            val recorded = delivery.complete(manager::rescan)
             progress(if (recorded) "«${saved.fileName}» — в «Полученных файлах»"
                 else "Сохранено: ${saved.fileName} → ${saved.parent}. Не удалось сохранить историю")
         }

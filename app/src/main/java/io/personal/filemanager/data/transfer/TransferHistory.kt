@@ -112,14 +112,23 @@ internal class TransferHistory(private val context: Context) {
     /** Передавать SHA-256 только после проверенного приёма от приложения по TLS. */
     // Called on the transfer worker only. A failed disk commit does not undo
     // the published file or the row already visible in this process.
-    fun received(file: File, size: Long, hash: String, peer: String = ""): Boolean {
+    fun generation(): String = prefs.getString("generation", "").orEmpty()
+
+    @Synchronized
+    fun received(file: File, size: Long, hash: String, peer: String = "",
+                 time: Long = System.currentTimeMillis(), epoch: String = generation()): Boolean {
+        if (epoch != generation()) return true
         val verified = hash.matches(Regex("[a-f0-9]{64}"))
         val apkHash = if (verified && file.extension.equals("apk", true)) hash else ""
         // Android may alias /data/user/0 to /data/data. Resolve only the app-owned base,
         // keeping all checks on the actual received path and any links below it.
         val base = listOf(context.filesDir, context.cacheDir).firstOrNull { file.toPath().startsWith(it.toPath()) }
         val path = if (base == null) file else File(base.canonicalFile, file.relativeTo(base).path)
-        return add(Entry(System.currentTimeMillis(), peer.take(100), size, path.absolutePath, true, verified, apkHash,
+        if (records.value.any { it.received && it.path == path.absolutePath &&
+                it.time == time && it.size == size && it.sourceHash == (if (verified) hash else "") }) {
+            return persist(records.value, durable = true)
+        }
+        return add(Entry(time, peer.take(100), size, path.absolutePath, true, verified, apkHash,
             sourceHash = if (verified) hash else ""))
     }
 
@@ -163,7 +172,7 @@ internal class TransferHistory(private val context: Context) {
 
     @Synchronized
     fun clear() {
-        prefs.edit().remove("records").apply()
+        prefs.edit().remove("records").putString("generation", java.util.UUID.randomUUID().toString()).apply()
         records.value = emptyList()
     }
 

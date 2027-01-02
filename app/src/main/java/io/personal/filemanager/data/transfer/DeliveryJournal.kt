@@ -24,6 +24,7 @@ internal class DeliveryJournal(context: Context, private val history: TransferHi
 
     fun publish(receiver: IncomingTransfer, size: Long, hash: String, peer: String,
                 receipt: String = "", identity: String = ""): Publication {
+        if (pending.all.size >= 128) recover {}
         val id = UUID.randomUUID().toString()
         val row = JSONObject().put("time", System.currentTimeMillis()).put("peer", peer.take(100))
             .put("hash", hash).put("size", size).put("receipt", receipt).put("identity", identity)
@@ -36,6 +37,7 @@ internal class DeliveryJournal(context: Context, private val history: TransferHi
                 require(hash.isEmpty() || hash == actual)
                 row.put("path", target.toString()).put("dev", stat.st_dev).put("inode", stat.st_ino)
                     .put("mtime", stat.st_mtime).put("actual", actual)
+                    .put("parent", Os.lstat(target.parent.toString()).st_ino)
                 synchronized(lock) {
                     if (pending.all.size >= 128 || !pending.edit().putString(id, row.toString()).commit())
                         throw IOException("Не удалось сохранить состояние приёма")
@@ -78,7 +80,17 @@ internal class DeliveryJournal(context: Context, private val history: TransferHi
     // Only unfinished commits need a second read. Missing access is inconclusive.
     private fun matches(file: File, row: JSONObject): Boolean {
         val path = file.toPath()
-        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return false
+        // ENOENT on a detached volume does not prove that the file is gone.
+        // Confirm that the original parent is present and readable before
+        // dropping a record, including after a concurrent mount change.
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+            val parent = requireNotNull(file.parentFile)
+            val directory = Os.lstat(parent.path)
+            if (!OsConstants.S_ISDIR(directory.st_mode) || !parent.canRead() ||
+                directory.st_dev != row.getLong("dev") || directory.st_ino != row.getLong("parent"))
+                throw IOException("Папка приёма временно недоступна")
+            if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return false
+        }
         if (file.canonicalFile != file) return false
         fun sameFile(): Boolean {
             val s = Os.lstat(file.path)

@@ -102,8 +102,9 @@ class TransferManager(private val context: Context) {
     private var backgroundRequested = false
     private var explicitRequested = false
 
+    internal val initialRecovery = scope.launch { deliveries.recover(::rescan) }
+
     init {
-        scope.launch { deliveries.recover(::rescan) }
         scope.launch {
             discovery.epoch.collect {
                 synchronized(lock) {
@@ -131,6 +132,7 @@ class TransferManager(private val context: Context) {
 
     fun hasExplicitReceiver() = synchronized(lock) { browserServer != null }
     fun foregroundOpened() {
+        scope.launch { deliveries.recover(::rescan) }
         runCatching { TransferMutualConsent.repairMirrors(context) }
         synchronized(lock) { foregroundRequested = true }
         if ((context.applicationContext as? io.personal.filemanager.FileManagerApp)?.container?.transfer === this)

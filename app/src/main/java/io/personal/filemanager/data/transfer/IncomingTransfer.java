@@ -165,7 +165,13 @@ public final class IncomingTransfer implements AutoCloseable {
                 // Destination is app-private; serialize all publishers to avoid replacing duplicate paths.
                 if (renameOnConflict && Files.exists(file, LinkOption.NOFOLLOW_LINKS)) file = freeName(file);
                 if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(name);
-                if (journal != null) journal.prepare(staging, file, actual);
+                if (journal != null) {
+                    Path directory = file.getParent();
+                    if (!directory.toRealPath().equals(directory)) throw new IOException("Destination changed");
+                    journal.prepare(staging, file, actual);
+                    if (!directory.toRealPath().equals(directory)) throw new IOException("Destination changed");
+                    if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(name);
+                }
                 Files.move(staging, file, StandardCopyOption.ATOMIC_MOVE);
             }
         } catch (IOException e) {

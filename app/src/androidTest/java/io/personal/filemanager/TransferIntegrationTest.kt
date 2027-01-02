@@ -48,6 +48,17 @@ class TransferIntegrationTest {
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         val identity = "c".repeat(64)
         try {
+            val occupied = File(root, "claimed")
+            IncomingTransfer(root.toPath(), root.toPath(), occupied.name, bytes.size.toLong(),
+                hash, 1024L, true).use { incoming ->
+                incoming.append(0L, bytes.size, hash, bytes.inputStream())
+                try {
+                    incoming.finish { _, target, _ -> target.toFile().writeText("existing") }
+                    fail("Concurrent writer was overwritten")
+                } catch (_: java.nio.file.FileAlreadyExistsException) {
+                    assertEquals("existing", occupied.readText())
+                }
+            }
             for ((i, key) in listOf("a".repeat(64), "b".repeat(64)).withIndex()) {
                 val receiver = IncomingTransfer(root.toPath(), root.toPath(), "result$i",
                     bytes.size.toLong(), hash, 1024L, true)
@@ -61,6 +72,14 @@ class TransferIntegrationTest {
             }
             val fresh = TransferHistory(ctx)
             val reopened = DeliveryJournal(ctx, fresh, receipts)
+            val detached = File(root.parentFile, root.name + "-offline")
+            assertTrue(root.renameTo(detached))
+            try {
+                reopened.recover {}
+                assertFalse(fresh.entries.value.any { it.path.startsWith(root.path + "/") })
+            } finally {
+                assertTrue(detached.renameTo(root))
+            }
             repeat(2) { reopened.recover {} }
             val restored = fresh.entries.value.filter { it.path.startsWith(root.path + "/") }
             assertEquals(1, restored.size)

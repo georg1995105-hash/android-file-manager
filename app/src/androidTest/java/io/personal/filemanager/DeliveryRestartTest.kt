@@ -14,9 +14,9 @@ import org.junit.runner.RunWith
 class DeliveryRestartTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val root = File(context.filesDir.canonicalFile, "delivery-restart")
-    private val history = TransferHistory(context)
+    private val manager = (context.applicationContext as FileManagerApp).container.transfer
     private val ledger = TransferReceiptLedger(context)
-    private val journal = DeliveryJournal(context, history, ledger)
+    private val journal = manager.deliveries
     private val bytes = "received".toByteArray()
     private val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     private val key = "e".repeat(64)
@@ -35,7 +35,12 @@ class DeliveryRestartTest {
 
     @Test fun reopen() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("phase") == "reopen")
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeout(15000) { manager.initialRecovery.join() }
+        }
+        assertNotNull(ledger.lookup(key, identity))
         repeat(2) { journal.recover {} }
+        val history = TransferHistory(context)
         val received = File(root, "received.bin")
         assertArrayEquals(bytes, received.readBytes())
         val entry = history.entries.value.single { it.path == received.path }

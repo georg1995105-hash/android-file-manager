@@ -867,3 +867,52 @@ jobs:
             dist/RELEASE_UPGRADE.json
           if-no-files-found: ignore
           retention-days: 10
+
+  local-data-upgrade:
+    if: github.ref == 'refs/heads/codex/file-operations-20270102' && github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: personal-file-manager-0.13.41-vc89-*
+          merge-multiple: true
+          path: candidate
+      - name: Verify the previous public binary and current build output
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fsSL "https://raw.githubusercontent.com/georg1995105-hash/android-file-manager/e19d57a350ec49b56a6c62630d4d6f3d56c94c44/personal-file-manager-0.13.40-release-vc88-universal.apk" -o previous.apk
+          echo '3d19c4ba4210a853510a4335ec207237985e398a3ff4968a8695b15ab0840e2e  previous.apk' | sha256sum -c
+          cd candidate
+          test "$(jq -r '.[0].version_code' RELEASE_IDENTITY.json)" = 89
+          echo "$(jq -r '.[0].sha256' RELEASE_IDENTITY.json)  personal-file-manager-0.13.41-release-vc89-universal.apk" | sha256sum -c
+          sudo chmod 666 /dev/kvm
+      - name: Preserve a real local note and app UID across installation
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: python3 tools/release_upgrade.py --previous previous.apk --next candidate/personal-file-manager-0.13.41-release-vc89-universal.apk --certificate-file tools/release-signing.sha256 --report upgrade.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: local-note-upgrade
+          path: |
+            upgrade.json
+            release-emulator.log
+            release-emulator.png
+          retention-days: 7
+          if-no-files-found: warn

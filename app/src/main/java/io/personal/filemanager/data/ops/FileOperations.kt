@@ -237,8 +237,11 @@ class FileOperations(
                     ctx.copied = if (move) mutableListOf() else null
                     copyTree(src, target, ctx, policy, created)
                     if (move) {
-                        ctx.checkCancel()
-                        removeCopied(checkNotNull(ctx.copied))
+                        // A file has already committed. Complete that move even
+                        // if cancellation arrives after publication.
+                        val copied = checkNotNull(ctx.copied)
+                        if (copied.last().before.directory) ctx.checkCancel()
+                        removeCopied(copied)
                         removed += src.absolutePath
                         moved += src.absolutePath to target.absolutePath
                     }
@@ -261,7 +264,7 @@ class FileOperations(
         if (Files.isSymbolicLink(target.toPath())) throw IOException("Назначение является символической ссылкой")
         if (Files.isSymbolicLink(src.toPath())) throw IOException("Символическая ссылка не поддерживается: ${src.name}")
         val before = stamp(src)
-        if (before.directory) {
+        val after = if (before.directory) {
             val createdHere = !target.exists()
             if (createdHere && !target.mkdir()) throw IOException("Не удалось создать папку «${target.name}»")
             val start = created.size
@@ -300,18 +303,24 @@ class FileOperations(
             }
             target.setLastModified(src.lastModified())
             if (createdHere) created += target.absolutePath
+            stamp(target)
         } else {
-            copyFile(src, target, ctx, before, policy)
+            val staged = copyFile(src, target, ctx, before, policy)
+            if (stamp(target) != staged) throw IOException("Файл назначения изменился после копирования")
             created += target.absolutePath
+            staged
         }
-        val after = stamp(target)
         ctx.published[target.absolutePath] = after
         ctx.copied?.add(Copied(src, before, target, after))
     }
 
-    private fun copyFile(src: File, target: File, ctx: Ctx, source: Stamp, policy: ConflictPolicy) {
+    private fun copyFile(src: File, target: File, ctx: Ctx, source: Stamp, policy: ConflictPolicy): Stamp {
         val dir = target.parentFile ?: throw IOException("Нет папки назначения")
         val prior = if (policy == ConflictPolicy.REPLACE && target.isFile) stamp(target) else null
+        // During replacement both the staged copy and the trash snapshot
+        // coexist with the original, even for moves within one volume.
+        if (source.size > dir.usableSpace - SPACE_RESERVE - (prior?.size ?: 0L))
+            throw IOException("Недостаточно места для безопасного копирования")
         val tmp = File.createTempFile(PARTIAL_PREFIX, ".tmp", dir)
         try {
             src.inputStream().use { input ->
@@ -334,16 +343,20 @@ class FileOperations(
             checkSource()
             tmp.setLastModified(src.lastModified())
             ctx.checkCancel()
-            if (prior == null) {
-                Files.move(tmp.toPath(), target.toPath())
-            } else {
+            val staged = stamp(tmp)
+            if (prior != null) {
                 val bin = trash ?: throw IOException("Корзина недоступна")
                 if (stamp(target) != prior) throw IOException("Файл назначения изменился")
                 bin.snapshot(target, ctx::checkCancel)
                 checkSource()
                 if (stamp(target) != prior) throw IOException("Файл назначения изменился")
+                if (stamp(tmp) != staged) throw IOException("Временная копия изменилась")
                 Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } else {
+                checkSource()
+                Files.move(tmp.toPath(), target.toPath())
             }
+            return staged
         } catch (e: Throwable) {
             tmp.delete()
             throw e

@@ -46,7 +46,11 @@ class StorageRecoveryTest {
         assertFalse(raced.ok)
         assertTrue(source.isFile)
         assertEquals("original updated", destination.readText())
-        val done = ops.move(listOf(source), dst, ConflictPolicy.REPLACE)
+        val done = ops.move(listOf(source), dst, ConflictPolicy.REPLACE, isCancelled = {
+            // Cancellation becomes visible only after the atomic rename.
+            destination.length() == 800000L
+        })
+        assertFalse(done.cancelled)
         assertTrue(done.failed.toString(), done.ok)
         assertFalse(source.exists())
         assertEquals(800000L, destination.length())
